@@ -16,6 +16,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+const testCredKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // newDataDir builds a data directory the way the gateway lays it out: a SQLite
 // database with a users table, a journal with two files and the two secrets.
 func newDataDir(t *testing.T) (string, *gorm.DB) {
@@ -40,7 +42,7 @@ func newDataDir(t *testing.T) (string, *gorm.DB) {
 	}
 	must("data/journal/calls.jsonl", `{"id":"a"}`+"\n")
 	must("data/journal/calls.ckpt", "12")
-	must("data/security/credential.key", "KEY-BYTES")
+	must("data/security/credential.key", testCredKey)
 	must("data/security/jwt.secret", "JWT-BYTES")
 	return dir, db
 }
@@ -73,7 +75,7 @@ func TestBackupRoundTrip(t *testing.T) {
 	}
 	// The checkpoint is archived as 0 on purpose: the restored instance replays the whole
 	// copied journal (commits are idempotent by request_id).
-	for p, want := range map[string]string{"data/journal/calls.jsonl": `{"id":"a"}` + "\n", "data/journal/calls.ckpt": "0", "data/security/credential.key": "KEY-BYTES", "data/security/jwt.secret": "JWT-BYTES"} {
+	for p, want := range map[string]string{"data/journal/calls.jsonl": `{"id":"a"}` + "\n", "data/journal/calls.ckpt": "0", "data/security/credential.key": testCredKey, "data/security/jwt.secret": "JWT-BYTES"} {
 		b, err := os.ReadFile(filepath.Join(dst, p))
 		if err != nil || string(b) != want {
 			t.Fatalf("%s: %q %v", p, b, err)
@@ -120,7 +122,7 @@ func TestStageThenApplyKeepsPrevious(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("apply: %v %v", applied, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(live, "data/security/credential.key")); string(b) != "KEY-BYTES" {
+	if b, _ := os.ReadFile(filepath.Join(live, "data/security/credential.key")); string(b) != testCredKey {
 		t.Fatalf("restored key %q", b)
 	}
 	kept, _ := filepath.Glob(filepath.Join(live, "data", "pre-restore-*", "security", "credential.key"))

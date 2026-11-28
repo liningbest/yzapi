@@ -13,6 +13,11 @@ import (
 // terminal event ([DONE], message_stop, response.completed ...).
 var ErrIncomplete = errors.New("upstream stream ended without a terminal event")
 
+// ErrSSETooLarge is returned when a single SSE line or event exceeds maxSSEEventBytes.
+var ErrSSETooLarge = errors.New("upstream SSE event exceeds size limit")
+
+const maxSSEEventBytes = 16 << 20 // 16 MiB cap per line/event
+
 // Event is a parsed server-sent event.
 type Event struct {
 	Event string
@@ -28,12 +33,54 @@ func NewSSEReader(r io.Reader) *SSEReader {
 	return &SSEReader{r: bufio.NewReaderSize(r, 64*1024)}
 }
 
+// readLine reads up to '\n' with a hard cap of maxSSEEventBytes so a malformed or hostile
+// upstream stream without newlines cannot exhaust memory.
+func (s *SSEReader) readLine() (string, error) {
+	var buf []byte
+	for {
+		frag, err := s.r.ReadSlice('\n')
+		if len(buf)+len(frag) > maxSSEEventBytes {
+			return "", ErrSSETooLarge
+		}
+		if err == bufio.ErrBufferFull {
+			buf = append(buf, frag...)
+			continue
+		}
+		if len(buf) > 0 {
+			buf = append(buf, frag...)
+			return string(buf), err
+		}
+		return string(frag), err
+	}
+}
+
 // Next returns the next event or io.EOF.
 func (s *SSEReader) Next() (Event, error) {
 	var ev Event
 	var data []string
+	dataBytes := 0
 	for {
-		line, err := s.r.ReadString('\n')
+		line, err := s.readLine()
+		if line != "" {
+			line = strings.TrimRight(line, "\r\n")
+			if line == "" {
+				if len(data) > 0 || ev.Event != "" {
+					ev.Data = strings.Join(data, "\n")
+					return ev, nil
+				}
+			} else if !strings.HasPrefix(line, ":") {
+				if strings.HasPrefix(line, "event:") {
+					ev.Event = strings.TrimSpace(line[6:])
+				} else if strings.HasPrefix(line, "data:") {
+					val := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+					dataBytes += len(val) + 1
+					if dataBytes > maxSSEEventBytes {
+						return ev, ErrSSETooLarge
+					}
+					data = append(data, val)
+				}
+			}
+		}
 		if err != nil {
 			if err == io.EOF && (len(data) > 0 || ev.Event != "") {
 				ev.Data = strings.Join(data, "\n")
@@ -41,36 +88,26 @@ func (s *SSEReader) Next() (Event, error) {
 			}
 			return ev, err
 		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			if len(data) == 0 && ev.Event == "" {
-				continue
-			}
-			ev.Data = strings.Join(data, "\n")
-			return ev, nil
-		}
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			ev.Event = strings.TrimSpace(line[6:])
-		} else if strings.HasPrefix(line, "data:") {
-			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-		}
 	}
 }
 
-// WriteSSE formats one event.
+// WriteSSE formats one event, prefixing each line of multi-line data with "data: ".
 func WriteSSE(w io.Writer, event, data string) error {
 	var b bytes.Buffer
 	if event != "" {
-		b.WriteString("event: ")
-		b.WriteString(event)
+		cleanEv := strings.ReplaceAll(strings.ReplaceAll(event, "\r", ""), "\n", "")
+		if cleanEv != "" {
+			b.WriteString("event: ")
+			b.WriteString(cleanEv)
+			b.WriteByte('\n')
+		}
+	}
+	for _, ln := range strings.Split(data, "\n") {
+		b.WriteString("data: ")
+		b.WriteString(strings.TrimSuffix(ln, "\r"))
 		b.WriteByte('\n')
 	}
-	b.WriteString("data: ")
-	b.WriteString(data)
-	b.WriteString("\n\n")
+	b.WriteByte('\n')
 	_, err := w.Write(b.Bytes())
 	return err
 }

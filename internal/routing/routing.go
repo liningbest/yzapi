@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -117,6 +118,7 @@ type Engine struct {
 	embed    EmbedFunc
 	embedID  IdentifiedEmbedFunc // preferred when set: returns the identity of the snapshot that embedded
 	index    atomic.Pointer[[]Sample]
+	reloadMu sync.Mutex
 	identity func() string
 }
 
@@ -137,6 +139,8 @@ var ErrIndexReload = errors.New("route index reload failed")
 // Reload loads all vectorized samples from the database and atomically swaps
 // the in-memory index.
 func (e *Engine) Reload() error {
+	e.reloadMu.Lock()
+	defer e.reloadMu.Unlock()
 	var rows []model.RouteSample
 	if err := e.db.Where("vector IS NOT NULL AND length(vector) > 0").Find(&rows).Error; err != nil {
 		return err

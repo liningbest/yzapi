@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { authApi } from '@/api';
 import type { NormalizedError } from '@/api';
 import { useAuthStore } from '@/stores/auth';
+import { clearSessionCache } from '@/queryClient';
 import BrandMark from '@/components/BrandMark';
 import { useThemeStore } from '@/stores/theme';
 import { SEMANTIC } from '@/utils/constants';
@@ -44,6 +45,7 @@ export default function ChangePassword() {
       await authApi.changePassword(v.old_password, v.new_password);
       message.success(t('auth:changePassword.success'));
       clearAuth();
+      clearSessionCache();
       navigate('/login', { replace: true });
     } catch (e) {
       setError((e as NormalizedError).message);
@@ -59,6 +61,7 @@ export default function ChangePassword() {
       /* ignore */
     }
     clearAuth();
+    clearSessionCache();
     navigate('/login', { replace: true });
   };
 

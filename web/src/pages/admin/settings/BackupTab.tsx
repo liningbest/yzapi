@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Col, Form, InputNumber, Popconfirm, Row, Space, Switch, Table, Typography, Upload, message } from 'antd';
+import { Alert, Button, Col, Form, InputNumber, Modal, Popconfirm, Row, Space, Switch, Table, Typography, Upload, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CloudUploadOutlined, DeleteOutlined, DownloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -81,7 +81,12 @@ export default function BackupTab({ data }: Props) {
               accept=".tar.gz,.tgz,application/gzip"
               showUploadList={false}
               beforeUpload={(file) => {
-                restore.mutate(file);
+                Modal.confirm({
+                  title: t('settings:backup.restore'),
+                  content: `${file.name} — ${t('settings:backup.restoreHint')}`,
+                  okButtonProps: { danger: true },
+                  onOk: () => restore.mutate(file),
+                });
                 return false;
               }}
               disabled={unsupported || restore.isPending}

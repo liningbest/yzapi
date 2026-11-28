@@ -2,6 +2,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,15 @@ func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, mgmt *api.Server,
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	if len(cfg.TrustedProxies) > 0 {
+		if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+			slog.Error("invalid YZAPI_TRUSTED_PROXIES; falling back to trusting no proxies", "err", err)
+			_ = r.SetTrustedProxies(nil)
+		}
+	} else {
+		// Direct deployment default: never trust client-spoofable X-Forwarded-For headers.
+		_ = r.SetTrustedProxies(nil)
+	}
 	r.Use(gin.Recovery(), requestLogger(cfg.Dev), securityHeaders())
 	r.RedirectTrailingSlash = false
 
@@ -42,9 +52,13 @@ func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, mgmt *api.Server,
 
 	// Prometheus metrics
 	r.GET("/metrics", func(c *gin.Context) {
-		if cfg.MetricsToken != "" && c.GetHeader("Authorization") != "Bearer "+cfg.MetricsToken {
-			c.JSON(401, gin.H{"error": "unauthorized"})
-			return
+		if cfg.MetricsToken != "" {
+			want := "Bearer " + cfg.MetricsToken
+			got := c.GetHeader("Authorization")
+			if len(got) != len(want) || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				c.JSON(401, gin.H{"error": "unauthorized"})
+				return
+			}
 		}
 		c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		c.Status(200)
@@ -83,11 +97,31 @@ func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, mgmt *api.Server,
 
 	return &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           gateway.CORS(r), // browser-based clients hit /v1 directly
+		Handler:           dataPlaneCORS(r), // browser-based clients hit /v1 directly; /api and /metrics stay same-origin
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
+}
+
+func isDataPlanePath(p string) bool {
+	return strings.HasPrefix(p, "/v1/") ||
+		strings.HasPrefix(p, "/v1beta/") ||
+		p == "/chat/completions" ||
+		p == "/messages" ||
+		p == "/messages/count_tokens" ||
+		p == "/models"
+}
+
+func dataPlaneCORS(next http.Handler) http.Handler {
+	cors := gateway.CORS(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isDataPlanePath(r.URL.Path) {
+			cors.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func mountSPA(r *gin.Engine, custom http.HandlerFunc) {

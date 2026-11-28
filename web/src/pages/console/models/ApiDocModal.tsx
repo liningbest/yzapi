@@ -54,7 +54,11 @@ export default function ApiDocModal({ open, onClose, baseUrl, exampleModel }: Pr
   }, [root, exampleModel]);
 
   const copyCurl = () => {
-    void navigator.clipboard.writeText(curl).then(() => message.success(t('common:action.copied')));
+    void import('@/utils/clipboard')
+      .then(({ copyText }) => copyText(curl))
+      .then((ok) => {
+        if (ok) message.success(t('common:action.copied'));
+      });
   };
 
   const columns: ColumnsType<Endpoint> = [

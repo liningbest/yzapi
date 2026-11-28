@@ -81,6 +81,14 @@ type Server struct {
 }
 
 func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, st *settings.Store, cipher *crypto.Cipher, eng Engines, version string) (*Server, error) {
+	if cipher != nil {
+		if err := st.SetCipher(cipher); err != nil {
+			return nil, fmt.Errorf("init settings cipher: %w", err)
+		}
+		if err := migrateConfigSnapshotSecrets(db, cipher); err != nil {
+			return nil, fmt.Errorf("migrate snapshot secrets: %w", err)
+		}
+	}
 	a, err := newAuthService(cfg, db)
 	if err != nil {
 		return nil, err
@@ -123,7 +131,7 @@ func (s *Server) Register(r *gin.Engine) {
 	auth.GET("/me", s.requireAuth(), s.me)
 	auth.POST("/change-password", s.requireAuth(), s.changePassword)
 
-	admin := r.Group("/api/admin", s.requireAuth(), s.requireAdmin())
+	admin := r.Group("/api/admin", s.requireAuth(), s.requirePasswordChanged(), s.requireAdmin())
 	{
 		cs := admin.Group("/config/snapshots")
 		cs.GET("", s.listConfigSnapshots)
@@ -222,7 +230,7 @@ func (s *Server) Register(r *gin.Engine) {
 		s.registerComplianceAPI(admin.Group("/compliance"))
 	}
 
-	user := r.Group("/api/user", s.requireAuth())
+	user := r.Group("/api/user", s.requireAuth(), s.requirePasswordChanged())
 	{
 		user.GET("/models", s.userModels)
 		user.GET("/keys", s.listMyKeys)
@@ -281,8 +289,10 @@ func listResp(c *gin.Context, items any, total int64) {
 	c.JSON(200, gin.H{"items": items, "total": total})
 }
 
-// timeRange parses range/from/to query params.
-func timeRange(c *gin.Context) (from, to time.Time) {
+const maxCustomTimeSpan = 366 * 24 * time.Hour
+
+// parseTimeRange parses range/from/to query params and rejects inverted or excessive custom spans.
+func parseTimeRange(c *gin.Context) (from, to time.Time, msg string) {
 	to = time.Now()
 	switch c.DefaultQuery("range", "7d") {
 	case "1h":
@@ -296,15 +306,39 @@ func timeRange(c *gin.Context) (from, to time.Time) {
 	case "90d":
 		from = to.AddDate(0, 0, -90)
 	case "custom":
-		if f, err := time.Parse(time.RFC3339, c.Query("from")); err == nil {
+		if q := c.Query("from"); q != "" {
+			f, err := time.Parse(time.RFC3339, q)
+			if err != nil {
+				return time.Time{}, time.Time{}, "起始时间格式无效（需 RFC3339）"
+			}
 			from = f
 		} else {
 			from = to.AddDate(0, 0, -7)
 		}
-		if t, err := time.Parse(time.RFC3339, c.Query("to")); err == nil {
+		if q := c.Query("to"); q != "" {
+			t, err := time.Parse(time.RFC3339, q)
+			if err != nil {
+				return time.Time{}, time.Time{}, "结束时间格式无效（需 RFC3339）"
+			}
 			to = t
 		}
+		if to.Before(from) {
+			return time.Time{}, time.Time{}, "结束时间不能早于起始时间"
+		}
+		if to.Sub(from) > maxCustomTimeSpan {
+			return time.Time{}, time.Time{}, "自定义时间跨度不能超过 366 天"
+		}
 	default:
+		from = to.AddDate(0, 0, -7)
+	}
+	return from, to, ""
+}
+
+// timeRange parses range/from/to query params, clamping invalid custom spans safely.
+func timeRange(c *gin.Context) (from, to time.Time) {
+	from, to, msg := parseTimeRange(c)
+	if msg != "" {
+		to = time.Now()
 		from = to.AddDate(0, 0, -7)
 	}
 	return from, to

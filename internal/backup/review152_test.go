@@ -200,7 +200,7 @@ func TestR152ApplyResumesAfterEveryMove(t *testing.T) {
 		if _, pending := Pending(live); pending {
 			t.Fatalf("k=%d: still pending", k)
 		}
-		if b, _ := os.ReadFile(filepath.Join(live, "data/security/credential.key")); string(b) != "KEY-BYTES" {
+		if b, _ := os.ReadFile(filepath.Join(live, "data/security/credential.key")); string(b) != testCredKey {
 			t.Fatalf("k=%d: live key %q", k, b)
 		}
 		if b, _ := os.ReadFile(filepath.Join(keep, "security/credential.key")); string(b) != "OLD-KEY" {

@@ -119,6 +119,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const prevDefault = useRef('');
 
   const providerKey = Form.useWatch('provider', form);
+  const accountType = Form.useWatch('account_type', form);
   const type = Form.useWatch('type', form);
   const mappings = Form.useWatch('mappings', form);
   const provider = useMemo(() => providers.find((p) => p.key === providerKey), [providers, providerKey]);
@@ -322,7 +323,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     () => Array.from(new Set((mappings ?? []).map((m) => m?.upstream_model?.trim()).filter((x): x is string => Boolean(x)))),
     [mappings],
   );
-  const protoOpts = protocolOptions(provider, type);
+  const protoOpts = protocolOptions(provider, type, accountType);
   const typeOptions = (provider?.types ?? MODEL_TYPES).map((x) => ({ label: t(`common:type.${x}`), value: x }));
   const docsUrl = providerKey ? PROVIDER_DOCS[providerKey] : undefined;
   const requiredRule = { required: true, message: t('common:common.required') };

@@ -72,7 +72,7 @@ import type {
 const A = '/api/admin';
 
 export const overviewApi = {
-  live: () => get<OverviewLive>(`${A}/overview/live`),
+  live: () => get<OverviewLive>(`${A}/overview/live`, undefined, { skipErrorToast: true }),
   usage: (range: RangeKey) => get<OverviewUsage>(`${A}/overview/usage`, { range }),
 };
 
@@ -249,7 +249,7 @@ export const settingsApi = {
     put<ElasticsearchSettings>(`${A}/settings/elasticsearch`, body),
   testElasticsearch: (body: ElasticsearchSettings) =>
     post<EsTestResult>(`${A}/settings/elasticsearch/test`, body, { skipErrorToast: true }),
-  esStatus: () => get<EsStatus>(`${A}/settings/elasticsearch/status`),
+  esStatus: () => get<EsStatus>(`${A}/settings/elasticsearch/status`, undefined, { skipErrorToast: true }),
 };
 
 export const systemApi = {

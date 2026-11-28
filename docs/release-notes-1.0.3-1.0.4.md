@@ -421,3 +421,26 @@
 
 - 启动时两个检查点取较新者：数据库里随提交原子写入的边界领先于文件检查点（提交后、写文件前崩溃）且落在当前文件的行边界上时以数据库为准，不再回退，保留期已清理明细的历史记录不会在重启后重复计入汇总；尚未提交的尾部仍正常重放。
 
+## 1.0.56：安全、稳定性与前端审计修复
+
+- **认证、权限与出站安全**：
+  - 服务端强制校验 `must_change_password`：首次登录或被重置密码后，改密前所有 `/api/admin/*` 与 `/api/user/*` 返回 403 `must_change_password`。
+  - 登录接口增加按客户端 IP 限流（20 次/分钟，返回 429 `rate_limited`）与 Argon2id 并发上限；新增 `YZAPI_TRUSTED_PROXIES`（默认不信任任何代理头，显式配置反代 IP/CIDR 后才采信转发头用于登录限流与日志 `client_ip`）。
+  - 出站 SSRF 防护与代理隔离：始终拦截云元数据与链路本地地址，新增 `YZAPI_BLOCK_PRIVATE_UPSTREAM=1` 可额外拦截 RFC1918 / 回环 / CGNAT 目标；直连与显式出站代理使用独立 `Transport` 隔离，开启私网拦截时显式代理可正常转发而 `NO_PROXY` 直连目标仍严格执行拨号检查。
+  - 账号池与 Elasticsearch 凭据防泄露：修改账号 `base_url` 或 ES `url`（含由空改为非空）时必须重新提供凭据，禁止复用 `"******"` 或留空（即使 `skip_test: true`）；账号发现/测试与 ES 测试在复用已存凭据时同样禁止替换地址。Elasticsearch `api_key` / `password` 落盘与配置快照全面加密存储，启动时自动迁移存量明文配置与历史快照并重算校验和；快照详情接口脱敏 ES 密钥。
+  - CORS 收敛到数据面路由（`/api/*` 不再输出通配 CORS 头）；`/metrics` Token 改用常量时间比对；`jwt.key` 原子独占创建；会话版本号原子递增；自定义时间范围 `range=custom` 拒绝倒挂或超过 366 天的区间（400）；配置自动快照在 4xx 校验失败时回滚丢弃，不挤占有效历史。
+- **数据面稳定性与协议转换**：
+  - Web 登录失败锁定（`locked`）与数据面 API Key 鉴权解耦，避免暴力尝试登录误伤在线业务 Key；鉴权仅对 `ErrRecordNotFound` 负缓存并动态校验 `expires_at`。
+  - 所属用户组停用时直接返回 403 `group_disabled`，不再回退到默认组；四个模型列表/详情接口（`/v1/models`、`/v1beta/models` 及详情）均按 API Key 白名单过滤。
+  - 修复 Gemini 原生路径含冒号模型名解析；模型名合法性校验前置到领取账号并发槽与半开探测槽之前，非法模型直接返回 400 且不触发冷却或占用探测机会。
+  - 修复并发队列与请求体内存预算的定时唤醒竞态、`chunked` 请求体内存预算读完后按实际大小缩容、`bodyBudget` / 并发槽 / 空闲超时流 `defer` 释放、半开探测在重试/取消路径上的状态回滚、Key+组 RPM 原子准入与月度配额跨月翻页。
+  - SSE 扫描器增加 16 MiB 单行/事件上限并保留无尾换行 EOF 事件，多行 `data:` 逐行加前缀；修复 `ResponsesStreamToChat` 对 `response.failed` 的错误处理与 `CachedTokens` 保留、`ChatStreamToAnthropic` 扣除缓存输入 Token、SSE `Content-Type` 大小写兼容、`stream_options` 400 原始响应体保留、multipart 折叠重复 `model` 字段、合规文本提取覆盖完整对话历史与工具结果。
+- **合规、计量、计价、Elasticsearch 与备份**：
+  - 合规引擎增加全角/零宽字符归一化、词库/样本未全量向量化或维度不匹配时标记 `Degraded`、`Reload` 串行化互斥，以及向量解析对空/NaN/Inf 校验。
+  - 计量 journal 的共享 `journal_state` 仅限 SQLite（PostgreSQL 多实例互不覆盖检查点）；修复超过 1 MiB 撕裂行回扫、损坏尾部推进检查点、真实按主键 5,000 行分批清理与幂等 `Close()`。
+  - PostgreSQL 账本迁移改用 `NUMERIC` 除法与 `BIGINT` 防截断，计价钳制负数与 `int64` 溢出、通配符查找按确定顺序排序。
+  - Elasticsearch 审计队列接入安全出站传输与 64 MiB 内存上限，完整解析 `_bulk` 响应错误（HTTP ≥300、读取/截断/JSON 解析失败或 `errors:true` 均记为失败并计入 `dropped`），停机分批刷写，保留期清理支持取消与 `index_prefix` 校验。
+  - 备份包创建与暂存互斥、唯一临时文件名、`gz.Close()` 检查、拒绝重复 `manifest.json`、校验 `credential.key` 格式及路径遍历拦截。
+- **前端安全与体验**：
+  - 用量趋势图 Tooltip 对序列名与坐标轴值做 HTML 转义，消除存储型 XSS；登出、改密、401 与重新登录时统一清理 React Query 缓存，避免同标签页切换账号残留上一用户数据；新增全局 `ErrorBoundary`、Blob 错误响应解析、登录后回跳原页面、设置页 `backup` 标签直达路由、快照详情空安全与恢复后全量缓存失效、备份还原前弹窗确认、账号抽屉按账号类型过滤协议、后台轮询静默错误处理、倒计时归零清理定时器与 HTTP 局域网剪贴板兜底。
+- **升级说明**：直接替换二进制或镜像，无破坏性表结构变更；历史明文 Elasticsearch 配置与历史配置快照会在首次启动时自动加密迁移。如部署在 Nginx / 1Panel / Caddy 等反向代理之后，建议配置 `YZAPI_TRUSTED_PROXIES`。

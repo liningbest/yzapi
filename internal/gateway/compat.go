@@ -50,24 +50,42 @@ func (g *Gateway) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 			ups = req.snap.PassthroughFor(model.TypeText)
 		}
 		for _, up := range ups {
-			if !up.HasProtocol(model.ProtoAnthropicMessages) || !g.health.available(up.ID) {
+			if !up.HasProtocol(model.ProtoAnthropicMessages) {
 				continue
 			}
 			// Same per-account slot as a generation request: a full account is skipped,
-			// never sent one more request.
+			// never sent one more request. Check slot before claiming any half-open probe.
 			ctr := g.accounts.get(up.ID)
 			if !ctr.tryAcquire(int64(up.MaxConcurrency)) {
 				continue
 			}
-			raw := make(map[string]json.RawMessage, len(req.raw))
-			for k, v := range req.raw {
-				raw[k] = v
+			if !g.health.available(up.ID) {
+				ctr.release()
+				continue
 			}
-			mb, _ := json.Marshal(up.mapModel(cand))
-			raw["model"] = mb
-			out, _ := json.Marshal(raw)
-			served := g.proxyCountTokens(w, r, up, out)
-			ctr.release()
+			served := func() bool {
+				defer ctr.release()
+				probing := g.health.isProbing(up.ID)
+				settled := false
+				defer func() {
+					if probing && !settled {
+						g.health.abortProbe(up.ID)
+					}
+				}()
+				raw := make(map[string]json.RawMessage, len(req.raw))
+				for k, v := range req.raw {
+					raw[k] = v
+				}
+				mb, _ := json.Marshal(up.mapModel(cand))
+				raw["model"] = mb
+				out, _ := json.Marshal(raw)
+				ok := g.proxyCountTokens(w, r, up, out)
+				if ok {
+					g.health.ok(up.ID)
+					settled = true
+				}
+				return ok
+			}()
 			if served {
 				return
 			}
@@ -122,16 +140,17 @@ func (g *Gateway) HandleModel(w http.ResponseWriter, r *http.Request) {
 	}
 	id := strings.TrimPrefix(r.URL.Path, "/v1/models/")
 	snap := g.snap.get()
-	grp := snap.Groups[p.GroupID]
-	if grp == nil || !grp.Enabled {
-		grp = snap.DefaultGroup
+	grp := resolveGroup(snap, p.GroupID)
+	if grp == nil {
+		writeError(w, false, ErrGroupDisabled)
+		return
 	}
 	canonical, typ, st := snap.ResolveDetail(id, "")
 	if st == ResolveAmbiguous {
 		writeError(w, false, newErr(400, "model_ambiguous", "Model '"+id+"' matches more than one configured model"))
 		return
 	}
-	if st != ResolveFound || (grp != nil && grp.Allowed != nil && !grp.Allowed[canonical] && !grp.ModelGroupNames[canonical]) {
+	if st != ResolveFound || (grp.Allowed != nil && !grp.Allowed[canonical] && !grp.ModelGroupNames[canonical]) || (p.KeyModels != nil && !p.KeyModels[canonical]) {
 		writeError(w, false, ErrModelNotFound)
 		return
 	}

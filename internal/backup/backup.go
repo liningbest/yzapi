@@ -23,13 +23,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"yzapi/internal/crypto"
 	"yzapi/internal/logstore"
+)
+
+var (
+	stageMu sync.Mutex
+	localMu sync.Mutex
 )
 
 // FormatVersion is bumped when the archive layout changes incompatibly.
@@ -270,6 +277,8 @@ const maxExtracted = 16 << 30
 // matching checksum, paths are confined to the three data directories, and the database
 // must open and contain the users table. Nothing live is touched.
 func Stage(dataDir string, r io.Reader) (Manifest, error) {
+	stageMu.Lock()
+	defer stageMu.Unlock()
 	var m Manifest
 	if err := os.MkdirAll(filepath.Join(dataDir, "data"), 0o750); err != nil {
 		return m, err
@@ -322,6 +331,7 @@ func unpack(dir string, r io.Reader) (Manifest, error) {
 	if err != nil {
 		return m, fmt.Errorf("not a gzip archive: %w", err)
 	}
+	defer gz.Close()
 	tr := tar.NewReader(gz)
 	seen := map[string]string{}
 	haveManifest := false
@@ -339,6 +349,9 @@ func unpack(dir string, r io.Reader) (Manifest, error) {
 			continue
 		}
 		if name == manifestName {
+			if haveManifest {
+				return m, errors.New("archive lists manifest.json twice")
+			}
 			b, err := io.ReadAll(io.LimitReader(tr, 1<<20))
 			if err != nil {
 				return m, err
@@ -380,6 +393,9 @@ func unpack(dir string, r io.Reader) (Manifest, error) {
 		}
 		seen[name] = hex.EncodeToString(hsh.Sum(nil))
 	}
+	if err := gz.Close(); err != nil {
+		return m, fmt.Errorf("gzip trailer verification failed: %w", err)
+	}
 	if !haveManifest {
 		return m, errors.New("archive has no manifest.json; not a yzapi backup")
 	}
@@ -414,7 +430,23 @@ func unpack(dir string, r io.Reader) (Manifest, error) {
 	if err := checkDatabase(filepath.Join(dir, filepath.FromSlash(dbRel))); err != nil {
 		return m, fmt.Errorf("database in backup: %w", err)
 	}
+	if err := checkCredentialKey(filepath.Join(dir, filepath.FromSlash(securityDir+"/credential.key"))); err != nil {
+		return m, fmt.Errorf("credential.key in backup: %w", err)
+	}
 	return m, nil
+}
+
+func checkCredentialKey(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != 32 {
+		return errors.New("malformed 32-byte hex key")
+	}
+	_, err = crypto.NewCipher(key)
+	return err
 }
 
 // Pending reports whether a staged restore is waiting for the next start.
@@ -559,6 +591,8 @@ func Dir(dataDir string) (string, error) {
 
 // CreateLocal writes a backup into dataDir/backups and returns its Info.
 func CreateLocal(ctx context.Context, db *gorm.DB, dataDir, appVersion string) (Info, error) {
+	localMu.Lock()
+	defer localMu.Unlock()
 	dir, err := Dir(dataDir)
 	if err != nil {
 		return Info{}, err
@@ -568,12 +602,20 @@ func CreateLocal(ctx context.Context, db *gorm.DB, dataDir, appVersion string) (
 		ver = "dev"
 	}
 	ver = regexp.MustCompile(`[^A-Za-z0-9._-]`).ReplaceAllString(ver, "_")
-	name := fmt.Sprintf("yzapi-backup-%s-%s.tar.gz", time.Now().Format("20060102-150405"), ver)
-	tmp := filepath.Join(dir, "."+name+".tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	base := fmt.Sprintf("yzapi-backup-%s-%s", time.Now().Format("20060102-150405"), ver)
+	name := base + ".tar.gz"
+	for i := 1; i < 100; i++ {
+		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		name = fmt.Sprintf("%s-%d.tar.gz", base, i)
+	}
+	f, err := os.CreateTemp(dir, ".yzapi-backup-*.tmp")
 	if err != nil {
 		return Info{}, err
 	}
+	tmp := f.Name()
+	_ = f.Chmod(0o600)
 	if _, err := Create(ctx, db, dataDir, appVersion, f); err != nil {
 		f.Close()
 		os.Remove(tmp)
@@ -663,8 +705,14 @@ func allowedPath(name string) bool {
 		return false
 	}
 	for _, p := range allowedPrefixes {
-		if name == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(name, p) && !strings.Contains(strings.TrimPrefix(name, p), "/")) {
+		if name == p {
 			return true
+		}
+		if strings.HasSuffix(p, "/") && strings.HasPrefix(name, p) {
+			rest := strings.TrimPrefix(name, p)
+			if rest != "" && rest != "." && !strings.Contains(rest, "/") {
+				return true
+			}
 		}
 	}
 	return false

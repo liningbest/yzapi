@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -404,26 +405,40 @@ func (s *Server) updateAccount(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
-	key := strings.TrimSpace(in.APIKey)
-	if key == "" || key == "******" {
-		key, _ = s.cipher.Decrypt(a.APIKeyEnc)
-	}
-	keyChanged := key != mustDecrypt(s, a.APIKeyEnc)
+	rawKey := strings.TrimSpace(in.APIKey)
+	reuseKey := rawKey == "" || rawKey == "******"
 	// Snapshot before Updates(&a): gorm writes the new values back into a, so a
 	// comparison made afterwards would always say "unchanged".
 	baseChanged := in.BaseURL != a.BaseURL
+	var (
+		enc        string
+		keyChanged bool
+		probeKey   string
+	)
+	if reuseKey {
+		if baseChanged {
+			badRequest(c, "修改服务地址时请重新填写 API Key")
+			return
+		}
+		enc = a.APIKeyEnc
+	} else {
+		oldKey, derr := s.cipher.Decrypt(a.APIKeyEnc)
+		keyChanged = derr != nil || rawKey != oldKey
+		probeKey = rawKey
+		var err error
+		enc, err = s.cipher.Encrypt(rawKey)
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+	}
 	if !in.SkipTest && (keyChanged || baseChanged) {
-		if ok, _, msg := s.probeAccount(c.Request.Context(), &in, key); !ok {
+		if ok, _, msg := s.probeAccount(c.Request.Context(), &in, probeKey); !ok {
 			fail(c, 400, "validation_failed", "连接验证失败: "+msg)
 			return
 		}
 	}
-	enc, err := s.cipher.Encrypt(key)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
 		upd := map[string]any{"name": in.Name, "provider": in.Provider, "account_type": in.AccountType, "base_url": in.BaseURL,
 			// A plain []string in an Updates map is rendered by gorm as a SQL row value "(?, ?)"
 			// ("row value misused" on SQLite); StringList serialises to its JSON column form.
@@ -595,10 +610,19 @@ func (s *Server) discoverModels(c *gin.Context) {
 	if (key == "" || key == "******") && in.AccountID > 0 {
 		var a model.Account
 		if err := s.db.First(&a, in.AccountID).Error; err == nil {
-			key, _ = s.cipher.Decrypt(a.APIKeyEnc)
-			if in.BaseURL == "" {
-				in.BaseURL = a.BaseURL
+			storedBase := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
+			reqBase := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+			if reqBase != "" && reqBase != storedBase {
+				badRequest(c, "使用已存密钥拉取模型时不能更改服务地址，请重新填写 API Key")
+				return
 			}
+			var derr error
+			key, derr = s.cipher.Decrypt(a.APIKeyEnc)
+			if derr != nil {
+				serverError(c, fmt.Errorf("decrypt account key: %w", derr))
+				return
+			}
+			in.BaseURL = storedBase
 		}
 	}
 	base := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
@@ -609,6 +633,10 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	if base == "" {
 		badRequest(c, "服务地址不能为空")
+		return
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		badRequest(c, "服务地址必须以 http:// 或 https:// 开头")
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
@@ -712,7 +740,7 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (b
 			url = base + "/responses"
 			body = map[string]any{"model": testModel, "input": "ping", "max_output_tokens": 16}
 		case has[model.ProtoGemini]:
-			url = base + "/models/" + testModel + ":generateContent"
+			url = base + "/models/" + neturl.PathEscape(testModel) + ":generateContent"
 			proto = model.ProtoGemini
 			body = map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]string{{"text": "ping"}}}},
 				"generationConfig": map[string]any{"maxOutputTokens": 5}}
@@ -763,7 +791,16 @@ func (s *Server) testAccount(c *gin.Context) {
 	}
 	key := strings.TrimSpace(in.APIKey)
 	if (key == "" || key == "******") && existing != nil {
-		key, _ = s.cipher.Decrypt(existing.APIKeyEnc)
+		if strings.TrimRight(strings.TrimSpace(in.BaseURL), "/") != strings.TrimRight(strings.TrimSpace(existing.BaseURL), "/") {
+			badRequest(c, "修改服务地址测试连接时请重新填写 API Key")
+			return
+		}
+		var derr error
+		key, derr = s.cipher.Decrypt(existing.APIKeyEnc)
+		if derr != nil {
+			serverError(c, fmt.Errorf("decrypt account key: %w", derr))
+			return
+		}
 	}
 	if key == "" {
 		badRequest(c, "API Key 不能为空")
@@ -798,7 +835,11 @@ func (s *Server) testAccountModel(c *gin.Context) {
 		notFound(c)
 		return
 	}
-	key, _ := s.cipher.Decrypt(a.APIKeyEnc)
+	key, derr := s.cipher.Decrypt(a.APIKeyEnc)
+	if derr != nil {
+		serverError(c, fmt.Errorf("decrypt account key: %w", derr))
+		return
+	}
 	probe := &accountIn{Provider: a.Provider, Type: a.Type, BaseURL: a.BaseURL, Protocols: a.Protocols, TestModel: strings.TrimSpace(in.Model)}
 	if a.Type == model.TypeImage || a.Type == model.TypeCustom {
 		c.JSON(200, gin.H{"ok": true, "latency_ms": 0, "message": "该类型账号不做真实调用", "model": in.Model})
@@ -924,7 +965,11 @@ func (s *Server) cacheCheckAccount(c *gin.Context) {
 		badRequest(c, "只有文本账号可以做缓存自检")
 		return
 	}
-	key, _ := s.cipher.Decrypt(a.APIKeyEnc)
+	key, derr := s.cipher.Decrypt(a.APIKeyEnc)
+	if derr != nil {
+		serverError(c, fmt.Errorf("decrypt account key: %w", derr))
+		return
+	}
 	has := map[string]bool{}
 	for _, p := range a.Protocols {
 		has[p] = true
@@ -950,7 +995,7 @@ func (s *Server) cacheCheckAccount(c *gin.Context) {
 		url, proto = base+"/responses", model.ProtoOpenAIResponses
 		body = map[string]any{"model": in.Model, "max_output_tokens": 16, "instructions": prefix, "input": "Reply with the single word: ok"}
 	case has[model.ProtoGemini]:
-		url, proto = base+"/models/"+in.Model+":generateContent", model.ProtoGemini
+		url, proto = base+"/models/"+neturl.PathEscape(in.Model)+":generateContent", model.ProtoGemini
 		body = map[string]any{"systemInstruction": map[string]any{"parts": []map[string]string{{"text": prefix}}},
 			"contents":         []map[string]any{{"role": "user", "parts": []map[string]string{{"text": "Reply with the single word: ok"}}}},
 			"generationConfig": map[string]any{"maxOutputTokens": 5}}

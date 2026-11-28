@@ -70,7 +70,10 @@ func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float32, error
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("embeddings: read response: %w", err)
+	}
 	var er embedResp
 	if err := json.Unmarshal(raw, &er); err != nil {
 		return nil, fmt.Errorf("embeddings: bad response (%d): %s", resp.StatusCode, truncate(string(raw), 200))
@@ -85,15 +88,27 @@ func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float32, error
 	out := make([][]float32, len(inputs))
 	for _, d := range er.Data {
 		if d.Index >= 0 && d.Index < len(out) {
+			if len(d.Embedding) == 0 || !isFiniteVec(d.Embedding) {
+				return nil, errors.New("embeddings: invalid or empty vector in response")
+			}
 			out[d.Index] = Normalize(d.Embedding)
 		}
 	}
 	for i := range out {
-		if out[i] == nil {
+		if len(out[i]) == 0 {
 			return nil, errors.New("embeddings: missing vector in response")
 		}
 	}
 	return out, nil
+}
+
+func isFiniteVec(v []float32) bool {
+	for _, x := range v {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func truncate(s string, n int) string {
@@ -107,9 +122,13 @@ func truncate(s string, n int) string {
 func Normalize(v []float32) []float32 {
 	var sum float64
 	for _, x := range v {
-		sum += float64(x) * float64(x)
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		sum += f * f
 	}
-	if sum == 0 {
+	if sum == 0 || math.IsInf(sum, 0) {
 		return v
 	}
 	inv := float32(1 / math.Sqrt(sum))

@@ -28,7 +28,7 @@ import BackupTab from './settings/BackupTab';
 export default function Settings() {
   const { t } = useTranslation(['settings', 'common']);
   const [params, setParams] = useSearchParams();
-  const VALID = ['basic', 'performance', 'vector', 'smart_route', 'compliance', 'pricing', 'config', 'elasticsearch'];
+  const VALID = ['basic', 'performance', 'vector', 'smart_route', 'compliance', 'pricing', 'config', 'backup', 'elasticsearch'];
   const initial = params.get('tab');
   const [tab, setTabState] = useState(initial && VALID.includes(initial) ? initial : 'basic');
   const setTab = (k: string) => {

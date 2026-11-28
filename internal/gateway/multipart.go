@@ -84,9 +84,9 @@ func (f *multipartBody) encode(upstreamModel string) ([]byte, error) {
 	w := multipart.NewWriter(&buf)
 	wroteModel := false
 	for _, p := range f.parts {
-		if p.name == "model" && p.filename == "" {
+		if p.name == "model" {
 			if wroteModel {
-				continue // duplicate model fields collapse into the rewritten one
+				continue // collapse all "model" parts (including file-typed ones) into the rewritten field
 			}
 			if err := w.WriteField("model", upstreamModel); err != nil {
 				return nil, err

@@ -29,10 +29,14 @@ func testDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func sampleTime() time.Time {
+	return time.Now().UTC().Truncate(time.Hour).Add(-2*time.Hour + 30*time.Minute)
+}
+
 func sample(id string, tokens int64) *model.CallLog {
 	return &model.CallLog{RequestID: id, UserID: 1, GroupID: 1, Provider: "p", RequestModel: "m", APIType: "text",
 		Result: "success", StatusCode: 200, PromptTokens: tokens, TotalTokens: tokens, UsageStatus: model.UsageConfirmed,
-		CreatedAt: time.Date(2026, 9, 8, 10, 30, 0, 0, time.UTC)}
+		CreatedAt: sampleTime()}
 }
 
 func waitFor(t *testing.T, cond func() bool) {
@@ -100,7 +104,8 @@ func TestJournalCommitReplayAndIdempotency(t *testing.T) {
 	if st := s2.Stats(); st.Replayed != 1 || st.Dropped != 0 {
 		t.Fatalf("stats = %+v", st)
 	}
-	mm, err := Reconcile(db, time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC))
+	stDay := sampleTime().Truncate(24 * time.Hour)
+	mm, err := Reconcile(db, stDay, stDay.Add(24*time.Hour))
 	if err != nil || len(mm) != 0 {
 		t.Fatalf("reconcile: %v %+v", err, mm)
 	}
@@ -115,7 +120,7 @@ func TestRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Create(&model.UsageHourly{Hour: logs[0].CreatedAt.Truncate(time.Hour), UserID: 1, GroupID: 1, Provider: "p", RequestModel: "m", APIType: "text", Requests: 99, TotalTokens: 999})
-	from := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
+	from := logs[0].CreatedAt.Truncate(24 * time.Hour)
 	mm, _ := Reconcile(db, from, from.Add(24*time.Hour))
 	if len(mm) != 1 {
 		t.Fatalf("expected drift to be detected, got %+v", mm)
@@ -218,11 +223,13 @@ func TestReconcileMidHourRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Record(sample("m1", 4)) // created 10:30
+	rec := sample("m1", 4) // created at :30 of its hour
+	s.Record(rec)
 	waitFor(t, func() bool { var n int64; db.Model(&model.CallLog{}).Count(&n); return n == 1 })
 	s.Close(context.Background())
-	from := time.Date(2026, 9, 8, 10, 15, 0, 0, time.UTC)
-	to := time.Date(2026, 9, 8, 10, 45, 0, 0, time.UTC)
+	hr := rec.CreatedAt.Truncate(time.Hour)
+	from := hr.Add(15 * time.Minute)
+	to := hr.Add(45 * time.Minute)
 	mm, err := Reconcile(db, from, to)
 	if err != nil || len(mm) != 0 {
 		t.Fatalf("expected consistent, got %v %+v", err, mm)

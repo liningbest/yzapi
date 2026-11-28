@@ -14,10 +14,15 @@ export function useCountdown(until: string | null | undefined): string {
       setText('');
       return;
     }
+    let id: number | undefined;
     const tick = () => {
       const diff = Math.max(0, target.diff(dayjs(), 'second'));
       if (diff <= 0) {
         setText('');
+        if (id !== undefined) {
+          window.clearInterval(id);
+          id = undefined;
+        }
         return;
       }
       const m = Math.floor(diff / 60);
@@ -25,8 +30,12 @@ export function useCountdown(until: string | null | undefined): string {
       setText(`${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`);
     };
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    if (target.diff(dayjs(), 'second') > 0) {
+      id = window.setInterval(tick, 1000);
+    }
+    return () => {
+      if (id !== undefined) window.clearInterval(id);
+    };
   }, [until]);
   return text;
 }

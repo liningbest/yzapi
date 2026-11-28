@@ -112,10 +112,19 @@ func (g *gate) acquire(ctx context.Context, timeout time.Duration) error {
 		return ErrGatewayBusy
 	}
 	g.waiting++
-	deadline := time.Now().Add(timeout)
-	timer := time.AfterFunc(timeout, func() { g.cond.Broadcast() })
+	expired := false
+	timer := time.AfterFunc(timeout, func() {
+		g.mu.Lock()
+		expired = true
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
 	defer timer.Stop()
-	stop := context.AfterFunc(ctx, func() { g.cond.Broadcast() })
+	stop := context.AfterFunc(ctx, func() {
+		g.mu.Lock()
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
 	defer stop()
 	for {
 		if g.limit <= 0 || g.inflight < g.limit {
@@ -124,7 +133,7 @@ func (g *gate) acquire(ctx context.Context, timeout time.Duration) error {
 			g.mu.Unlock()
 			return nil
 		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
+		if ctx.Err() != nil || expired {
 			g.waiting--
 			g.mu.Unlock()
 			return ErrQueueTimeout
@@ -173,19 +182,28 @@ func (b *budget) acquire(ctx context.Context, n int64, timeout time.Duration) bo
 	if n <= 0 {
 		return true
 	}
-	deadline := time.Now().Add(timeout)
-	timer := time.AfterFunc(timeout, func() { b.cond.Broadcast() })
-	defer timer.Stop()
-	stop := context.AfterFunc(ctx, func() { b.cond.Broadcast() })
-	defer stop()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	expired := false
+	timer := time.AfterFunc(timeout, func() {
+		b.mu.Lock()
+		expired = true
+		b.cond.Broadcast()
+		b.mu.Unlock()
+	})
+	defer timer.Stop()
+	stop := context.AfterFunc(ctx, func() {
+		b.mu.Lock()
+		b.cond.Broadcast()
+		b.mu.Unlock()
+	})
+	defer stop()
 	for {
 		if b.limit <= 0 || b.used+n <= b.limit || (b.used == 0 && n > b.limit) {
 			b.used += n
 			return true
 		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
+		if ctx.Err() != nil || expired {
 			return false
 		}
 		b.cond.Wait()

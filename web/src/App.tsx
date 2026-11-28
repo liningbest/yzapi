@@ -1,21 +1,40 @@
-import { Suspense, useMemo } from 'react';
+import { Component, Suspense, useMemo } from 'react';
+import type { ReactNode } from 'react';
 import { RouterProvider } from 'react-router-dom';
-import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd';
+import { App as AntdApp, Button, ConfigProvider, Result, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import zhTW from 'antd/locale/zh_TW';
 import enUS from 'antd/locale/en_US';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useThemeStore } from '@/stores/theme';
 import { useLocaleStore } from '@/stores/locale';
 import '@/stores/site';
 import { router } from '@/router';
+import { queryClient } from '@/queryClient';
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, refetchOnWindowFocus: false, staleTime: 10_000 },
-    mutations: { retry: false },
-  },
-});
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <Result
+          status="error"
+          title="页面渲染异常"
+          subTitle={this.state.error.message}
+          extra={
+            <Button type="primary" onClick={() => window.location.reload()}>
+              刷新页面
+            </Button>
+          }
+        />
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const ANTD_LOCALES = { 'zh-CN': zhCN, 'zh-TW': zhTW, en: enUS } as const;
 
@@ -134,9 +153,11 @@ export default function App() {
     <ConfigProvider theme={themeConfig} locale={ANTD_LOCALES[locale]}>
       <AntdApp>
         <QueryClientProvider client={queryClient}>
-          <Suspense fallback={<div style={{ minHeight: '100vh' }} />}>
-            <RouterProvider router={router} />
-          </Suspense>
+          <ErrorBoundary>
+            <Suspense fallback={<div style={{ minHeight: '100vh' }} />}>
+              <RouterProvider router={router} />
+            </Suspense>
+          </ErrorBoundary>
         </QueryClientProvider>
       </AntdApp>
     </ConfigProvider>

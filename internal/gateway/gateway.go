@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/tls"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -83,7 +82,7 @@ type Gateway struct {
 	apikeys  *counterMap
 	accounts *counterMap
 
-	transport atomic.Pointer[http.Transport]
+	transport atomic.Pointer[config.SafeTransport]
 	client    atomic.Pointer[http.Client]
 
 	router  atomic.Pointer[Router]
@@ -96,8 +95,9 @@ type Gateway struct {
 	DecisionLogger func(*model.RouteDecision)
 	BodySink       BodySink
 
-	bodyBudget *budget
-	Metrics    Metrics
+	bodyBudget     *budget
+	trustedProxies *config.TrustedProxyMatcher
+	Metrics        Metrics
 }
 
 // Metrics holds request-level counters exported at /metrics.
@@ -148,6 +148,14 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 		Metrics:  newMetrics(),
 	}
 	g.snap = snapshotHolder{db: db, cipher: cipher}
+	if len(cfg.TrustedProxies) > 0 {
+		m, err := config.NewTrustedProxyMatcher(cfg.TrustedProxies)
+		if err != nil {
+			slog.Error("invalid YZAPI_TRUSTED_PROXIES; data-plane client IP ignores forwarded headers", "err", err)
+		} else {
+			g.trustedProxies = m
+		}
+	}
 	perf := st.Get().Performance
 	g.gate = newGate(perf.MaxConcurrency, perf.QueueSize)
 	g.bodyBudget = newBudget(int64(max(perf.MaxBodyMemoryMB, 1)) << 20)
@@ -175,7 +183,6 @@ func (g *Gateway) buildTransport(perf settings.Performance) {
 		connTimeout = 10 * time.Second
 	}
 	tr := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: connTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConns:          2000,
 		MaxIdleConnsPerHost:   256,
 		MaxConnsPerHost:       0,
@@ -199,8 +206,12 @@ func (g *Gateway) buildTransport(perf settings.Performance) {
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
-	g.client.Store(&http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
-	if old := g.transport.Swap(tr); old != nil {
+	safeTr := config.NewSafeTransport(tr, connTimeout, 30*time.Second, g.cfg.BlockPrivateUpstream)
+	g.client.Store(&http.Client{
+		Transport:     safeTr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
+	if old := g.transport.Swap(safeTr); old != nil {
 		// In-flight requests keep their own reference; only idle connections are dropped.
 		old.CloseIdleConnections()
 	}

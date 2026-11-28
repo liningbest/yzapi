@@ -38,6 +38,14 @@ type Config struct {
 	// Optional bearer token required to scrape /metrics (empty = open).
 	MetricsToken string
 
+	// TrustedProxies lists reverse-proxy IPs or CIDRs allowed to supply X-Forwarded-For
+	// (YZAPI_TRUSTED_PROXIES, comma-separated). Empty = trust no proxies (direct peer IP).
+	TrustedProxies []string
+
+	// BlockPrivateUpstream blocks RFC1918/loopback outbound destinations in addition to
+	// always-blocked cloud metadata / link-local addresses (YZAPI_BLOCK_PRIVATE_UPSTREAM=1).
+	BlockPrivateUpstream bool
+
 	ShutdownTimeout time.Duration
 }
 
@@ -73,6 +81,8 @@ func Load() *Config {
 		UpstreamHTTP2:        env("YZAPI_UPSTREAM_HTTP2", "1") != "0",
 		LogLevel:             env("YZAPI_LOG_LEVEL", "info"),
 		MetricsToken:         env("YZAPI_METRICS_TOKEN", ""),
+		TrustedProxies:       ParseTrustedProxies(env("YZAPI_TRUSTED_PROXIES", "")),
+		BlockPrivateUpstream: env("YZAPI_BLOCK_PRIVATE_UPSTREAM", "") == "1",
 		Dev:                  env("YZAPI_DEV", "") == "1",
 		ShutdownTimeout:      time.Duration(envInt("YZAPI_SHUTDOWN_TIMEOUT", 60)) * time.Second,
 	}

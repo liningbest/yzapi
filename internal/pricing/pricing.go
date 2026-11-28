@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -276,8 +277,13 @@ func (s *Service) Lookup(provider, modelName string) (model.ModelPrice, bool) {
 	for _, key := range []string{strings.ToLower(provider), "", "*"} {
 		var rows []model.ModelPrice
 		if key == "*" {
-			for _, rs := range s.byProvider {
-				rows = append(rows, rs...)
+			pkeys := make([]string, 0, len(s.byProvider))
+			for pk := range s.byProvider {
+				pkeys = append(pkeys, pk)
+			}
+			sort.Strings(pkeys)
+			for _, pk := range pkeys {
+				rows = append(rows, s.byProvider[pk]...)
 			}
 		} else {
 			rows = s.byProvider[key]
@@ -314,6 +320,18 @@ func (s *Service) Cost(provider, modelName string, prompt, completion, cached, c
 	if !ok {
 		return 0, false
 	}
+	if prompt < 0 {
+		prompt = 0
+	}
+	if completion < 0 {
+		completion = 0
+	}
+	if cached < 0 {
+		cached = 0
+	}
+	if cacheWrite < 0 {
+		cacheWrite = 0
+	}
 	if cached > prompt {
 		cached = prompt
 	}
@@ -326,7 +344,14 @@ func (s *Service) Cost(provider, modelName string, prompt, completion, cached, c
 	}
 	plain := prompt - cached - cacheWrite
 	amount := (float64(plain)*p.InputPerM + float64(cached)*p.CachedInputPerM + float64(cacheWrite)*writePrice + float64(completion)*p.OutputPerM) / 1e6
-	return int64(math.Round(s.toLedger(amount, p.Currency) * 1e6)), true
+	micros := math.Round(s.toLedger(amount, p.Currency) * 1e6)
+	if math.IsNaN(micros) || micros < 0 {
+		return 0, true
+	}
+	if micros >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	return int64(micros), true
 }
 
 func (s *Service) rate() float64 {
@@ -459,7 +484,13 @@ func MigrateLedger(db *gorm.DB, st *settings.Store) error {
 		// first migration of a database that has no marker at all (a 1.0.12 database).
 		// Any later pass, whatever the recorded origin, finds them already in USD (R117-01).
 		if divide && !found {
-			if err := tx.Exec("UPDATE usage_hourlies SET cost_micros = CAST(ROUND(cost_micros / ?) AS INTEGER) WHERE cost_micros <> 0", rate).Error; err != nil {
+			q := "UPDATE usage_hourlies SET cost_micros = CAST(ROUND(cost_micros / ?) AS INTEGER) WHERE cost_micros <> 0"
+			if tx.Dialector.Name() == "postgres" {
+				// Use NUMERIC division + BIGINT on PostgreSQL to avoid 32-bit INTEGER overflow
+				// on large hourly sums (INTEGER caps at ~2147 USD in micros).
+				q = "UPDATE usage_hourlies SET cost_micros = CAST(ROUND(CAST(cost_micros AS NUMERIC) / CAST(? AS NUMERIC)) AS BIGINT) WHERE cost_micros <> 0"
+			}
+			if err := tx.Exec(q, rate).Error; err != nil {
 				return err
 			}
 		}

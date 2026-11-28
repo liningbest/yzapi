@@ -21,9 +21,11 @@ import (
 )
 
 const (
-	ctxUser        = "user"
-	maxFailedLogin = 5
-	tokenTTL       = 7 * 24 * time.Hour
+	ctxUser         = "user"
+	maxFailedLogin  = 5
+	tokenTTL        = 7 * 24 * time.Hour
+	loginRateLimit  = 20
+	loginRateWindow = time.Minute
 )
 
 type authService struct {
@@ -35,6 +37,12 @@ type authService struct {
 	// read that started before a logout / disable / password change cannot write a
 	// stale session_version back after the invalidation ran.
 	gen atomic.Uint64
+
+	// Login flood protection: per-IP sliding window + bounded Argon2id semaphore so
+	// concurrent logins cannot exhaust memory (64 MiB per Argon2id verify).
+	loginMu  sync.Mutex
+	loginHit map[string][]time.Time
+	argonSem chan struct{}
 }
 
 type cachedUser struct {
@@ -54,18 +62,70 @@ func newAuthService(cfg *config.Config, db *gorm.DB) (*authService, error) {
 	secret := []byte(cfg.JWTSecret)
 	if len(secret) == 0 {
 		dir := filepath.Join(cfg.DataDir, "data", "security")
-		_ = os.MkdirAll(dir, 0o700)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
 		path := filepath.Join(dir, "jwt.key")
 		b, err := os.ReadFile(path)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			b = []byte(crypto.RandomToken(48))
-			if err := os.WriteFile(path, b, 0o600); err != nil {
-				return nil, err
+			f, oerr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if oerr == nil {
+				_, werr := f.Write(b)
+				cerr := f.Close()
+				if werr != nil {
+					return nil, werr
+				}
+				if cerr != nil {
+					return nil, cerr
+				}
+			} else if errors.Is(oerr, os.ErrExist) {
+				b, err = os.ReadFile(path)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				return nil, oerr
 			}
+		} else if err != nil {
+			return nil, err
 		}
 		secret = b
 	}
-	return &authService{db: db, secret: secret}, nil
+	semSize := runtime.GOMAXPROCS(0)
+	if semSize < 2 {
+		semSize = 2
+	}
+	if semSize > 8 {
+		semSize = 8
+	}
+	return &authService{db: db, secret: secret, loginHit: map[string][]time.Time{}, argonSem: make(chan struct{}, semSize)}, nil
+}
+
+func (a *authService) allowLoginIP(ip string) bool {
+	now := time.Now()
+	cutoff := now.Add(-loginRateWindow)
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	if len(a.loginHit) > 4096 {
+		for k, ts := range a.loginHit {
+			if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+				delete(a.loginHit, k)
+			}
+		}
+	}
+	ts := a.loginHit[ip]
+	i := 0
+	for i < len(ts) && ts[i].Before(cutoff) {
+		i++
+	}
+	ts = ts[i:]
+	if len(ts) >= loginRateLimit {
+		a.loginHit[ip] = ts
+		return false
+	}
+	a.loginHit[ip] = append(ts, now)
+	return true
 }
 
 func (a *authService) issue(u *model.User) (string, error) {
@@ -163,6 +223,16 @@ func (s *Server) requireAdmin() gin.HandlerFunc {
 	}
 }
 
+func (s *Server) requirePasswordChanged() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if cur(c).MustChangePassword {
+			fail(c, 403, "must_change_password", "请先修改初始密码后再继续操作")
+			return
+		}
+		c.Next()
+	}
+}
+
 func cur(c *gin.Context) *model.User {
 	u, _ := c.Get(ctxUser)
 	return u.(*model.User)
@@ -189,10 +259,27 @@ func (s *Server) login(c *gin.Context) {
 		badRequest(c, "username and password are required")
 		return
 	}
+	if !s.auth.allowLoginIP(c.ClientIP()) {
+		c.Header("Retry-After", "60")
+		fail(c, 429, "rate_limited", "登录请求过于频繁，请稍后再试")
+		return
+	}
+	verify := func(pw, hash string) (bool, bool) {
+		select {
+		case s.auth.argonSem <- struct{}{}:
+			defer func() { <-s.auth.argonSem }()
+			return crypto.VerifyPassword(pw, hash), true
+		case <-c.Request.Context().Done():
+			return false, false
+		}
+	}
 	var u model.User
 	if err := s.db.Preload("Group").Where("username = ?", in.Username).First(&u).Error; err != nil {
 		// burn some time to equalise timing
-		crypto.VerifyPassword(in.Password, "$argon2id$v=19$m=65536,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+		if _, ok := verify(in.Password, "$argon2id$v=19$m=65536,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); !ok {
+			fail(c, 429, "rate_limited", "请求已取消")
+			return
+		}
 		fail(c, 401, "invalid_credentials", "用户名或密码错误")
 		return
 	}
@@ -204,7 +291,12 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, 403, "disabled", "账号已被禁用")
 		return
 	}
-	if !crypto.VerifyPassword(in.Password, u.PasswordHash) {
+	ok, ran := verify(in.Password, u.PasswordHash)
+	if !ran {
+		fail(c, 429, "rate_limited", "请求已取消")
+		return
+	}
+	if !ok {
 		// Count in the database, not from the value read above: concurrent failures
 		// would otherwise overwrite each other and never reach the lock threshold.
 		err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -284,15 +376,22 @@ func (s *Server) changePassword(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	if err := s.db.Model(u).Updates(map[string]any{"password_hash": h, "must_change_password": false,
-		"session_version": u.SessionVersion + 1}).Error; err != nil {
+	if err := s.db.Model(&model.User{}).Where("id = ?", u.ID).Updates(map[string]any{"password_hash": h, "must_change_password": false,
+		"session_version": gorm.Expr("session_version + 1")}).Error; err != nil {
 		serverError(c, err)
 		return
 	}
 	s.auth.invalidate(u.ID)
-	u.SessionVersion++
-	u.MustChangePassword = false
-	tok, _ := s.auth.issue(u)
+	var updated model.User
+	if err := s.db.First(&updated, u.ID).Error; err != nil {
+		serverError(c, err)
+		return
+	}
+	tok, err := s.auth.issue(&updated)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 	c.JSON(200, gin.H{"token": tok})
 }
 

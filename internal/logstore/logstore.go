@@ -58,8 +58,10 @@ type Store struct {
 
 	ckpt         atomic.Int64 // committed offset
 	gen          atomic.Int64 // journal generation (bumped on rotation), mirrored in the database
+	sharedState  bool         // mirror journal_state in DB only on single-instance SQLite (multi-instance PG keeps per-host local journals)
 	notify       chan struct{}
 	stop         chan struct{}
+	closeOnce    sync.Once
 	wg           sync.WaitGroup
 	dropped      atomic.Int64
 	replayed     atomic.Int64
@@ -85,7 +87,8 @@ func New(db *gorm.DB, dataDir string, retentionDays func() int, opts ...Option) 
 		return nil, err
 	}
 	s := &Store{db: db, retDays: retentionDays, path: filepath.Join(dir, journalFile),
-		ckptPath: filepath.Join(dir, checkpointFile), notify: make(chan struct{}, 1), stop: make(chan struct{}),
+		ckptPath: filepath.Join(dir, checkpointFile), sharedState: db.Dialector.Name() == "sqlite",
+		notify: make(chan struct{}, 1), stop: make(chan struct{}),
 		syncEach: os.Getenv("YZAPI_JOURNAL_FSYNC") == "always"}
 	for _, o := range opts {
 		o(s)
@@ -93,26 +96,26 @@ func New(db *gorm.DB, dataDir string, retentionDays func() int, opts ...Option) 
 	if err := s.openJournal(); err != nil {
 		return nil, err
 	}
-	// Reconcile the two checkpoints. The database boundary is written in the same
-	// transaction as the commit, the file checkpoint only afterwards, so after a crash
-	// between the two the database is ahead: it wins (records before it are committed and
-	// must not be replayed, since their raw rows may already be purged). It is used only
-	// when it lies inside the current file on a line boundary; otherwise (a rotation
-	// recorded but not yet performed, or a restored journal shorter than the source's
-	// boundary) the file checkpoint stands. The larger value is then written to both.
-	if gen, off, ok, err := JournalState(db); err == nil {
-		s.gen.Store(gen)
-		if ok && off > s.ckpt.Load() && s.lineBoundary(off) {
-			s.ckpt.Store(off)
-			if werr := os.WriteFile(s.ckptPath, []byte(strconv.FormatInt(off, 10)), 0o640); werr != nil {
-				slog.Warn("writing the journal checkpoint failed", "err", werr)
+	// Reconcile the two checkpoints on single-instance SQLite. The database boundary is
+	// written in the same transaction as the commit, the file checkpoint only afterwards,
+	// so after a crash between the two the database is ahead and wins. Multi-instance
+	// PostgreSQL deployments keep per-host local journals and must never share one DB
+	// offset across hosts.
+	if s.sharedState {
+		if gen, off, ok, err := JournalState(db); err == nil {
+			s.gen.Store(gen)
+			if ok && off > s.ckpt.Load() && s.lineBoundary(off) {
+				s.ckpt.Store(off)
+				if werr := os.WriteFile(s.ckptPath, []byte(strconv.FormatInt(off, 10)), 0o640); werr != nil {
+					slog.Warn("writing the journal checkpoint failed", "err", werr)
+				}
 			}
+			if err := saveJournalState(db, gen, s.ckpt.Load()); err != nil {
+				slog.Warn("recording the journal boundary failed; backups taken before the next commit replay the whole journal", "err", err)
+			}
+		} else {
+			slog.Warn("reading the journal boundary failed", "err", err)
 		}
-		if err := saveJournalState(db, gen, s.ckpt.Load()); err != nil {
-			slog.Warn("recording the journal boundary failed; backups taken before the next commit replay the whole journal", "err", err)
-		}
-	} else {
-		slog.Warn("reading the journal boundary failed", "err", err)
 	}
 	if n, err := s.drain(); err != nil {
 		slog.Warn("journal replay incomplete; will keep retrying in background", "err", err, "replayed", n)
@@ -237,15 +240,28 @@ func (s *Store) openJournal() error {
 		return err
 	}
 	size := st.Size()
-	// Drop a partially written last line (crash mid-append).
+	// Drop a partially written last line (crash mid-append), scanning backwards in chunks
+	// so a torn line larger than 1 MiB never truncates earlier valid records.
 	if size > 0 {
-		buf := make([]byte, min(size, 1<<20))
-		if _, err := f.ReadAt(buf, size-int64(len(buf))); err == nil && buf[len(buf)-1] != '\n' {
-			if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
-				size = size - int64(len(buf)) + int64(i) + 1
-			} else {
-				size = 0
+		lastByte := make([]byte, 1)
+		if _, err := f.ReadAt(lastByte, size-1); err == nil && lastByte[0] != '\n' {
+			const chunk = 1 << 20
+			pos := size
+			newSize := int64(0)
+			buf := make([]byte, chunk)
+			for pos > 0 {
+				n := min(pos, int64(chunk))
+				pos -= n
+				if _, err := f.ReadAt(buf[:n], pos); err != nil {
+					newSize = size // do not discard on read error
+					break
+				}
+				if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+					newSize = pos + int64(i) + 1
+					break
+				}
 			}
+			size = newSize
 			_ = f.Truncate(size)
 		}
 	}
@@ -459,6 +475,15 @@ func (s *Store) drain() (int, error) {
 		}
 		s.mu.Unlock()
 		if len(batch) == 0 {
+			// Advance past skipped/corrupt lines so the checkpoint catches up to s.size
+			// and rotation is never permanently stalled.
+			if next > s.ckpt.Load() {
+				if s.sharedState {
+					_ = saveJournalState(s.db, s.gen.Load(), next)
+				}
+				s.ckpt.Store(next)
+				_ = os.WriteFile(s.ckptPath, []byte(strconv.FormatInt(next, 10)), 0o640)
+			}
 			s.maybeRotate()
 			return total, nil
 		}
@@ -518,7 +543,7 @@ func (s *Store) commit(batch []*model.CallLog) error { return s.commitAt(batch, 
 // boundary in the same transaction.
 func (s *Store) commitAt(batch []*model.CallLog, next int64) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		if next >= 0 {
+		if next >= 0 && s.sharedState {
 			if err := saveJournalState(tx, s.gen.Load(), next); err != nil {
 				return err
 			}
@@ -1008,14 +1033,18 @@ func (s *Store) maybeRotate() {
 	if s.f == nil || s.size < rotateAfter || s.ckpt.Load() != s.size {
 		return
 	}
-	// New generation first: a backup never sees new-generation offsets paired with the
-	// old generation's content. On a failed truncate the old boundary is put back.
+	// New generation first (SQLite only): a backup never sees new-generation offsets paired
+	// with the old generation's content. On a failed truncate the old boundary is put back.
 	gen := s.gen.Load()
-	if err := saveJournalState(s.db, gen+1, 0); err != nil {
-		return
+	if s.sharedState {
+		if err := saveJournalState(s.db, gen+1, 0); err != nil {
+			return
+		}
 	}
 	if err := s.f.Truncate(0); err != nil {
-		_ = saveJournalState(s.db, gen, s.size)
+		if s.sharedState {
+			_ = saveJournalState(s.db, gen, s.size)
+		}
 		return
 	}
 	s.gen.Store(gen + 1)
@@ -1052,10 +1081,22 @@ func (s *Store) cleanup() {
 		return
 	}
 	for _, tbl := range []any{&model.CallLog{}, &model.RouteDecision{}, &model.AuditLog{}} {
-		// Delete in bounded batches so SQLite does not hold a long write lock.
+		// Delete in real bounded batches (GORM ignores .Limit() on Delete) so SQLite
+		// and PostgreSQL do not hold a single long write lock.
 		for i := 0; i < 100; i++ {
-			res := s.db.Where("created_at < ?", cutoff).Limit(5000).Delete(tbl)
-			if res.Error != nil || res.RowsAffected == 0 {
+			var ids []uint
+			if err := s.db.Model(tbl).Where("created_at < ?", cutoff).Limit(5000).Pluck("id", &ids).Error; err != nil {
+				slog.Warn("log cleanup select failed", "err", err)
+				break
+			}
+			if len(ids) == 0 {
+				break
+			}
+			if err := s.db.Where("id IN ?", ids).Delete(tbl).Error; err != nil {
+				slog.Warn("log cleanup delete failed", "err", err)
+				break
+			}
+			if len(ids) < 5000 {
 				break
 			}
 		}
@@ -1065,7 +1106,9 @@ func (s *Store) cleanup() {
 
 // Close flushes the journal and commits what it can within ctx.
 func (s *Store) Close(ctx context.Context) {
-	close(s.stop)
+	s.closeOnce.Do(func() {
+		close(s.stop)
+	})
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {

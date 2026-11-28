@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,21 +59,23 @@ func (g *Gateway) newRequest(w http.ResponseWriter, r *http.Request, proto strin
 		id: uuid.NewString(), proto: proto, apiType: provider.ProtocolType(proto),
 		anthropic: proto == model.ProtoAnthropicMessages, w: w, r: r, start: time.Now(),
 	}
-	req.log = &model.CallLog{RequestID: req.id, APIType: req.apiType, ClientProtocol: proto, ClientIP: clientIP(r), CreatedAt: req.start,
+	req.log = &model.CallLog{RequestID: req.id, APIType: req.apiType, ClientProtocol: proto, ClientIP: g.clientIP(r), CreatedAt: req.start,
 		Client: DetectClient(r.Header), UserAgent: truncate(r.Header.Get("User-Agent"), 200)}
 	w.Header().Set("X-Request-Id", req.id)
 	return req
 }
 
-func clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-		if i := strings.IndexByte(xf, ','); i > 0 {
-			return strings.TrimSpace(xf[:i])
+func (g *Gateway) clientIP(r *http.Request) string {
+	if g.trustedProxies != nil && g.trustedProxies.Contains(r.RemoteAddr) {
+		if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
+			if i := strings.IndexByte(xf, ','); i > 0 {
+				return strings.TrimSpace(xf[:i])
+			}
+			return strings.TrimSpace(xf)
 		}
-		return strings.TrimSpace(xf)
-	}
-	if xr := r.Header.Get("X-Real-Ip"); xr != "" {
-		return xr
+		if xr := r.Header.Get("X-Real-Ip"); xr != "" {
+			return strings.TrimSpace(xr)
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -101,11 +104,15 @@ func (g *Gateway) fail(req *request, e *GatewayError) {
 	g.finish(req)
 }
 
-func (g *Gateway) finish(req *request) {
+func (g *Gateway) releaseBudget(req *request) {
 	if req.reserved > 0 {
 		g.bodyBudget.release(req.reserved)
 		req.reserved = 0
 	}
+}
+
+func (g *Gateway) finish(req *request) {
+	g.releaseBudget(req)
 	l := req.log
 	l.LatencyMs = time.Since(req.start).Milliseconds()
 	// Request-level usage is always derived from the per-attempt records, whatever path
@@ -233,6 +240,24 @@ func (g *Gateway) authenticate(r *http.Request) (*Principal, *GatewayError) {
 }
 
 // prepare runs the shared front half of the pipeline: auth, body, model, authorization, quota.
+// resolveGroup returns the caller's effective enabled group, or nil when access must be
+// refused. Only unassigned users (groupID == 0 or unknown id) fall back to DefaultGroup;
+// a user explicitly assigned to a disabled group never silently inherits DefaultGroup.
+func resolveGroup(snap *Snapshot, groupID uint) *GroupView {
+	if groupID != 0 {
+		if grp, ok := snap.Groups[groupID]; ok {
+			if !grp.Enabled {
+				return nil
+			}
+			return grp
+		}
+	}
+	if snap.DefaultGroup != nil && snap.DefaultGroup.Enabled {
+		return snap.DefaultGroup
+	}
+	return nil
+}
+
 func (g *Gateway) prepare(req *request) *GatewayError {
 	p, e := g.authenticate(req.r)
 	if e != nil {
@@ -240,18 +265,9 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	}
 	req.principal = p
 	req.snap = g.snap.get()
-	grp := req.snap.Groups[p.GroupID]
-	if grp == nil {
-		grp = req.snap.DefaultGroup
-	}
+	grp := resolveGroup(req.snap, p.GroupID)
 	if grp == nil {
 		return ErrGroupDisabled
-	}
-	if !grp.Enabled {
-		grp = req.snap.DefaultGroup
-		if grp == nil || !grp.Enabled {
-			return ErrGroupDisabled
-		}
 	}
 	req.group = grp
 	g.activeUsers.touch(p.UserID)
@@ -263,7 +279,8 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		limit = 20 << 20
 	}
 	// Reserve memory for the body before reading it so a burst of large uploads cannot
-	// exhaust the process; unknown lengths reserve the per-request cap.
+	// exhaust the process; unknown lengths reserve the per-request cap and shrink to the
+	// actual read size immediately after io.ReadAll.
 	reserve := req.r.ContentLength
 	if reserve <= 0 || reserve > limit {
 		reserve = limit
@@ -279,6 +296,11 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 			return ErrBodyTooLarge
 		}
 		return newErr(400, "invalid_body", "Could not read request body")
+	}
+	actual := int64(len(body))
+	if req.reserved > actual {
+		g.bodyBudget.release(req.reserved - actual)
+		req.reserved = actual
 	}
 	req.body = body
 	if req.proto == model.ProtoOpenAIImages && isMultipart(req.r.Header.Get("Content-Type")) {
@@ -346,11 +368,10 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	if g.quota.exceeded(grp.ID, grp.TokenQuota) {
 		return ErrQuotaExceeded
 	}
-	if e := g.rates.admit("g:"+strconv.FormatUint(uint64(grp.ID), 10), grp.RequestsPerMinute, grp.TokensPerMinute); e != nil {
-		req.w.Header().Set("Retry-After", "5")
-		return e
-	}
-	if e := g.rates.admit("k:"+strconv.FormatUint(uint64(p.KeyID), 10), p.KeyRPM, p.KeyTPM); e != nil {
+	if e := g.rates.admitPair(
+		"k:"+strconv.FormatUint(uint64(p.KeyID), 10), p.KeyRPM, p.KeyTPM,
+		"g:"+strconv.FormatUint(uint64(grp.ID), 10), grp.RequestsPerMinute, grp.TokensPerMinute,
+	); e != nil {
 		req.w.Header().Set("Retry-After", "5")
 		return e
 	}
@@ -502,6 +523,7 @@ func (g *Gateway) HandleImageVariations(w http.ResponseWriter, r *http.Request) 
 
 func (g *Gateway) handleImages(w http.ResponseWriter, r *http.Request, path string) {
 	req := g.newRequest(w, r, model.ProtoOpenAIImages)
+	defer g.releaseBudget(req)
 	req.imagePath = path
 	if e := g.prepare(req); e != nil {
 		g.fail(req, e)
@@ -517,6 +539,7 @@ func (g *Gateway) handleImages(w http.ResponseWriter, r *http.Request, path stri
 // unknown path is indistinguishable from before this feature to unauthenticated callers.
 func (g *Gateway) HandleCustom(w http.ResponseWriter, r *http.Request) {
 	req := g.newRequest(w, r, model.ProtoCustomJSON)
+	defer g.releaseBudget(req)
 	req.endpointPath = CustomEndpointPath(r.URL.Path)
 	if req.endpointPath == "" || IsReservedEndpoint(req.endpointPath) {
 		// The admin API refuses reserved paths on save; the data plane refuses them
@@ -580,16 +603,20 @@ func (g *Gateway) HandleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := g.snap.get()
-	grp := snap.Groups[p.GroupID]
-	if grp == nil || !grp.Enabled {
-		grp = snap.DefaultGroup
+	grp := resolveGroup(snap, p.GroupID)
+	if grp == nil {
+		writeError(w, false, ErrGroupDisabled)
+		return
 	}
 	out := []map[string]any{}
 	for _, mi := range snap.Models {
-		if grp != nil && grp.Allowed != nil && !grp.Allowed[mi.Name] {
+		if grp.Allowed != nil && !grp.Allowed[mi.Name] {
 			if mi.Kind != "group" || !grp.ModelGroupNames[mi.Name] {
 				continue
 			}
+		}
+		if p.KeyModels != nil && !p.KeyModels[mi.Name] {
+			continue
 		}
 		out = append(out, modelEntry(mi, snap.BuiltAt))
 	}
@@ -606,6 +633,7 @@ func (g *Gateway) handleText(w http.ResponseWriter, r *http.Request, proto strin
 // model, stream flag) before the body is parsed.
 func (g *Gateway) handleTextWith(w http.ResponseWriter, r *http.Request, proto string, setup func(*request)) {
 	req := g.newRequest(w, r, proto)
+	defer g.releaseBudget(req)
 	if setup != nil {
 		setup(req)
 	}
@@ -626,18 +654,10 @@ func (g *Gateway) handleTextWith(w http.ResponseWriter, r *http.Request, proto s
 	}
 	defer release()
 
-	// content compliance
+	// content compliance (full conversation: all user turns, tool results, and optional system prompts)
 	if cp := g.checker.Load(); cp != nil && *cp != nil && g.settings.Get().Compliance.Enabled {
-		checkText := req.text
-		if g.settings.Get().Compliance.CheckSystemPrompt {
-			if sys := extractSystem(proto, req.raw); sys != "" {
-				checkText = sys + "\n" + checkText
-			}
-		}
-		if checkText == "" {
-			checkText = "\x00" // nothing to check; keep the branch structure simple
-		}
-		v := (*cp).Check(r.Context(), strings.TrimSpace(strings.Trim(checkText, "\x00")))
+		checkText := extractComplianceText(proto, req.raw, g.settings.Get().Compliance.CheckSystemPrompt)
+		v := (*cp).Check(r.Context(), checkText)
 		if v.Degraded {
 			g.Metrics.ComplianceDegraded.Inc()
 			now := time.Now().Unix()
@@ -682,6 +702,7 @@ func (g *Gateway) handleTextWith(w http.ResponseWriter, r *http.Request, proto s
 
 func (g *Gateway) handleSimple(w http.ResponseWriter, r *http.Request, proto string) {
 	req := g.newRequest(w, r, proto)
+	defer g.releaseBudget(req)
 	if e := g.prepare(req); e != nil {
 		g.fail(req, e)
 		return
@@ -735,9 +756,6 @@ func (g *Gateway) forward(req *request, cands []string) {
 			if tries >= maxTries {
 				break
 			}
-			if !g.health.available(up.ID) {
-				continue
-			}
 			if req.endpointPath != "" && !up.Endpoints[req.endpointPath] {
 				continue // custom endpoint: only accounts that declare this path
 			}
@@ -745,141 +763,176 @@ func (g *Gateway) forward(req *request, cands []string) {
 			if proto == "" {
 				continue
 			}
-			ctr := g.accounts.get(up.ID)
-			if !ctr.tryAcquire(int64(up.MaxConcurrency)) {
-				continue
-			}
-			tries++
 			upstreamModel := up.mapModel(cand)
 			rec := attemptRecord{AccountID: up.ID, AccountName: up.Name, Provider: up.Provider, Protocol: proto, Model: upstreamModel}
+			if proto == model.ProtoGemini && req.endpointPath == "" && !validGeminiModel(upstreamModel) {
+				// Local validation error: reject before taking account concurrency or half-open
+				// probe slots so invalid client input never cools down a healthy upstream.
+				rec.Error = "invalid gemini model name"
+				req.attempts = append(req.attempts, rec)
+				lastMsg, lastStatus = rec.Error, 400
+				continue
+			}
 			body, dropUsage, err := g.buildBody(req, proto, upstreamModel)
-			upPath := req.endpointPath
-			if upPath == "" {
-				upPath = req.imagePath
-			}
-			contentType := ""
-			if req.form != nil {
-				contentType = req.form.outContentType
-			}
 			if err != nil {
-				ctr.release()
 				rec.Error = "conversion: " + err.Error()
 				req.attempts = append(req.attempts, rec)
 				lastMsg, lastStatus = rec.Error, 400
 				continue
 			}
-
-			ctx, cancel := context.WithCancel(req.r.Context())
-			if !req.stream && perf.RequestTimeoutSec > 0 {
-				ctx, cancel = context.WithTimeout(req.r.Context(), time.Duration(perf.RequestTimeoutSec)*time.Second)
-			}
-			t0 := time.Now()
-			sent := false
-			resp, err := g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
-			// Older OpenAI-compatible servers reject stream_options; retry once without the injection.
-			if err == nil && resp.StatusCode == 400 && dropUsage {
-				msg, _ := readErrorBody(resp)
-				if strings.Contains(msg, "stream_options") {
-					if b2, e2 := stripStreamOptions(body); e2 == nil {
-						body, dropUsage = b2, false
-						resp, err = g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
-					}
-				} else {
-					resp.Body = io.NopCloser(strings.NewReader(msg))
-					resp.ContentLength = int64(len(msg))
-				}
-			}
-			rec.LatencyMs = time.Since(t0).Milliseconds()
-			if err != nil {
-				cancel()
-				ctr.release()
-				if req.r.Context().Err() != nil {
-					rec.Error = "client disconnected"
-					// The client went away, but the upstream may already have processed the request.
-					rec.UsageStatus = networkFailureUsage(err, sent)
-					req.attempts = append(req.attempts, rec)
-					req.log.Result = "client_error"
-					req.log.Error = "client disconnected"
-					req.log.StatusCode = 499
-					req.wrote = true
-					g.finish(req)
-					return
-				}
-				rec.Error = err.Error()
-				rec.UsageStatus = networkFailureUsage(err, sent)
-				req.attempts = append(req.attempts, rec)
-				g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "network")).Inc()
-				g.health.fail(up.ID, cooldown, err.Error())
-				lastMsg, lastStatus = err.Error(), 502
+			ctr := g.accounts.get(up.ID)
+			if !ctr.tryAcquire(int64(up.MaxConcurrency)) {
 				continue
 			}
-			rec.StatusCode = resp.StatusCode
-			if resp.StatusCode >= 300 {
-				retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-				msg, raw := readErrorBody(resp)
-				cancel()
+			// Claim a half-open probe only after all local eligibility checks pass so
+			// skipped or incompatible requests never lock the account for probeTimeout.
+			if !g.health.available(up.ID) {
 				ctr.release()
-				rec.Error = msg
-				// Some providers report tokens even on error responses; keep them. For custom
-				// JSON endpoints the parser's "known" already means a count field was present,
-				// so an explicit zero on an error reply is a confirmed zero, not a guess.
-				if u, ok := usageFromJSON(proto, raw); ok && (u.PromptTokens+u.CompletionTokens > 0 || proto == model.ProtoCustomJSON) {
-					rec.UsageStatus = model.UsageConfirmed
-					rec.PromptTokens, rec.CompletionTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
-				} else {
-					rec.UsageStatus = httpFailureUsage(resp.StatusCode)
-				}
-				req.attempts = append(req.attempts, rec)
-				req.log.UpstreamLatencyMs += rec.LatencyMs
-				if retryable(resp.StatusCode) {
-					g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", failureKind(resp.StatusCode))).Inc()
-					switch {
-					case resp.StatusCode == 404:
-						// Model missing at this upstream: try the next account but do not
-						// penalise the account, other models on it may be fine.
-					case resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 402:
-						// Credential / billing problem: retrying soon is pointless.
-						g.health.failFor(up.ID, credentialCooldown, "credentials rejected: "+msg)
-					case resp.StatusCode == 429 && retryAfter > 0:
-						lastRetryAfter = retryAfter
-						g.health.failFor(up.ID, retryAfter, "rate limited (Retry-After): "+msg)
-					default:
-						g.health.fail(up.ID, cooldown, msg)
+				continue
+			}
+			tries++
+			done := func() bool {
+				defer ctr.release()
+				probing := g.health.isProbing(up.ID)
+				probeSettled := false
+				defer func() {
+					if probing && !probeSettled {
+						g.health.abortProbe(up.ID)
 					}
-					lastMsg, lastStatus = msg, resp.StatusCode
-					continue
+				}()
+				upPath := req.endpointPath
+				if upPath == "" {
+					upPath = req.imagePath
 				}
-				// Non-retryable client error: relay it in the client's format.
-				g.health.ok(up.ID)
+				contentType := ""
+				if req.form != nil {
+					contentType = req.form.outContentType
+				}
+
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if !req.stream && perf.RequestTimeoutSec > 0 {
+					ctx, cancel = context.WithTimeout(req.r.Context(), time.Duration(perf.RequestTimeoutSec)*time.Second)
+				} else {
+					ctx, cancel = context.WithCancel(req.r.Context())
+				}
+				t0 := time.Now()
+				sent := false
+				resp, err := g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
+				// Older OpenAI-compatible servers reject stream_options; retry once without the injection.
+				if err == nil && resp.StatusCode == 400 && dropUsage {
+					msg, rawErr := readErrorBody(resp)
+					if strings.Contains(msg, "stream_options") {
+						if b2, e2 := stripStreamOptions(body); e2 == nil {
+							body, dropUsage = b2, false
+							resp, err = g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
+						} else {
+							resp.Body = io.NopCloser(bytes.NewReader(rawErr))
+							resp.ContentLength = int64(len(rawErr))
+						}
+					} else {
+						resp.Body = io.NopCloser(bytes.NewReader(rawErr))
+						resp.ContentLength = int64(len(rawErr))
+					}
+				}
+				rec.LatencyMs = time.Since(t0).Milliseconds()
+				if err != nil {
+					cancel()
+					if req.r.Context().Err() != nil {
+						rec.Error = "client disconnected"
+						// The client went away, but the upstream may already have processed the request.
+						rec.UsageStatus = networkFailureUsage(err, sent)
+						req.attempts = append(req.attempts, rec)
+						req.log.Result = "client_error"
+						req.log.Error = "client disconnected"
+						req.log.StatusCode = 499
+						req.wrote = true
+						g.finish(req)
+						return true
+					}
+					rec.Error = err.Error()
+					rec.UsageStatus = networkFailureUsage(err, sent)
+					req.attempts = append(req.attempts, rec)
+					g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "network")).Inc()
+					g.health.fail(up.ID, cooldown, err.Error())
+					probeSettled = true
+					lastMsg, lastStatus = err.Error(), 502
+					return false
+				}
+				rec.StatusCode = resp.StatusCode
+				if resp.StatusCode >= 300 {
+					retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+					msg, raw := readErrorBody(resp)
+					cancel()
+					rec.Error = msg
+					// Some providers report tokens even on error responses; keep them. For custom
+					// JSON endpoints the parser's "known" already means a count field was present,
+					// so an explicit zero on an error reply is a confirmed zero, not a guess.
+					if u, ok := usageFromJSON(proto, raw); ok && (u.PromptTokens+u.CompletionTokens > 0 || proto == model.ProtoCustomJSON) {
+						rec.UsageStatus = model.UsageConfirmed
+						rec.PromptTokens, rec.CompletionTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
+					} else {
+						rec.UsageStatus = httpFailureUsage(resp.StatusCode)
+					}
+					req.attempts = append(req.attempts, rec)
+					req.log.UpstreamLatencyMs += rec.LatencyMs
+					if retryable(resp.StatusCode) {
+						g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", failureKind(resp.StatusCode))).Inc()
+						switch {
+						case resp.StatusCode == 404:
+							// Model missing at this upstream: try the next account but do not
+							// penalise the account; abortProbe releases any claimed probe.
+						case resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 402:
+							// Credential / billing problem: retrying soon is pointless.
+							g.health.failFor(up.ID, credentialCooldown, "credentials rejected: "+msg)
+							probeSettled = true
+						case resp.StatusCode == 429 && retryAfter > 0:
+							lastRetryAfter = retryAfter
+							g.health.failFor(up.ID, retryAfter, "rate limited (Retry-After): "+msg)
+							probeSettled = true
+						default:
+							g.health.fail(up.ID, cooldown, msg)
+							probeSettled = true
+						}
+						lastMsg, lastStatus = msg, resp.StatusCode
+						return false
+					}
+					// Non-retryable client error: relay it in the client's format.
+					g.health.ok(up.ID)
+					probeSettled = true
+					req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
+					req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
+					if proto == req.proto && json.Valid(raw) {
+						setUpstreamHeaders(req.w, up, upstreamModel, proto)
+						req.w.Header().Set("Content-Type", "application/json")
+						req.w.WriteHeader(resp.StatusCode)
+						_, _ = req.w.Write(raw)
+						req.wrote = true
+						req.log.StatusCode, req.log.Error, req.log.Result = resp.StatusCode, msg, "client_error"
+						g.finish(req)
+						return true
+					}
+					g.fail(req, newErr(resp.StatusCode, "upstream_rejected", msg))
+					return true
+				}
+
+				// Success path. The upstream has processed the request, so until a usable
+				// usage block is seen this attempt's consumption is undeterminable.
+				g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "ok")).Inc()
+				rec.UsageStatus = model.UsageUnknown
+				req.attempts = append(req.attempts, rec)
 				req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
 				req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
-				if proto == req.proto && json.Valid(raw) {
-					setUpstreamHeaders(req.w, up, upstreamModel, proto)
-					req.w.Header().Set("Content-Type", "application/json")
-					req.w.WriteHeader(resp.StatusCode)
-					_, _ = req.w.Write(raw)
-					req.wrote = true
-					req.log.StatusCode, req.log.Error, req.log.Result = resp.StatusCode, msg, "client_error"
-					g.finish(req)
-					return
-				}
-				g.fail(req, newErr(resp.StatusCode, "upstream_rejected", msg))
+				req.log.FirstByteMs = time.Since(req.start).Milliseconds()
+				g.health.ok(up.ID)
+				probeSettled = true
+				setUpstreamHeaders(req.w, up, upstreamModel, proto)
+				g.relay(req, resp, proto, dropUsage, cancel, t0)
+				return true
+			}()
+			if done {
 				return
 			}
-
-			// Success path. The upstream has processed the request, so until a usable
-			// usage block is seen this attempt's consumption is undeterminable.
-			g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "ok")).Inc()
-			rec.UsageStatus = model.UsageUnknown
-			req.attempts = append(req.attempts, rec)
-			req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
-			req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
-			req.log.FirstByteMs = time.Since(req.start).Milliseconds()
-			g.health.ok(up.ID)
-			setUpstreamHeaders(req.w, up, upstreamModel, proto)
-			g.relay(req, resp, proto, dropUsage, cancel, t0)
-			ctr.release()
-			return
 		}
 	}
 	if lastStatus == 0 {
@@ -1214,7 +1267,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 			tw.spent += time.Since(t)
 		}
 	}
-	ct := resp.Header.Get("Content-Type")
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	isSSE := strings.HasPrefix(ct, "text/event-stream")
 
 	if req.stream && isSSE {
@@ -1223,6 +1276,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		var body io.ReadCloser = resp.Body
 		if perf.StreamIdleTimeout > 0 {
 			body = newIdleReader(resp.Body, time.Duration(perf.StreamIdleTimeout)*time.Second, cancel)
+			defer body.Close()
 		}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -1254,7 +1308,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		case upProto == model.ProtoOpenAIResponses && req.proto == model.ProtoOpenAIChat:
 			up, err = convert.ResponsesStreamToChat(body, dst, flush, req.model, req.includeUsage)
 		case upProto == model.ProtoAnthropicMessages && req.proto == model.ProtoOpenAIResponses:
-			up, err = chainStream(body, dst, flush, req.model,
+			up, err = chainStream(body, dst, flush, req.model, cancel,
 				func(r io.Reader, pw io.Writer) (*convert.Usage, error) {
 					return convert.AnthropicStreamToChat(r, pw, func() {}, req.model, true)
 				},
@@ -1262,7 +1316,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 					return convert.ChatStreamToResponses(r, dst, flush, req.model)
 				})
 		case upProto == model.ProtoOpenAIResponses && req.proto == model.ProtoAnthropicMessages:
-			up, err = chainStream(body, dst, flush, req.model,
+			up, err = chainStream(body, dst, flush, req.model, cancel,
 				func(r io.Reader, pw io.Writer) (*convert.Usage, error) {
 					return convert.ResponsesStreamToChat(r, pw, func() {}, req.model, true)
 				},
@@ -1275,7 +1329,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 			up, err = convert.GeminiStreamToChat(body, dst, flush, req.model, req.includeUsage)
 		case upProto == model.ProtoGemini:
 			// Gemini upstream, Anthropic or Responses client: go through chat chunks.
-			up, err = chainStream(body, dst, flush, req.model,
+			up, err = chainStream(body, dst, flush, req.model, cancel,
 				func(r io.Reader, pw io.Writer) (*convert.Usage, error) {
 					return convert.GeminiStreamToChat(r, pw, func() {}, req.model, true)
 				},
@@ -1287,7 +1341,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 				})
 		case req.proto == model.ProtoGemini:
 			// Anthropic or Responses upstream, Gemini client.
-			up, err = chainStream(body, dst, flush, req.model,
+			up, err = chainStream(body, dst, flush, req.model, cancel,
 				func(r io.Reader, pw io.Writer) (*convert.Usage, error) {
 					if upProto == model.ProtoAnthropicMessages {
 						return convert.AnthropicStreamToChat(r, pw, func() {}, req.model, true)
@@ -1314,7 +1368,11 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		case errors.Is(err, convert.ErrIncomplete):
 			// Bytes already reached the client; record the truncation instead of pretending success.
 			req.log.Result, req.log.StatusCode, req.log.Error = "upstream_error", 200, err.Error()
-			g.health.fail(req.log.AccountID, time.Duration(perf.CooldownSec)*time.Second, err.Error())
+			cd := time.Duration(perf.CooldownSec) * time.Second
+			if cd <= 0 {
+				cd = 60 * time.Second
+			}
+			g.health.fail(req.log.AccountID, cd, err.Error())
 		default:
 			req.log.Result, req.log.StatusCode, req.log.Error = "upstream_error", 200, truncate(err.Error(), 500)
 		}
@@ -1358,16 +1416,22 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if n, werr := dst.Write(out); werr == nil && n > 0 {
+	n, werr := dst.Write(out)
+	req.log.ClientWriteMs = tw.spent.Milliseconds()
+	if werr == nil && n > 0 {
 		req.log.FirstContentMs = time.Since(req.start).Milliseconds() // body accepted by the connection
 	}
 	req.wrote = true
-	req.log.Result, req.log.StatusCode = "success", status
+	if werr != nil && req.r.Context().Err() != nil {
+		req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
+	} else {
+		req.log.Result, req.log.StatusCode = "success", status
+	}
 	g.finish(req)
 }
 
 // chainStream pipes a first conversion stage into a second one.
-func chainStream(body io.Reader, w io.Writer, flush func(), model string,
+func chainStream(body io.Reader, w io.Writer, flush func(), model string, cancel context.CancelFunc,
 	first func(io.Reader, io.Writer) (*convert.Usage, error),
 	second func(io.Reader) (*convert.Usage, error)) (*convert.Usage, error) {
 	pr, pw := io.Pipe()
@@ -1381,10 +1445,14 @@ func chainStream(body io.Reader, w io.Writer, flush func(), model string,
 	}()
 	u, err := second(pr)
 	// The second stage may return on the terminal event before the first stage has
-	// stored its usage; closing the read end unblocks the first stage, then wait for it.
+	// stored its usage; closing the read end unblocks pw.Write, and cancelling the
+	// upstream context on error unblocks a stalled upstream read immediately.
+	if err != nil && cancel != nil {
+		cancel()
+	}
 	pr.Close()
 	<-done
-	if err == nil && firstErr != nil {
+	if err == nil && firstErr != nil && !errors.Is(firstErr, io.ErrClosedPipe) {
 		err = firstErr
 	}
 	if u == nil || u.TotalTokens == 0 {
@@ -1500,9 +1568,28 @@ func extractSystem(proto string, raw map[string]json.RawMessage) string {
 		}
 		return strings.TrimSpace(sb.String())
 	case model.ProtoOpenAIResponses:
+		var sb strings.Builder
 		var s string
-		_ = json.Unmarshal(raw["instructions"], &s)
-		return s
+		if json.Unmarshal(raw["instructions"], &s) == nil && s != "" {
+			sb.WriteString(s)
+			sb.WriteByte('\n')
+		}
+		var items []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw["input"], &items) == nil {
+			for _, it := range items {
+				if it.Role != "system" && it.Role != "developer" {
+					continue
+				}
+				if t := extractAnyText(it.Content); t != "" {
+					sb.WriteString(t)
+					sb.WriteByte('\n')
+				}
+			}
+		}
+		return strings.TrimSpace(sb.String())
 	default:
 		var msgs []convert.ChatMessage
 		_ = json.Unmarshal(raw["messages"], &msgs)
@@ -1643,4 +1730,119 @@ func extractText(proto string, raw map[string]json.RawMessage) (string, int) {
 		}
 		return "", len(msgs)
 	}
+}
+
+func extractAnyText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var parts []struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &parts) == nil {
+		var sb strings.Builder
+		for _, p := range parts {
+			switch {
+			case p.Text != "":
+				sb.WriteString(p.Text)
+				sb.WriteByte('\n')
+			case p.Type == "tool_result" && len(p.Content) > 0:
+				if inner := extractAnyText(p.Content); inner != "" {
+					sb.WriteString(inner)
+					sb.WriteByte('\n')
+				}
+			}
+		}
+		return strings.TrimSpace(sb.String())
+	}
+	return ""
+}
+
+// extractComplianceText collects all user-supplied turns and tool outputs across the
+// conversation (plus system/developer prompts when includeSystem is true), separate from
+// extractText (which returns only the latest user turn for smart routing).
+func extractComplianceText(proto string, raw map[string]json.RawMessage, includeSystem bool) string {
+	var sb strings.Builder
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(s)
+	}
+	if includeSystem {
+		add(extractSystem(proto, raw))
+	}
+	switch proto {
+	case model.ProtoGemini:
+		var contents []convert.GeminiContent
+		_ = json.Unmarshal(raw["contents"], &contents)
+		for _, c := range contents {
+			if c.Role == "model" {
+				continue
+			}
+			for _, p := range c.Parts {
+				if p.Text != "" {
+					add(p.Text)
+				}
+				if p.FunctionResponse != nil && len(p.FunctionResponse.Response) > 0 {
+					if b, err := json.Marshal(p.FunctionResponse.Response); err == nil {
+						add(string(b))
+					}
+				}
+			}
+		}
+	case model.ProtoAnthropicMessages:
+		var msgs []convert.AnthropicMessage
+		_ = json.Unmarshal(raw["messages"], &msgs)
+		for _, m := range msgs {
+			if m.Role != "user" {
+				continue
+			}
+			add(extractAnyText(m.Content))
+		}
+	case model.ProtoOpenAIResponses:
+		var s string
+		if json.Unmarshal(raw["input"], &s) == nil {
+			add(s)
+		} else {
+			var items []struct {
+				Role    string          `json:"role"`
+				Type    string          `json:"type"`
+				Content json.RawMessage `json:"content"`
+				Output  json.RawMessage `json:"output"`
+			}
+			_ = json.Unmarshal(raw["input"], &items)
+			for _, it := range items {
+				switch {
+				case it.Role == "user":
+					add(extractAnyText(it.Content))
+				case it.Type == "function_call_output":
+					if t := extractAnyText(it.Output); t != "" {
+						add(t)
+					} else if len(it.Output) > 0 {
+						add(string(it.Output))
+					}
+				}
+			}
+		}
+	default:
+		var msgs []convert.ChatMessage
+		_ = json.Unmarshal(raw["messages"], &msgs)
+		for _, m := range msgs {
+			if m.Role == "user" || m.Role == "tool" {
+				add(extractAnyText(m.Content))
+			}
+		}
+	}
+	return sb.String()
 }

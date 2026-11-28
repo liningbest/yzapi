@@ -12,6 +12,15 @@ interface Props {
   height?: number;
 }
 
+function escapeHtml(s: unknown): string {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /** Stacked bars (tokens per series key) plus a request-count line on a secondary axis. */
 export default function TrendChart({ trend, range, loading, height = 320 }: Props) {
   const { t } = useTranslation(['usage', 'common']);
@@ -54,13 +63,13 @@ export default function TrendChart({ trend, range, loading, height = 320 }: Prop
             .filter((p) => p.value)
             .map(
               (p) =>
-                `<div style="display:flex;justify-content:space-between;gap:16px"><span>${p.marker}${p.seriesName}</span><b>${
+                `<div style="display:flex;justify-content:space-between;gap:16px"><span>${p.marker}${escapeHtml(p.seriesName)}</span><b>${
                   p.seriesName === reqName ? formatNumber(p.value) : formatTokens(p.value)
                 }</b></div>`,
             )
             .join('');
           const total = ps.filter((p) => p.seriesName !== reqName).reduce((s, p) => s + (p.value || 0), 0);
-          return `<div style="font-weight:600;margin-bottom:4px">${ps[0].axisValue}</div>${rows}<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${theme.splitLineColor};display:flex;justify-content:space-between"><span>${t('common:common.totalTokens')}</span><b>${formatTokens(total)}</b></div>`;
+          return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(ps[0].axisValue)}</div>${rows}<div style="margin-top:4px;padding-top:4px;border-top:1px solid ${theme.splitLineColor};display:flex;justify-content:space-between"><span>${escapeHtml(t('common:common.totalTokens'))}</span><b>${formatTokens(total)}</b></div>`;
         },
       },
       legend: { type: 'scroll', top: 0, data: [...keys, reqName] },

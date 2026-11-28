@@ -26,7 +26,12 @@ export default function Guide() {
   const chosen = model || textModels[0] || 'gpt-5.5';
   const [tab, setTab] = useState<ClientKey>('claude-code');
 
-  const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => message.success(t('common:action.copied')));
+  const copy = (text: string) =>
+    void import('@/utils/clipboard')
+      .then(({ copyText }) => copyText(text))
+      .then((ok) => {
+        if (ok) message.success(t('common:action.copied'));
+      });
 
   const snippets: Record<ClientKey, { steps: string[]; blocks: { title: string; code: string }[] }> = useMemo(
     () => ({

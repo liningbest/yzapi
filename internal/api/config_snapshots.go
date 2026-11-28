@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yzapi/internal/crypto"
 	"yzapi/internal/model"
 	"yzapi/internal/pricing"
 	"yzapi/internal/settings"
@@ -130,27 +131,77 @@ func (s *Server) captureConfig(tx *gorm.DB) ([]byte, error) {
 	return sealPayload(&p)
 }
 
-// snapshotConfig stores a snapshot and trims the history. Failures are logged by the
-// caller; a snapshot must never block the change itself.
-func (s *Server) snapshotConfig(actor, reason string) error {
+func (s *Server) insertSnapshot(actor, reason string) (uint, error) {
 	data, err := s.captureConfig(s.db)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	snap := model.ConfigSnapshot{Actor: actor, Reason: reason, Data: model.JSON(data), CreatedAt: time.Now()}
 	if err := s.db.Create(&snap).Error; err != nil {
-		return err
+		return 0, err
 	}
+	return snap.ID, nil
+}
+
+func (s *Server) trimSnapshots() {
 	var ids []uint
 	s.db.Model(&model.ConfigSnapshot{}).Order("id DESC").Offset(maxConfigSnapshots).Pluck("id", &ids)
 	if len(ids) > 0 {
 		s.db.Where("id IN ?", ids).Delete(&model.ConfigSnapshot{})
 	}
+}
+
+// migrateConfigSnapshotSecrets re-encrypts any legacy plaintext Elasticsearch secrets
+// stored inside historical config_snapshots rows and re-seals their checksums.
+func migrateConfigSnapshotSecrets(db *gorm.DB, cipher *crypto.Cipher) error {
+	if cipher == nil {
+		return nil
+	}
+	var snaps []model.ConfigSnapshot
+	if err := db.Order("id").Find(&snaps).Error; err != nil {
+		return err
+	}
+	for _, snap := range snaps {
+		p, err := openPayload([]byte(snap.Data))
+		if err != nil {
+			continue // leave corrupt snapshots untouched so restore continues to reject them
+		}
+		rawES, ok := p.Settings["elasticsearch"]
+		if !ok || rawES == "" {
+			continue
+		}
+		encES, changed, err := settings.EncryptElasticsearchJSON(rawES, cipher)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		p.Settings["elasticsearch"] = encES
+		sealed, err := sealPayload(p)
+		if err != nil {
+			return err
+		}
+		if err := db.Model(&model.ConfigSnapshot{}).Where("id = ?", snap.ID).Update("data", model.JSON(sealed)).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// snapshotConfig stores a snapshot and trims the history.
+func (s *Server) snapshotConfig(actor, reason string) error {
+	if _, err := s.insertSnapshot(actor, reason); err != nil {
+		return err
+	}
+	s.trimSnapshots()
 	return nil
 }
 
 // autoSnapshot is a middleware for mutating routing/settings endpoints: it captures the
 // configuration before the handler runs. Read-only and probe endpoints are excluded.
+// If the handler rejects the request with 4xx (no mutation occurred), the pre-taken
+// snapshot is discarded without evicting older history.
 func (s *Server) autoSnapshot() gin.HandlerFunc {
 	skip := []string{"/test", "/discover", "/test-model", "/cache-check", "/reset-health", "/vector/test", "/elasticsearch/test", "/config/snapshots", "/prices/lookup", "/prices/import"}
 	return func(c *gin.Context) {
@@ -165,11 +216,18 @@ func (s *Server) autoSnapshot() gin.HandlerFunc {
 				return
 			}
 		}
-		if err := s.snapshotConfig(cur(c).Username, c.Request.Method+" "+p); err != nil {
+		snapID, err := s.insertSnapshot(cur(c).Username, c.Request.Method+" "+p)
+		if err != nil {
 			serverError(c, err)
 			return
 		}
 		c.Next()
+		status := c.Writer.Status()
+		if status >= 400 && status < 500 {
+			s.db.Delete(&model.ConfigSnapshot{}, snapID)
+			return
+		}
+		s.trimSnapshots()
 	}
 }
 
@@ -215,7 +273,7 @@ func (s *Server) getConfigSnapshot(c *gin.Context) {
 	if err != nil {
 		p = &configPayload{}
 	}
-	// Summary only; the encrypted keys are never returned to the browser.
+	// Summary only; encrypted account keys and Elasticsearch secrets are never returned to the browser.
 	accounts := make([]gin.H, 0, len(p.Accounts))
 	for _, a := range p.Accounts {
 		accounts = append(accounts, gin.H{"id": a.ID, "name": a.Name, "provider": a.Provider, "base_url": a.BaseURL, "enabled": a.Enabled, "mappings": len(a.Mappings), "priority": a.Priority, "weight": a.Weight})
@@ -224,8 +282,32 @@ func (s *Server) getConfigSnapshot(c *gin.Context) {
 	for _, g := range p.ModelGroups {
 		groups = append(groups, gin.H{"id": g.ID, "name": g.Name, "type": g.Type, "models": g.Models})
 	}
+	safeSettings := maskSnapshotSettings(p.Settings)
 	c.JSON(200, gin.H{"id": snap.ID, "actor": snap.Actor, "reason": snap.Reason, "created_at": snap.CreatedAt, "version": p.Version,
-		"accounts": accounts, "model_groups": groups, "settings": p.Settings, "meta": p.Meta, "corrupt": err != nil})
+		"accounts": accounts, "model_groups": groups, "settings": safeSettings, "meta": p.Meta, "corrupt": err != nil})
+}
+
+func maskSnapshotSettings(raw map[string]string) map[string]string {
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if k == "elasticsearch" {
+			var es settings.Elasticsearch
+			if json.Unmarshal([]byte(v), &es) == nil {
+				if es.APIKey != "" {
+					es.APIKey = masked
+				}
+				if es.Password != "" {
+					es.Password = masked
+				}
+				if b, err := json.Marshal(es); err == nil {
+					out[k] = string(b)
+					continue
+				}
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // restoreConfigSnapshot replaces the live routing configuration and settings with the
@@ -307,7 +389,18 @@ func (s *Server) restoreConfigSnapshot(c *gin.Context) {
 				}
 			}
 		}
+		var liveGroupIDs []uint
+		if err := tx.Model(&model.UserGroup{}).Pluck("id", &liveGroupIDs).Error; err != nil {
+			return err
+		}
+		validGroup := make(map[uint]bool, len(liveGroupIDs))
+		for _, gid := range liveGroupIDs {
+			validGroup[gid] = true
+		}
 		for _, l := range p.GroupLinks {
+			if !validGroup[l.UserGroupID] {
+				continue
+			}
 			if err := tx.Exec("INSERT INTO user_group_model_groups (user_group_id, model_group_id) VALUES (?, ?)", l.UserGroupID, l.ModelGroupID).Error; err != nil {
 				return err
 			}
@@ -354,6 +447,13 @@ func (s *Server) restoreConfigSnapshot(c *gin.Context) {
 					return err
 				}
 				continue
+			}
+			if k == "elasticsearch" && s.cipher != nil {
+				encVal, _, merr := settings.EncryptElasticsearchJSON(v, s.cipher)
+				if merr != nil {
+					return merr
+				}
+				v = encVal
 			}
 			if err := tx.Save(&model.Setting{Key: k, Value: v, UpdatedAt: time.Now()}).Error; err != nil {
 				return err

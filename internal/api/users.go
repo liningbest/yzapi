@@ -356,11 +356,12 @@ func (s *Server) resetUserPassword(c *gin.Context) {
 		return
 	}
 	if err := s.db.Model(&u).Updates(map[string]any{"password_hash": h, "locked": false, "failed_logins": 0,
-		"must_change_password": true, "session_version": u.SessionVersion + 1}).Error; err != nil {
+		"must_change_password": true, "session_version": gorm.Expr("session_version + 1")}).Error; err != nil {
 		serverError(c, err)
 		return
 	}
 	s.auth.invalidate(id)
+	s.gw.InvalidateKeys()
 	c.JSON(200, gin.H{})
 }
 
@@ -379,5 +380,6 @@ func (s *Server) unlockUser(c *gin.Context) {
 		return
 	}
 	s.auth.invalidate(id)
+	s.gw.InvalidateKeys()
 	c.JSON(200, gin.H{})
 }

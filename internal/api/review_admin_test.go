@@ -241,7 +241,7 @@ func TestAuditBaseURLChangeResetsCooldown(t *testing.T) {
 	if call() == 200 {
 		t.Fatal("bad upstream should fail")
 	}
-	w := auditCall(s.updateAccount, nil, acc.ID, map[string]any{"name": "account", "provider": "custom", "type": "text", "base_url": good.URL, "api_key": "******", "protocols": []string{model.ProtoOpenAIChat}, "mappings": []map[string]string{{"request_model": "m", "upstream_model": "m"}}, "skip_test": true})
+	w := auditCall(s.updateAccount, nil, acc.ID, map[string]any{"name": "account", "provider": "custom", "type": "text", "base_url": good.URL, "api_key": "mock-key", "protocols": []string{model.ProtoOpenAIChat}, "mappings": []map[string]string{{"request_model": "m", "upstream_model": "m"}}, "skip_test": true})
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}

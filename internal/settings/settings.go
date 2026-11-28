@@ -4,12 +4,15 @@ package settings
 
 import (
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 
+	"yzapi/internal/crypto"
 	"yzapi/internal/model"
 )
 
@@ -152,6 +155,7 @@ func Defaults() All {
 
 type Store struct {
 	db      *gorm.DB
+	cipher  *crypto.Cipher
 	cur     atomic.Pointer[All]
 	onApply []func(All)
 	saveMu  sync.Mutex // one save -> reload -> apply sequence at a time
@@ -163,6 +167,68 @@ func New(db *gorm.DB) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// EncryptElasticsearchJSON encrypts any plaintext api_key / password inside a serialized
+// Elasticsearch settings JSON blob. Already-encrypted ("enc:") fields are kept untouched.
+func EncryptElasticsearchJSON(raw string, c *crypto.Cipher) (string, bool, error) {
+	if c == nil || strings.TrimSpace(raw) == "" {
+		return raw, false, nil
+	}
+	var es Elasticsearch
+	if err := json.Unmarshal([]byte(raw), &es); err != nil {
+		return raw, false, nil
+	}
+	changed := false
+	if es.APIKey != "" && !strings.HasPrefix(es.APIKey, "enc:") {
+		enc, err := c.Encrypt(es.APIKey)
+		if err != nil {
+			return "", false, err
+		}
+		es.APIKey = enc
+		changed = true
+	}
+	if es.Password != "" && !strings.HasPrefix(es.Password, "enc:") {
+		enc, err := c.Encrypt(es.Password)
+		if err != nil {
+			return "", false, err
+		}
+		es.Password = enc
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	b, err := json.Marshal(es)
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
+}
+
+// SetCipher configures transparent encryption at rest for secret settings fields
+// (Elasticsearch API key / password), migrates any legacy plaintext row in place, and
+// reloads so encrypted values are decrypted into the in-memory copy.
+func (s *Store) SetCipher(c *crypto.Cipher) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.cipher = c
+	if c != nil {
+		var row model.Setting
+		if err := s.db.Where("key = ?", "elasticsearch").First(&row).Error; err == nil {
+			encVal, changed, merr := EncryptElasticsearchJSON(row.Value, c)
+			if merr != nil {
+				return merr
+			}
+			if changed {
+				if err := s.db.Model(&model.Setting{}).Where("key = ?", "elasticsearch").
+					Updates(map[string]any{"value": encVal, "updated_at": time.Now()}).Error; err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return s.Reload()
 }
 
 // OnApply registers a callback invoked after settings change.
@@ -190,6 +256,24 @@ func (s *Store) Reload() error {
 			_ = json.Unmarshal([]byte(r.Value), &all.Compliance)
 		case "elasticsearch":
 			_ = json.Unmarshal([]byte(r.Value), &all.Elasticsearch)
+			if s.cipher != nil {
+				if all.Elasticsearch.APIKey != "" {
+					if plain, err := s.cipher.Decrypt(all.Elasticsearch.APIKey); err == nil {
+						all.Elasticsearch.APIKey = plain
+					} else {
+						slog.Warn("decrypting elasticsearch api_key failed", "err", err)
+						all.Elasticsearch.APIKey = ""
+					}
+				}
+				if all.Elasticsearch.Password != "" {
+					if plain, err := s.cipher.Decrypt(all.Elasticsearch.Password); err == nil {
+						all.Elasticsearch.Password = plain
+					} else {
+						slog.Warn("decrypting elasticsearch password failed", "err", err)
+						all.Elasticsearch.Password = ""
+					}
+				}
+			}
 		case "backup":
 			_ = json.Unmarshal([]byte(r.Value), &all.Backup)
 		case "pricing":
@@ -245,11 +329,35 @@ func (s *Store) applyLocked() error {
 	return nil
 }
 
-func (s *Store) SetBasic(v Basic) error                 { return s.save("basic", v) }
-func (s *Store) SetPerformance(v Performance) error     { return s.save("performance", v) }
-func (s *Store) SetVector(v Vector) error               { return s.save("vector", v) }
-func (s *Store) SetSmartRoute(v SmartRoute) error       { return s.save("smart_route", v) }
-func (s *Store) SetCompliance(v Compliance) error       { return s.save("compliance", v) }
-func (s *Store) SetElasticsearch(v Elasticsearch) error { return s.save("elasticsearch", v) }
+func (s *Store) SetBasic(v Basic) error             { return s.save("basic", v) }
+func (s *Store) SetPerformance(v Performance) error { return s.save("performance", v) }
+func (s *Store) SetVector(v Vector) error           { return s.save("vector", v) }
+func (s *Store) SetSmartRoute(v SmartRoute) error   { return s.save("smart_route", v) }
+func (s *Store) SetCompliance(v Compliance) error   { return s.save("compliance", v) }
+func (s *Store) SetElasticsearch(v Elasticsearch) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	stored := v
+	if s.cipher != nil {
+		if stored.APIKey != "" {
+			enc, err := s.cipher.Encrypt(stored.APIKey)
+			if err != nil {
+				return err
+			}
+			stored.APIKey = enc
+		}
+		if stored.Password != "" {
+			enc, err := s.cipher.Encrypt(stored.Password)
+			if err != nil {
+				return err
+			}
+			stored.Password = enc
+		}
+	}
+	if err := SaveIn(s.db, "elasticsearch", stored); err != nil {
+		return err
+	}
+	return s.applyLocked()
+}
 func (s *Store) SetPricing(v Pricing) error             { return s.save("pricing", v) }
 func (s *Store) SetBackup(v Backup) error               { return s.save("backup", v) }

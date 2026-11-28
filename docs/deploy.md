@@ -213,8 +213,8 @@ environment:
   YZAPI_JWT_SECRET: "<所有实例相同>"
 ```
 
-所有实例共享同一个 `data/security/credential.key`（先启动一个实例生成，再复制到其余实例的数据目录），前置负载均衡开启会话无关的轮询即可。限制：并发计数、维护互斥（明细清理与聚合重建）都是实例内的，多实例时按实例数折算并发上限，并避免在多个实例同时做用量重建。本轮计量验收范围为单实例 SQLite。
+所有实例共享同一个 `data/security/credential.key`（先启动一个实例生成，再复制到其余实例的数据目录），前置负载均衡开启会话无关的轮询即可。PostgreSQL 模式下每个实例各自维护本地计量 journal 检查点，不共用数据库内的 `journal_state` 行。限制：并发计数、维护互斥（明细清理与聚合重建）都是实例内的，多实例时按实例数折算并发上限，并避免在多个实例同时做用量重建。本轮计量验收范围为单实例 SQLite（多实例 PostgreSQL 节点重启与计量重放未实测）。
 
 ## 7. 环境变量
 
-见 [README](../README.md#配置)。部署最常用的：`YZAPI_INITIAL_ADMIN_PASSWORD`、`YZAPI_HTTP_PROXY`、`YZAPI_METRICS_TOKEN`、`YZAPI_JOURNAL_FSYNC`、`YZAPI_LOG_LEVEL`。
+见 [README](../README.zh-CN.md#配置)。部署最常用的：`YZAPI_INITIAL_ADMIN_PASSWORD`、`YZAPI_TRUSTED_PROXIES`（部署在 1Panel / Nginx / Caddy 等反向代理后时填写代理 IP/CIDR，便于登录限流与日志 `client_ip` 记录真实客户端地址）、`YZAPI_BLOCK_PRIVATE_UPSTREAM`（需要禁止出站访问私网/回环目标时设为 `1`）、`YZAPI_HTTP_PROXY`、`YZAPI_METRICS_TOKEN`、`YZAPI_JOURNAL_FSYNC`、`YZAPI_LOG_LEVEL`。

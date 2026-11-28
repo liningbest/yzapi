@@ -105,6 +105,10 @@ func main() {
 		slog.Error("settings", "err", err)
 		os.Exit(1)
 	}
+	if err := st.SetCipher(cipher); err != nil {
+		slog.Error("settings cipher", "err", err)
+		os.Exit(1)
+	}
 	// Convert stored costs into the USD ledger before anything can replay or commit
 	// journal records, then let the replay convert whatever an older binary left behind.
 	if err := pricing.MigrateLedger(database, st); err != nil {

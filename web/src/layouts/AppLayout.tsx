@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { useSiteName } from '@/stores/site';
 import { authApi } from '@/api';
 import { useAuthStore, isAdmin } from '@/stores/auth';
+import { clearSessionCache } from '@/queryClient';
 import { useThemeStore } from '@/stores/theme';
 import { LOCALES, useLocaleStore } from '@/stores/locale';
 import { useIsCompact, useIsMobile } from '@/hooks/useMediaQuery';
@@ -91,6 +92,7 @@ export default function AppLayout({ area }: Props) {
       /* ignore */
     }
     clearAuth();
+    clearSessionCache();
     message.success(t('header.logoutSuccess'));
     navigate('/login', { replace: true });
   };

@@ -152,9 +152,27 @@ func (h *healthTracker) ok(id uint) {
 	h.persist(id, seq, map[string]any{"health": model.HealthAvailable, "cooldown_until": nil, "last_error": ""})
 }
 
+// abortProbe releases a half-open probe slot when the request did not produce a
+// conclusive upstream health outcome (e.g., skipped, cancelled, 404, or panic).
+func (h *healthTracker) abortProbe(id uint) {
+	h.mu.Lock()
+	if s, ok := h.m[id]; ok {
+		s.probing = false
+	}
+	h.mu.Unlock()
+}
+
 func (h *healthTracker) reset(id uint) {
 	h.mu.Lock()
-	delete(h.m, id)
+	if s, ok := h.m[id]; ok {
+		s.failures = 0
+		s.probing = false
+		s.unavailable = false
+		s.cooldownUntil = time.Time{}
+		s.lastError = ""
+		s.seq++
+		s.persisted = s.seq // block any older queued persist goroutine from writing stale state
+	}
 	h.mu.Unlock()
 }
 

@@ -8,7 +8,6 @@ import { configSnapshotsApi, runtimeApi } from '@/api';
 import type { NormalizedError } from '@/api/client';
 import { SectionTitle, TimeCell } from '@/components';
 import type { ConfigSnapshotRow, ConfigRestoreResult } from '@/types';
-import { SETTINGS_KEY } from './shared';
 
 const KEY = ['config-snapshots'] as const;
 
@@ -21,10 +20,7 @@ export default function ConfigTab() {
   const detail = useQuery({ queryKey: [...KEY, viewing], queryFn: () => configSnapshotsApi.get(viewing as number), enabled: viewing !== null });
 
   const invalidateAll = () => {
-    void qc.invalidateQueries({ queryKey: KEY });
-    void qc.invalidateQueries({ queryKey: SETTINGS_KEY });
-    void qc.invalidateQueries({ queryKey: ['admin'] });
-    void qc.invalidateQueries({ queryKey: ['prices'] });
+    void qc.invalidateQueries();
   };
   const create = useMutation({
     mutationFn: () => configSnapshotsApi.create('manual'),
@@ -164,7 +160,19 @@ export default function ConfigTab() {
             />
             <SectionTitle>{t('settings:config.settings')}</SectionTitle>
             <pre className="yz-code-block" style={{ fontSize: 12, maxHeight: 320, overflow: 'auto' }}>
-              {JSON.stringify(Object.fromEntries(Object.entries(d.settings).map(([k, v]) => [k, JSON.parse(v)])), null, 2)}
+              {JSON.stringify(
+                Object.fromEntries(
+                  Object.entries(d.settings ?? {}).map(([k, v]) => {
+                    try {
+                      return [k, JSON.parse(v)];
+                    } catch {
+                      return [k, v];
+                    }
+                  }),
+                ),
+                null,
+                2,
+              )}
             </pre>
             <Popconfirm title={t('settings:config.restoreConfirm', { id: d.id })} okButtonProps={{ danger: true }} onConfirm={() => restore.mutate(d.id)}>
               <Button danger icon={<RollbackOutlined />} loading={restore.isPending}>

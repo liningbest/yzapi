@@ -75,6 +75,48 @@ func (r *rateLimiter) admit(id string, rpm int, tpm int64) *GatewayError {
 	return nil
 }
 
+// admitPair atomically checks two subjects (e.g. group + API key) and only increments
+// both windows if both are within their limits, so a rate-limited key cannot burn its
+// group's shared RPM budget.
+func (r *rateLimiter) admitPair(id1 string, rpm1 int, tpm1 int64, id2 string, rpm2 int, tpm2 int64) *GatewayError {
+	c1 := rpm1 > 0 || tpm1 > 0
+	c2 := rpm2 > 0 || tpm2 > 0
+	if !c1 && !c2 {
+		return nil
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var w1, w2 *rateWindow
+	if c1 {
+		w1 = r.window(id1, now)
+		reqs, toks := w1.sums(now)
+		if rpm1 > 0 && reqs >= int64(rpm1) {
+			return ErrRateLimited
+		}
+		if tpm1 > 0 && toks >= tpm1 {
+			return ErrTokenRateLimited
+		}
+	}
+	if c2 {
+		w2 = r.window(id2, now)
+		reqs, toks := w2.sums(now)
+		if rpm2 > 0 && reqs >= int64(rpm2) {
+			return ErrRateLimited
+		}
+		if tpm2 > 0 && toks >= tpm2 {
+			return ErrTokenRateLimited
+		}
+	}
+	if w1 != nil {
+		w1.reqs[w1.slot(now)]++
+	}
+	if w2 != nil {
+		w2.reqs[w2.slot(now)]++
+	}
+	return nil
+}
+
 // addTokens books consumed tokens against the subject's current second.
 func (r *rateLimiter) addTokens(id string, n int64) {
 	if n <= 0 {

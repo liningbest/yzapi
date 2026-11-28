@@ -15,8 +15,10 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -110,10 +112,11 @@ type sampleEntry struct {
 }
 
 type index struct {
-	ac      *matcher
-	words   []wordEntry
-	samples []sampleEntry
-	stale   int // enabled samples skipped because their vectors were built with another model
+	ac           *matcher
+	words        []wordEntry
+	samples      []sampleEntry
+	stale        int // enabled samples skipped because their vectors were built with another model
+	unvectorized int // enabled samples with no stored vector yet
 }
 
 // ErrIndexReload marks a BuildVectors error that happened after the vectors were
@@ -127,6 +130,7 @@ type Engine struct {
 	embed    EmbedFunc
 	embedID  IdentifiedEmbedFunc // preferred when set: returns the identity of the snapshot that embedded
 	idx      atomic.Pointer[index]
+	reloadMu sync.Mutex
 	identity func() string
 	// loaded is set by the first successful Reload. Until then the engine has no
 	// rules and, while compliance is enabled, fails closed: a configured blocking rule
@@ -158,6 +162,8 @@ func (e *Engine) Loaded() (bool, string) {
 // enabled vectorized audit samples, rebuilds the matcher and swaps atomically.
 // A failed reload keeps the previous index (or, before the first success, none).
 func (e *Engine) Reload() error {
+	e.reloadMu.Lock()
+	defer e.reloadMu.Unlock()
 	err := e.reload()
 	if err != nil {
 		msg := err.Error()
@@ -167,6 +173,27 @@ func (e *Engine) Reload() error {
 	e.loaded.Store(true)
 	e.loadErr.Store(nil)
 	return nil
+}
+
+// normalizeForMatch folds fullwidth ASCII to halfwidth, strips invisible Unicode format
+// characters (zero-width spaces, soft hyphens, BOM), and lowercases so trivial evasion
+// tricks cannot bypass keyword rules.
+func normalizeForMatch(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		switch {
+		case r == '\u3000':
+			r = ' '
+		case r >= 0xFF01 && r <= 0xFF5E:
+			r = r - 0xFEE0
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
 }
 
 func (e *Engine) reload() error {
@@ -192,7 +219,7 @@ func (e *Engine) reload() error {
 	}
 	patterns := make([]string, 0, len(words))
 	for _, w := range words {
-		word := strings.ToLower(strings.TrimSpace(w.Word))
+		word := normalizeForMatch(strings.TrimSpace(w.Word))
 		if word == "" {
 			continue
 		}
@@ -202,14 +229,16 @@ func (e *Engine) reload() error {
 	idx.ac = newMatcher(patterns)
 
 	var samples []model.AuditSample
-	if err := e.db.Where("enabled = ? AND policy_group_id IN ? AND vector IS NOT NULL AND length(vector) > 0", true, ids).
+	if err := e.db.Where("enabled = ? AND policy_group_id IN ?", true, ids).
 		Order("id").Find(&samples).Error; err != nil {
 		return err
 	}
 	cur := e.vectorID()
 	skipped := 0
+	unvec := 0
 	for _, s := range samples {
 		if len(s.Vector) == 0 {
+			unvec++
 			continue
 		}
 		if s.VectorModel != "" && cur != "" && s.VectorModel != cur {
@@ -219,8 +248,12 @@ func (e *Engine) reload() error {
 		idx.samples = append(idx.samples, sampleEntry{ID: s.ID, Text: s.Text, Vec: vector.Decode(s.Vector), Policy: pol[s.PolicyGroupID]})
 	}
 	idx.stale = skipped
+	idx.unvectorized = unvec
 	if skipped > 0 {
 		slog.Warn("audit samples built with a different embedding model were skipped; rebuild vectors", "skipped", skipped)
+	}
+	if unvec > 0 {
+		slog.Warn("enabled audit samples have no vector yet; build vectors to activate semantic checks", "unvectorized", unvec)
 	}
 	e.idx.Store(idx)
 	return nil
@@ -255,7 +288,7 @@ func (e *Engine) check(ctx context.Context, text string, threshold float64) Verd
 
 	// Keyword pass.
 	if idx.ac != nil && len(idx.words) > 0 {
-		for _, pi := range idx.ac.Match(strings.ToLower(text)) {
+		for _, pi := range idx.ac.Match(normalizeForMatch(text)) {
 			w := idx.words[pi]
 			hits = append(hits, HitEntry{
 				Method: MethodKeyword, PolicyGroup: w.Policy.Name, PolicyGroupID: w.Policy.ID,
@@ -265,12 +298,12 @@ func (e *Engine) check(ctx context.Context, text string, threshold float64) Verd
 	}
 
 	// Semantic pass.
-	if len(idx.samples) == 0 && idx.stale > 0 {
-		// Samples are configured but none is usable with the current embedding model:
-		// the semantic check cannot run, which is a degradation, not a clean pass.
-		v := aggregate(hits)
-		v.Degraded, v.DegradedReason = true, fmt.Sprintf("%d audit samples were built with a different embedding model; rebuild vectors", idx.stale)
-		return v
+	var degradeReasons []string
+	if idx.stale > 0 {
+		degradeReasons = append(degradeReasons, fmt.Sprintf("%d audit samples were built with a different embedding model; rebuild vectors", idx.stale))
+	}
+	if idx.unvectorized > 0 {
+		degradeReasons = append(degradeReasons, fmt.Sprintf("%d enabled audit samples are not vectorized yet; build vectors", idx.unvectorized))
 	}
 	if len(idx.samples) > 0 && e.embed != nil {
 		if threshold <= 0 {
@@ -289,8 +322,10 @@ func (e *Engine) check(ctx context.Context, text string, threshold float64) Verd
 		}
 		q := vecs[0]
 		compatible := 0
+		incompatible := 0
 		for _, s := range idx.samples {
 			if len(s.Vec) != len(q) {
+				incompatible++
 				continue // built with a different model; skipped until rebuilt
 			}
 			compatible++
@@ -304,13 +339,17 @@ func (e *Engine) check(ctx context.Context, text string, threshold float64) Verd
 			}
 		}
 		if compatible == 0 {
-			// Samples exist but none can be compared: the semantic check did not happen.
-			v := aggregate(hits)
-			v.Degraded, v.DegradedReason = true, fmt.Sprintf("no audit sample matches the query vector dimension (%d); rebuild vectors", len(q))
-			return v
+			degradeReasons = append(degradeReasons, fmt.Sprintf("no audit sample matches the query vector dimension (%d); rebuild vectors", len(q)))
+		} else if incompatible > 0 {
+			degradeReasons = append(degradeReasons, fmt.Sprintf("%d audit samples do not match query vector dimension (%d); rebuild vectors", incompatible, len(q)))
 		}
 	}
-	return aggregate(hits)
+	v := aggregate(hits)
+	if len(degradeReasons) > 0 {
+		v.Degraded = true
+		v.DegradedReason = strings.Join(degradeReasons, "; ")
+	}
+	return v
 }
 
 // SetVectorIdentity overrides how the embedding identity is computed (the API layer

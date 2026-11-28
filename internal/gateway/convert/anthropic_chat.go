@@ -507,10 +507,16 @@ func ChatStreamToAnthropic(r io.Reader, w io.Writer, flush func(), model string)
 	if usage != nil {
 		outTokens = usage.CompletionTokens
 		u["output_tokens"] = outTokens
-		u["input_tokens"] = usage.PromptTokens
+		inTokens := usage.PromptTokens
 		if usage.PromptTokensDetails != nil {
-			u["cache_read_input_tokens"] = usage.PromptTokensDetails.CachedTokens
+			cached := usage.PromptTokensDetails.CachedTokens
+			u["cache_read_input_tokens"] = cached
+			inTokens -= cached
+			if inTokens < 0 {
+				inTokens = 0
+			}
 		}
+		u["input_tokens"] = inTokens
 	}
 	if err := emit("message_delta", map[string]any{"type": "message_delta",
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil}, "usage": u}); err != nil {

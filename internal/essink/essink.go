@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"yzapi/internal/config"
 	"yzapi/internal/model"
 	"yzapi/internal/settings"
 )
@@ -43,21 +44,38 @@ type Record struct {
 	ResponseTruncated bool      `json:"response_truncated"`
 }
 
+const maxQueueBytes = 64 << 20 // 64 MiB cap for buffered audit bodies
+
 type Sink struct {
-	st      *settings.Store
-	hc      *http.Client
-	ch      chan *Record
-	stop    chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	qBytes  int64
-	dropped atomic.Int64
-	lastOK  atomic.Pointer[time.Time]
-	failing atomic.Pointer[time.Time]
+	st        *settings.Store
+	hc        *http.Client
+	ch        chan *Record
+	stop      chan struct{}
+	closeOnce sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	qBytes    int64
+	dropped   atomic.Int64
+	lastOK    atomic.Pointer[time.Time]
+	failing   atomic.Pointer[time.Time]
 }
 
 func New(st *settings.Store) *Sink {
-	s := &Sink{st: st, hc: &http.Client{Timeout: 30 * time.Second}, ch: make(chan *Record, 4096), stop: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	tr := &http.Transport{
+		MaxIdleConns:        64,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	hc := &http.Client{
+		Transport: config.NewSafeTransport(tr, 10*time.Second, 30*time.Second, false),
+		Timeout:   30 * time.Second,
+		// Never follow redirects: prevents leaking Authorization (ApiKey/Basic) headers to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	s := &Sink{st: st, hc: hc, ch: make(chan *Record, 4096), stop: make(chan struct{}), ctx: ctx, cancel: cancel}
 	s.wg.Add(1)
 	go s.loop()
 	return s
@@ -85,12 +103,24 @@ func (s *Sink) Record(l *model.CallLog, reqBody, respBody []byte, reqTrunc, resp
 		UpstreamModel: l.UpstreamModel, APIType: l.APIType, Result: l.Result, StatusCode: l.StatusCode, LatencyMs: l.LatencyMs,
 		TotalTokens: l.TotalTokens, ClientIP: l.ClientIP, Request: string(reqBody), Response: string(respBody),
 		RequestTruncated: reqTrunc, ResponseTruncated: respTrunc}
+	sz := int64(len(reqBody) + len(respBody))
+	s.mu.Lock()
+	if s.qBytes+sz > maxQueueBytes {
+		s.mu.Unlock()
+		s.dropped.Add(1)
+		return
+	}
+	s.qBytes += sz
+	s.mu.Unlock()
 	select {
 	case s.ch <- r:
-		s.mu.Lock()
-		s.qBytes += int64(len(reqBody) + len(respBody))
-		s.mu.Unlock()
 	default:
+		s.mu.Lock()
+		s.qBytes -= sz
+		if s.qBytes < 0 {
+			s.qBytes = 0
+		}
+		s.mu.Unlock()
 		s.dropped.Add(1)
 	}
 }
@@ -198,6 +228,9 @@ func (s *Sink) loop() {
 				select {
 				case r := <-s.ch:
 					batch = append(batch, r)
+					if len(batch) >= 200 {
+						flush()
+					}
 				default:
 					flush()
 					return
@@ -205,6 +238,23 @@ func (s *Sink) loop() {
 			}
 		}
 	}
+}
+
+func validIndexPrefix(p string) bool {
+	if len(p) == 0 || len(p) > 64 || strings.Contains(p, "..") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !alnum {
+			return false
+		}
+		if !alnum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Sink) indexName(cfg settings.Elasticsearch, t time.Time) string {
@@ -225,11 +275,12 @@ func (s *Sink) bulk(batch []*Record) {
 		buf.Write(doc)
 		buf.WriteByte('\n')
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.URL, "/")+"/_bulk", &buf)
 	if err != nil {
 		s.markFail()
+		s.dropped.Add(int64(len(batch)))
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-ndjson")
@@ -241,10 +292,39 @@ func (s *Sink) bulk(batch []*Record) {
 		return
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
+	const maxBulkResp = 4 << 20
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBulkResp+1))
+	if resp.StatusCode >= 300 || readErr != nil || len(raw) > maxBulkResp {
 		s.markFail()
 		s.dropped.Add(int64(len(batch)))
+		return
+	}
+	var br struct {
+		Errors bool `json:"errors"`
+		Items  []map[string]struct {
+			Status int `json:"status"`
+			Error  any `json:"error"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &br); err != nil {
+		s.markFail()
+		s.dropped.Add(int64(len(batch)))
+		return
+	}
+	if br.Errors {
+		failed := int64(0)
+		for _, it := range br.Items {
+			for _, res := range it {
+				if res.Error != nil || res.Status >= 300 {
+					failed++
+				}
+			}
+		}
+		if failed == 0 {
+			failed = 1
+		}
+		s.markFail()
+		s.dropped.Add(failed)
 		return
 	}
 	now := time.Now()
@@ -262,13 +342,16 @@ func (s *Sink) markFail() {
 // retention deletes daily indices older than the configured retention.
 func (s *Sink) retention() {
 	cfg := s.st.Get().Elasticsearch
-	if !cfg.Enabled || cfg.URL == "" || cfg.RetentionDays <= 0 {
+	if !cfg.Enabled || cfg.URL == "" || cfg.RetentionDays <= 0 || !validIndexPrefix(cfg.IndexPrefix) {
 		return
 	}
 	cutoff := time.Now().AddDate(0, 0, -cfg.RetentionDays)
 	for i := 0; i < 30; i++ {
+		if s.ctx.Err() != nil {
+			return
+		}
 		day := cutoff.AddDate(0, 0, -i)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(cfg.URL, "/")+"/"+s.indexName(cfg, day), nil)
 		if err == nil {
 			authHeader(req, cfg)
@@ -282,12 +365,16 @@ func (s *Sink) retention() {
 }
 
 func (s *Sink) Close(ctx context.Context) {
-	close(s.stop)
+	s.closeOnce.Do(func() {
+		close(s.stop)
+	})
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
 	select {
 	case <-done:
+		s.cancel()
 	case <-ctx.Done():
+		s.cancel()
 	}
 }
 

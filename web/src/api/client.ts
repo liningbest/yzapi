@@ -1,6 +1,7 @@
 import axios, { AxiosError } from 'axios';
 import { message } from 'antd';
 import { useAuthStore } from '@/stores/auth';
+import { clearSessionCache } from '@/queryClient';
 import type { ApiError } from '@/types';
 
 export const http = axios.create({
@@ -56,12 +57,21 @@ export function extractError(err: unknown): NormalizedError {
 
 http.interceptors.response.use(
   (res) => res,
-  (err: AxiosError<ApiError>) => {
+  async (err: AxiosError<ApiError>) => {
+    if (err.response?.data instanceof Blob) {
+      try {
+        const text = await err.response.data.text();
+        err.response.data = JSON.parse(text) as ApiError;
+      } catch {
+        // leave blob untouched if not JSON
+      }
+    }
     const n = extractError(err);
     const url = err.config?.url ?? '';
     const isLogin = url.includes('/api/auth/login');
     if (n.status === 401 && !isLogin) {
       useAuthStore.getState().clear();
+      clearSessionCache();
       if (!window.location.pathname.startsWith('/login')) {
         window.location.replace('/login');
       }

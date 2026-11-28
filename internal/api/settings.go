@@ -150,7 +150,11 @@ func (l *vecLimiter) acquire(ctx context.Context, limit int) bool {
 	l.mu.Lock()
 	l.init()
 	l.limit = limit
-	stop := context.AfterFunc(ctx, func() { l.cond.Broadcast() })
+	stop := context.AfterFunc(ctx, func() {
+		l.mu.Lock()
+		l.cond.Broadcast()
+		l.mu.Unlock()
+	})
 	defer stop()
 	for l.limit > 0 && l.inflight >= l.limit {
 		if ctx.Err() != nil {
@@ -505,26 +509,73 @@ func (s *Server) putCompliance(c *gin.Context) {
 	c.JSON(200, in)
 }
 
+func validESIndexPrefix(p string) bool {
+	if len(p) == 0 || len(p) > 64 {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return !strings.Contains(p, "..")
+}
+
 func (s *Server) putElasticsearch(c *gin.Context) {
 	var in settings.Elasticsearch
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
 		return
 	}
+	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
 	curES := s.st.Get().Elasticsearch
+	curURL := strings.TrimRight(strings.TrimSpace(curES.URL), "/")
 	if in.APIKey == masked {
+		if curES.APIKey != "" && in.URL != curURL {
+			badRequest(c, "修改 Elasticsearch 地址时请重新填写 API Key")
+			return
+		}
 		in.APIKey = curES.APIKey
 	}
 	if in.Password == masked {
+		if curES.Password != "" && in.URL != curURL {
+			badRequest(c, "修改 Elasticsearch 地址时请重新填写密码")
+			return
+		}
 		in.Password = curES.Password
 	}
-	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
 	if in.Enabled && in.URL == "" {
 		badRequest(c, "Elasticsearch 地址不能为空")
 		return
 	}
+	if in.URL != "" && !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		badRequest(c, "Elasticsearch 地址必须以 http:// 或 https:// 开头")
+		return
+	}
+	if in.AuthType != "" && in.AuthType != "apikey" && in.AuthType != "basic" {
+		badRequest(c, "Elasticsearch 认证方式仅支持 apikey 或 basic")
+		return
+	}
+	in.IndexPrefix = strings.TrimSpace(in.IndexPrefix)
 	if in.IndexPrefix == "" {
 		in.IndexPrefix = "yzapi"
+	}
+	if !validESIndexPrefix(in.IndexPrefix) {
+		badRequest(c, "索引前缀仅支持小写字母、数字、.、_、-，且需以字母或数字开头（≤64 字符）")
+		return
+	}
+	if in.RequestKB < 0 || in.RequestKB > 4096 || in.ResponseKB < 0 || in.ResponseKB > 4096 {
+		badRequest(c, "正文采集上限范围 0-4096 KB")
+		return
+	}
+	if in.RetentionDays < 0 || in.RetentionDays > 3650 {
+		badRequest(c, "保留天数范围 0-3650")
+		return
 	}
 	if err := s.st.SetElasticsearch(in); err != nil {
 		serverError(c, err)
@@ -546,11 +597,25 @@ func (s *Server) testElasticsearch(c *gin.Context) {
 		badRequest(c, "invalid body")
 		return
 	}
+	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
+	if in.URL != "" && !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		badRequest(c, "Elasticsearch 地址必须以 http:// 或 https:// 开头")
+		return
+	}
 	curES := s.st.Get().Elasticsearch
+	curURL := strings.TrimRight(strings.TrimSpace(curES.URL), "/")
 	if in.APIKey == masked {
+		if in.URL != curURL {
+			badRequest(c, "修改 Elasticsearch 地址测试连接时请重新填写 API Key")
+			return
+		}
 		in.APIKey = curES.APIKey
 	}
 	if in.Password == masked {
+		if in.URL != curURL {
+			badRequest(c, "修改 Elasticsearch 地址测试连接时请重新填写密码")
+			return
+		}
 		in.Password = curES.Password
 	}
 	if s.eng.ES == nil {

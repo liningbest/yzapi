@@ -110,8 +110,7 @@ func nameOr(m map[uint]string, id uint, deleted string) string {
 	return "#" + strconv.FormatUint(uint64(id), 10) + " " + deleted
 }
 
-func applyUsageFilters(c *gin.Context, q *gorm.DB, scopedUser uint) (*gorm.DB, time.Time, time.Time) {
-	from, to := timeRange(c)
+func applyUsageFilters(c *gin.Context, q *gorm.DB, scopedUser uint, from, to time.Time) *gorm.DB {
 	q = q.Where("hour >= ? AND hour <= ?", from.Truncate(time.Hour), to)
 	if scopedUser > 0 {
 		q = q.Where("user_id = ?", scopedUser)
@@ -136,16 +135,15 @@ func applyUsageFilters(c *gin.Context, q *gorm.DB, scopedUser uint) (*gorm.DB, t
 	if v := c.Query("model"); v != "" {
 		q = q.Where("request_model = ?", v)
 	}
-	return q, from, to
+	return q
 }
 
 // clientDist aggregates the range's call logs by detected client. The hourly rollup has
 // no client dimension, so this reads raw logs (retention window only) and follows the
 // same filters; unverified-currency rows contribute no cost.
-func (s *Server) clientDist(c *gin.Context, scopedUser uint) []*dist {
+func (s *Server) clientDist(c *gin.Context, scopedUser uint, from, to time.Time) []*dist {
 	// Same hour window as the rollup query (applyUsageFilters): [from truncated to the
 	// hour, the hour containing `to` inclusive), so the rows add up to the summary.
-	from, to := timeRange(c)
 	q := applyLogFiltersWindow(c, s.db.Model(&model.CallLog{}).
 		Where("created_at >= ? AND created_at < ?", from.Truncate(time.Hour), to.Truncate(time.Hour).Add(time.Hour)), scopedUser)
 	var rows []struct {
@@ -174,10 +172,12 @@ func (s *Server) clientDist(c *gin.Context, scopedUser uint) []*dist {
 	return out
 }
 
-func (s *Server) usageReport(c *gin.Context, scopedUser uint) gin.H {
-	q, from, to := applyUsageFilters(c, s.db.Model(&model.UsageHourly{}), scopedUser)
+func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time) (gin.H, error) {
+	q := applyUsageFilters(c, s.db.Model(&model.UsageHourly{}), scopedUser, from, to)
 	var rows []usageRow
-	q.Find(&rows)
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
 	nm := s.loadNames()
 	groupBy := c.DefaultQuery("group_by", "model")
 	byDay := to.Sub(from) > 48*time.Hour
@@ -300,14 +300,35 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint) gin.H {
 		"by_group":       toList("group"),
 		"by_user":        toList("user"),
 		"by_api_key":     toList("api_key"),
-		"by_client":      s.clientDist(c, scopedUser), // from raw logs, see clientDist
-	}
+		"by_client":      s.clientDist(c, scopedUser, from, to), // from raw logs, see clientDist
+	}, nil
 }
 
-func (s *Server) adminUsage(c *gin.Context) { c.JSON(200, s.usageReport(c, 0)) }
+func (s *Server) adminUsage(c *gin.Context) {
+	from, to, msg := parseTimeRange(c)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
+	rep, err := s.usageReport(c, 0, from, to)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(200, rep)
+}
 
 func (s *Server) userUsage(c *gin.Context) {
-	rep := s.usageReport(c, cur(c).ID)
+	from, to, msg := parseTimeRange(c)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
+	rep, err := s.usageReport(c, cur(c).ID, from, to)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 	delete(rep, "by_account")
 	delete(rep, "by_group")
 	delete(rep, "by_user")
@@ -323,12 +344,20 @@ func (s *Server) overviewUsage(c *gin.Context) {
 	if c.Query("range") == "" {
 		c.Request.URL.RawQuery += "&range=24h"
 	}
-	rep := s.usageReport(c, 0)
+	from, to, msg := parseTimeRange(c)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
+	rep, err := s.usageReport(c, 0, from, to)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 	sum := rep["summary"].(gin.H)
-	from, _ := timeRange(c)
 	var activeUsers, activeKeys int64
-	s.db.Model(&model.UsageHourly{}).Where("hour >= ? AND user_id > 0", from.Truncate(time.Hour)).Distinct("user_id").Count(&activeUsers)
-	s.db.Model(&model.UsageHourly{}).Where("hour >= ? AND api_key_id > 0", from.Truncate(time.Hour)).Distinct("api_key_id").Count(&activeKeys)
+	s.db.Model(&model.UsageHourly{}).Where("hour >= ? AND hour <= ? AND user_id > 0", from.Truncate(time.Hour), to).Distinct("user_id").Count(&activeUsers)
+	s.db.Model(&model.UsageHourly{}).Where("hour >= ? AND hour <= ? AND api_key_id > 0", from.Truncate(time.Hour), to).Distinct("api_key_id").Count(&activeKeys)
 	total := sum["total_tokens"].(int64)
 	cached := sum["cached_tokens"].(int64)
 	reqs := sum["requests"].(int64)
@@ -392,7 +421,11 @@ func (s *Server) rebuildUsage(c *gin.Context) {
 
 // reconcileUsage reports hours where the rollup and the raw logs disagree.
 func (s *Server) reconcileUsage(c *gin.Context) {
-	from, to := timeRange(c)
+	from, to, msg := parseTimeRange(c)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
 	mm, err := logstore.Reconcile(s.db, from, to)
 	if err != nil {
 		serverError(c, err)

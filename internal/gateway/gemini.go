@@ -36,7 +36,12 @@ func (g *Gateway) HandleGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "models/"):
 		rest := strings.TrimPrefix(path, "models/")
-		name, action, _ := strings.Cut(rest, ":")
+		name, action := rest, ""
+		if r.Method == http.MethodPost {
+			if idx := strings.LastIndexByte(rest, ':'); idx >= 0 {
+				name, action = rest[:idx], rest[idx+1:]
+			}
+		}
 		name = strings.TrimPrefix(name, "models/")
 		switch {
 		case action == "" && r.Method == http.MethodGet:
@@ -89,16 +94,20 @@ func (g *Gateway) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := g.snap.get()
-	grp := snap.Groups[p.GroupID]
-	if grp == nil || !grp.Enabled {
-		grp = snap.DefaultGroup
+	grp := resolveGroup(snap, p.GroupID)
+	if grp == nil {
+		writeErrorProto(w, model.ProtoGemini, ErrGroupDisabled)
+		return
 	}
 	out := []map[string]any{}
 	for _, mi := range snap.Models {
-		if grp != nil && grp.Allowed != nil && !grp.Allowed[mi.Name] {
+		if grp.Allowed != nil && !grp.Allowed[mi.Name] {
 			if mi.Kind != "group" || !grp.ModelGroupNames[mi.Name] {
 				continue
 			}
+		}
+		if p.KeyModels != nil && !p.KeyModels[mi.Name] {
+			continue
 		}
 		if mi.Type != model.TypeText && mi.Type != model.TypeEmbedding {
 			continue // images and custom JSON endpoints have no Gemini surface
@@ -116,16 +125,17 @@ func (g *Gateway) handleGeminiModel(w http.ResponseWriter, r *http.Request, name
 		return
 	}
 	snap := g.snap.get()
-	grp := snap.Groups[p.GroupID]
-	if grp == nil || !grp.Enabled {
-		grp = snap.DefaultGroup
+	grp := resolveGroup(snap, p.GroupID)
+	if grp == nil {
+		writeErrorProto(w, model.ProtoGemini, ErrGroupDisabled)
+		return
 	}
 	canonical, typ, st := snap.ResolveDetail(name, "")
 	if st == ResolveAmbiguous {
 		writeErrorProto(w, model.ProtoGemini, newErr(400, "model_ambiguous", "Model '"+name+"' matches more than one configured model"))
 		return
 	}
-	if st != ResolveFound || (grp != nil && grp.Allowed != nil && !grp.Allowed[canonical] && !grp.ModelGroupNames[canonical]) {
+	if st != ResolveFound || (grp.Allowed != nil && !grp.Allowed[canonical] && !grp.ModelGroupNames[canonical]) || (p.KeyModels != nil && !p.KeyModels[canonical]) {
 		writeErrorProto(w, model.ProtoGemini, ErrModelNotFound)
 		return
 	}

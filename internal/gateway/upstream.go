@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,23 @@ import (
 	"yzapi/internal/model"
 )
 
+// validGeminiModel checks that a Gemini model identifier is safe to place in a URL path
+// segment (no path traversal, slashes, query/fragment injection, or control chars).
+func validGeminiModel(m string) bool {
+	if m == "" || len(m) > 256 || strings.Contains(m, "..") {
+		return false
+	}
+	for i := 0; i < len(m); i++ {
+		c := m[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // protoPath returns the path (and query) appended to an account's base URL for one call.
 // Gemini addresses the model in the URL, so it needs the upstream model and stream flag.
 func protoPath(proto, upstreamModel string, stream bool) string {
@@ -24,10 +42,11 @@ func protoPath(proto, upstreamModel string, stream bool) string {
 	case model.ProtoCustomJSON:
 		return "/" // never used: custom calls carry their own path (see doUpstream)
 	case model.ProtoGemini:
+		escaped := url.PathEscape(upstreamModel)
 		if stream {
-			return "/models/" + upstreamModel + ":streamGenerateContent?alt=sse"
+			return "/models/" + escaped + ":streamGenerateContent?alt=sse"
 		}
-		return "/models/" + upstreamModel + ":generateContent"
+		return "/models/" + escaped + ":generateContent"
 	case model.ProtoOpenAIChat:
 		return "/chat/completions"
 	case model.ProtoOpenAIResponses:
@@ -81,6 +100,9 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 		// Once the request is on the wire the upstream may bill it even if we never see
 		// a response, so record that moment for usage classification.
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { *c.sent = true }})
+	}
+	if c.proto == model.ProtoGemini && c.path == "" && !validGeminiModel(c.model) {
+		return nil, fmt.Errorf("invalid gemini model name %q", c.model)
 	}
 	target := c.up.BaseURL + protoPath(c.proto, c.model, c.stream)
 	if c.path != "" {
@@ -411,7 +433,16 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 				}
 			}
 		case model.ProtoAnthropicMessages:
-			switch ev.Event {
+			evType := ev.Event
+			if evType == "" && strings.HasPrefix(data, "{") {
+				var t struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal([]byte(data), &t) == nil {
+					evType = t.Type
+				}
+			}
+			switch evType {
 			case "message_stop":
 				done = true
 			case "error":
@@ -423,7 +454,7 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 				_ = json.Unmarshal([]byte(data), &e)
 				upstreamErr = &upstreamError{msg: "upstream error event: " + e.Error.Message}
 			}
-			if ev.Event == "message_start" || ev.Event == "message_delta" || ev.Event == "error" {
+			if evType == "message_start" || evType == "message_delta" || evType == "error" {
 				var e struct {
 					Type    string `json:"type"`
 					Message *struct {
@@ -444,16 +475,30 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 					}
 					if e.Usage != nil {
 						usage.CompletionTokens = e.Usage.OutputTokens
-						if e.Usage.InputTokens > 0 {
+						if e.Usage.InputTokens > 0 || e.Usage.CacheReadInputTokens > 0 || e.Usage.CacheCreationInputTokens > 0 {
 							usage.PromptTokens = e.Usage.InputTokens + e.Usage.CacheReadInputTokens + e.Usage.CacheCreationInputTokens
 							usage.CacheWriteTokens = e.Usage.CacheCreationInputTokens
+							if e.Usage.CacheReadInputTokens > 0 {
+								usage.PromptTokensDetails = &struct {
+									CachedTokens int `json:"cached_tokens"`
+								}{CachedTokens: e.Usage.CacheReadInputTokens}
+							}
 						}
 						known = true
 					}
 				}
 			}
 		case model.ProtoOpenAIResponses:
-			switch ev.Event {
+			evType := ev.Event
+			if evType == "" && strings.HasPrefix(data, "{") {
+				var t struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal([]byte(data), &t) == nil {
+					evType = t.Type
+				}
+			}
+			switch evType {
 			case "response.completed", "response.incomplete":
 				done = true
 			case "response.failed", "error":
@@ -472,7 +517,7 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 				}
 				upstreamErr = &upstreamError{msg: "upstream error event: " + msg}
 			}
-			if strings.HasSuffix(ev.Event, "completed") || strings.HasSuffix(ev.Event, "incomplete") || strings.Contains(data, `"usage"`) {
+			if strings.HasSuffix(evType, "completed") || strings.HasSuffix(evType, "incomplete") || strings.Contains(data, `"usage"`) {
 				var e struct {
 					Response *struct {
 						Usage *struct {

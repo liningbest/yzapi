@@ -688,6 +688,9 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 				IncompleteDetails *struct {
 					Reason string `json:"reason"`
 				} `json:"incomplete_details"`
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
 			} `json:"response"`
 			Message string `json:"message"`
 		}
@@ -719,7 +722,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			if err := emitChunk(map[string]any{"tool_calls": []any{tc}}, nil); err != nil {
 				return usage, err
 			}
-		case "response.completed", "response.incomplete", "response.failed":
+		case "response.completed", "response.incomplete":
 			if cl := think.closing(); cl != nil {
 				if err := emitChunk(cl, nil); err != nil {
 					return usage, err
@@ -735,6 +738,11 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 				}
 				if e.Response.Usage != nil {
 					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens}
+					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
+						usage.PromptTokensDetails = &struct {
+							CachedTokens int `json:"cached_tokens"`
+						}{CachedTokens: e.Response.Usage.InputTokensDetails.CachedTokens}
+					}
 				}
 			}
 			if err := emitChunk(map[string]any{}, &finish); err != nil {
@@ -742,11 +750,37 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			}
 			if includeUsage && usage != nil {
 				b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": []any{}, "usage": usage})
-				_ = WriteSSE(w, "", string(b))
+				if err := WriteSSE(w, "", string(b)); err != nil {
+					return usage, err
+				}
 			}
-			_ = WriteSSE(w, "", "[DONE]")
+			if err := WriteSSE(w, "", "[DONE]"); err != nil {
+				return usage, err
+			}
 			flush()
 			return usage, nil
+		case "response.failed":
+			msg := e.Message
+			if e.Response != nil {
+				if e.Response.Usage != nil {
+					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens}
+					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
+						usage.PromptTokensDetails = &struct {
+							CachedTokens int `json:"cached_tokens"`
+						}{CachedTokens: e.Response.Usage.InputTokensDetails.CachedTokens}
+					}
+				}
+				if msg == "" && e.Response.Error != nil {
+					msg = e.Response.Error.Message
+				}
+			}
+			if msg == "" {
+				msg = "upstream response failed"
+			}
+			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg, "type": "api_error"}})
+			_ = WriteSSE(w, "", string(b))
+			flush()
+			return usage, fmt.Errorf("upstream error: %s", msg)
 		case "error":
 			b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": e.Message, "type": "api_error"}})
 			_ = WriteSSE(w, "", string(b))

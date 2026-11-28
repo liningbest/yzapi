@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ type Principal struct {
 	UserEnabled bool
 	KeyEnabled  bool
 	KeyExpired  bool
+	ExpiresAt   *time.Time
 	KeyModels   map[string]bool // nil = inherit the group's models
 	KeyTPM      int64
 	KeyRPM      int
@@ -71,13 +73,21 @@ func (c *keyCache) lookup(raw string) *Principal {
 	gen := c.gen
 	c.mu.RUnlock()
 	if ok && time.Now().Before(e.expires) {
-		return e.p
+		if e.p == nil {
+			return nil
+		}
+		p := *e.p
+		if p.ExpiresAt != nil && time.Now().After(*p.ExpiresAt) {
+			p.KeyExpired = true
+		}
+		return &p
 	}
 	var k model.APIKey
 	var p *Principal
 	ttl := keyCacheNegTTL
-	if err := c.db.Preload("User").Where("key_hash = ?", h).First(&k).Error; err == nil {
-		p = &Principal{KeyID: k.ID, KeyName: k.Name, KeyEnabled: k.Enabled, KeyTPM: k.TokensPerMinute, KeyRPM: k.RequestsPerMinute}
+	err := c.db.Preload("User").Where("key_hash = ?", h).First(&k).Error
+	if err == nil {
+		p = &Principal{KeyID: k.ID, KeyName: k.Name, KeyEnabled: k.Enabled, KeyTPM: k.TokensPerMinute, KeyRPM: k.RequestsPerMinute, ExpiresAt: k.ExpiresAt}
 		if k.ExpiresAt != nil && time.Now().After(*k.ExpiresAt) {
 			p.KeyExpired = true
 		}
@@ -91,10 +101,15 @@ func (c *keyCache) lookup(raw string) *Principal {
 			p.UserID = k.User.ID
 			p.Username = k.User.Username
 			p.UserRole = k.User.Role
-			p.UserEnabled = k.User.Enabled && !k.User.Locked
+			// Web login lockout (k.User.Locked) does not disable live data-plane API keys;
+			// explicit admin disable (k.User.Enabled = false) still revokes access immediately.
+			p.UserEnabled = k.User.Enabled
 			p.GroupID = k.User.GroupID
 		}
 		ttl = keyCacheTTL
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		// Transient DB error: do not negatively cache valid keys as 401.
+		return nil
 	}
 	c.mu.Lock()
 	if c.gen == gen { // nobody invalidated while we were querying

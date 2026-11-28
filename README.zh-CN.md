@@ -177,6 +177,8 @@ DeepSeek、Kimi、智谱、MiniMax、百炼各带独立的 Anthropic 兼容账�
 | `YZAPI_DB_DSN` | | PostgreSQL DSN |
 | `YZAPI_INITIAL_ADMIN_PASSWORD` | 随机 | 首次初始化的管理员密码，不写入日志 |
 | `YZAPI_HTTP_PROXY` | | 强制所有上游请求走此代理；不设时遵循标准 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` |
+| `YZAPI_TRUSTED_PROXIES` | 空 | 逗号分隔的可信反向代理 IP / CIDR；默认空表示不信任任何代理头（登录限流与日志 `client_ip` 使用直连对端地址） |
+| `YZAPI_BLOCK_PRIVATE_UPSTREAM` | `0` | 设为 `1` 时额外禁止访问私网 / 回环 / CGNAT 上游目标（云元数据与链路本地地址始终拦截）；配合显式出站代理时代理路由放行代理本身，`NO_PROXY` 直连仍严格拦截 |
 | `YZAPI_UPSTREAM_HTTP2` | `1` | 设为 `0` 时对上游只用 HTTP/1.1，用于排查个别供应商流式不畅 |
 | `YZAPI_JWT_SECRET` | 自动生成 | 多实例部署时需统一 |
 | `YZAPI_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |

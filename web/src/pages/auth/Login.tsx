@@ -1,11 +1,12 @@
 import { startTransition, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Button, Dropdown, Form, Input, Typography } from 'antd';
 import { ApiOutlined, BranchesOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { authApi } from '@/api';
 import type { NormalizedError } from '@/api';
 import { useAuthStore } from '@/stores/auth';
+import { clearSessionCache } from '@/queryClient';
 import { LOCALES, useLocaleStore } from '@/stores/locale';
 import { useThemeStore } from '@/stores/theme';
 import { useSiteStore } from '@/stores/site';
@@ -18,6 +19,7 @@ import { homeFor } from '@/layouts/guards';
 export default function Login() {
   const { t } = useTranslation(['auth', 'common']);
   const navigate = useNavigate();
+  const location = useLocation();
   const setAuth = useAuthStore((s) => s.setAuth);
   const setLocale = useLocaleStore((s) => s.setLocale);
   const locale = useLocaleStore((s) => s.locale);
@@ -35,10 +37,20 @@ export default function Login() {
     setError(null);
     try {
       const res = await authApi.login(values.username.trim(), values.password);
+      clearSessionCache();
+      const from = (location.state as { from?: string } | null)?.from;
+      const safeFrom =
+        typeof from === 'string' &&
+        from.startsWith('/') &&
+        !from.startsWith('//') &&
+        from !== '/login' &&
+        (res.user.role === 'admin' || !from.startsWith('/admin'))
+          ? from
+          : null;
       startTransition(() => {
         setAuth(res.token, res.user);
         if (res.user.must_change_password) navigate('/change-password', { replace: true });
-        else navigate(homeFor(res.user.role), { replace: true });
+        else navigate(safeFrom ?? homeFor(res.user.role), { replace: true });
       });
     } catch (e) {
       const err = e as NormalizedError;

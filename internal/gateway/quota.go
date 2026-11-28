@@ -75,6 +75,9 @@ func (q *quotaTracker) add(groupID uint, tokens int64) {
 func (q *quotaTracker) usage(groupID uint) int64 {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
+	if monthStart(time.Now()) != q.month {
+		return 0
+	}
 	return q.used[groupID]
 }
 

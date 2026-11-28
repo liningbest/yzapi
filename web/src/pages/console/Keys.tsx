@@ -140,7 +140,11 @@ export default function Keys() {
   };
 
   const copyKey = (key: string) => {
-    void navigator.clipboard.writeText(key).then(() => message.success(t('common:action.copied')));
+    void import('@/utils/clipboard')
+      .then(({ copyText }) => copyText(key))
+      .then((ok) => {
+        if (ok) message.success(t('common:action.copied'));
+      });
   };
 
   const nameRules = [

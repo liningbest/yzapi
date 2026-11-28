@@ -175,6 +175,8 @@ Process-level settings come from environment variables; runtime parameters live 
 | `YZAPI_DB_DSN` | | PostgreSQL DSN |
 | `YZAPI_INITIAL_ADMIN_PASSWORD` | random | Admin password on first initialisation, never logged |
 | `YZAPI_HTTP_PROXY` | | Force all upstream traffic through this proxy; otherwise standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` apply |
+| `YZAPI_TRUSTED_PROXIES` | empty | Comma-separated trusted reverse proxy IPs/CIDRs; empty trusts no proxy headers (direct peer IP is used for login rate limiting and call-log `client_ip`) |
+| `YZAPI_BLOCK_PRIVATE_UPSTREAM` | `0` | Set to `1` to also block RFC1918 / loopback / CGNAT outbound targets (cloud metadata and link-local addresses are always blocked); works with explicit HTTP proxies while keeping `NO_PROXY` direct routes strictly blocked |
 | `YZAPI_UPSTREAM_HTTP2` | `1` | Set to `0` to use HTTP/1.1 only toward upstreams |
 | `YZAPI_JWT_SECRET` | generated | Must be shared across instances |
 | `YZAPI_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
