@@ -28,6 +28,9 @@ func (s *Server) userModels(c *gin.Context) {
 		if m.Type == model.TypeCustom && m.Kind == "model" {
 			item["endpoints"] = snap.EndpointsFor(m.Name)            // where POST /v1/<path> reaches this model
 			item["async_endpoints"] = snap.AsyncEndpointsFor(m.Name) // POST creates a task; GET / DELETE <path>/{id}
+			if k := snap.TaskKindFor(m.Name); k != "" {
+				item["task_kind"] = k // "3d" | "video": which request example the user guide shows
+			}
 		}
 		out = append(out, item)
 	}

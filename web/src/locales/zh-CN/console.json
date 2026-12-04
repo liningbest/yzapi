@@ -243,8 +243,17 @@
       "none": "管理员尚未配置自定义接口模型，或你所在的用户组没有授权；下面的示例以 TypeSafe Jev 为例。",
       "asyncTitle": "异步任务（3D / 视频生成等）",
       "asyncCreate": "1. 创建任务，返回任务 ID",
-      "asyncPoll": "2. 轮询任务状态（建议间隔 2–5 秒），终态时返回结果链接并按 usage 计费一次",
-      "asyncCancel": "3. 取消或删除任务（可选）"
+      "asyncPoll": "2. 轮询任务状态（建议每 10–30 秒一次），到终态时网关按 usage 计费一次",
+      "asyncCancel": "3. 取消或删除任务（可选）",
+      "asyncS1": "3D / 视频等生成模型是异步任务：POST 创建任务返回任务 ID，再用 GET 按 10–30 秒间隔轮询到终态（succeeded / failed 等），网关在终态按上游 usage 计费一次，轮询本身不计费",
+      "asyncS2": "结果链接（file_url / video_url）是上游的直链，通常 24 小时后过期，请及时下载；不支持 callback_url 等回调，只能轮询；每人同时进行中的任务有上限（管理员设定，默认 20 个）；任务只有创建者能查询和取消",
+      "async3dTitle": "异步任务 · 3D 生成",
+      "asyncVideoTitle": "异步任务 · 视频生成",
+      "asyncResult3d": "成功后结果在 content.file_url（3D 文件压缩包，24 小时内有效）",
+      "asyncResultVideo": "成功后结果在 content.video_url（mp4，24 小时内有效）",
+      "asyncResultGeneric": "终态响应里的结果字段以上游接口文档为准",
+      "asyncGenericHint": "请求体除 model 外按上游接口文档填写",
+      "videoPrompt": "一只橘猫在窗台上伸懒腰，阳光洒进来"
     },
     "images": {
       "s1": "图像模型同时支持文生图、图生图（含局部重绘、多图合成）和变体：文生图发 JSON 到 /v1/images/generations，图生图和变体用 multipart 表单上传图片到 /v1/images/edits、/v1/images/variations",

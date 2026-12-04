@@ -243,8 +243,17 @@
       "none": "管理員尚未設定自訂介面模型，或你所在的使用者群組沒有授權；下面的範例以 TypeSafe Jev 為例。",
       "asyncTitle": "非同步任務（3D / 影片生成等）",
       "asyncCreate": "1. 建立任務，回傳任務 ID",
-      "asyncPoll": "2. 輪詢任務狀態（建議間隔 2–5 秒），終態時回傳結果連結並依 usage 計費一次",
-      "asyncCancel": "3. 取消或刪除任務（可選）"
+      "asyncPoll": "2. 輪詢任務狀態（建議每 10–30 秒一次），到終態時閘道依 usage 計費一次",
+      "asyncCancel": "3. 取消或刪除任務（可選）",
+      "asyncS1": "3D / 影片等生成模型是非同步任務：POST 建立任務回傳任務 ID，再用 GET 以 10–30 秒間隔輪詢到終態（succeeded / failed 等），閘道在終態依上游 usage 計費一次，輪詢本身不計費",
+      "asyncS2": "結果連結（file_url / video_url）是上游的直連，通常 24 小時後過期，請及時下載；不支援 callback_url 等回呼，只能輪詢；每人同時進行中的任務有上限（管理員設定，預設 20 個）；任務只有建立者能查詢和取消",
+      "async3dTitle": "非同步任務 · 3D 生成",
+      "asyncVideoTitle": "非同步任務 · 影片生成",
+      "asyncResult3d": "成功後結果在 content.file_url（3D 檔案壓縮包，24 小時內有效）",
+      "asyncResultVideo": "成功後結果在 content.video_url（mp4，24 小時內有效）",
+      "asyncResultGeneric": "終態回應中的結果欄位以上游介面文件為準",
+      "asyncGenericHint": "請求體除 model 外依上游介面文件填寫",
+      "videoPrompt": "一隻橘貓在窗台上伸懶腰，陽光灑進來"
     },
     "images": {
       "s1": "圖像模型同時支援文生圖、圖生圖（含局部重繪、多圖合成）和變體：文生圖發 JSON 到 /v1/images/generations，圖生圖和變體用 multipart 表單上傳圖片到 /v1/images/edits、/v1/images/variations",

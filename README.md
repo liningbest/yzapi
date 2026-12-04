@@ -42,7 +42,7 @@ It is tuned for **coding tools**: Claude Code, Codex, OpenCode, Gemini CLI, Clin
 
 | Area | What you get |
 |---|---|
-| Unified API | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/images/generations` + `/edits` + `/variations` (one image account serves text-to-image, image-to-image and variations), `/v1/models`, native Gemini `/v1beta/models/*`, plus custom JSON endpoints `POST /v1/<path>` for non-chat models (classification, ranking, TypeSafe Jev); Bearer, `x-api-key` and `x-goog-api-key` auth |
+| Unified API | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/images/generations` + `/edits` + `/variations` (one image account serves text-to-image, image-to-image and variations), `/v1/models`, native Gemini `/v1beta/models/*`, plus custom JSON endpoints `POST /v1/<path>` for non-chat models (classification, ranking, TypeSafe Jev) and asynchronous task endpoints for 3D / video generation (create, poll `GET /v1/<path>/{id}`, cancel; owner-only, charged once by usage at the terminal answer); Bearer, `x-api-key` and `x-goog-api-key` auth |
 | Protocol conversion | OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini converted pairwise, including streaming, tool calls, images, thinking content and budget mapping; same-protocol requests pass through untouched |
 | Account pool | 29 built-in provider presets, several Chinese providers with dedicated Anthropic-compatible endpoints; model mapping, model discovery, priority, weight, concurrency cap, health, cooldown, half-open probe, cache-hit self check |
 | Model groups | Ordered failover; the group name can be used as the model name |
@@ -159,7 +159,7 @@ Model names are resolved leniently (case, vendor prefix, date suffix). `count_to
 
 ## Providers
 
-OpenAI, Anthropic, Google Gemini (native and OpenAI-compatible), DeepSeek, Alibaba Bailian, Tencent Cloud, Volcengine Ark, Zhipu, Moonshot, MiniMax, StepFun, Baidu Qianfan, SiliconFlow, xAI, Groq, Mistral, Together, Fireworks, Cerebras, OpenRouter, vLLM, Ollama, LM Studio, New API, TypeSafe (Jev, via custom JSON endpoints), plus custom OpenAI-compatible, Anthropic-compatible and JSON endpoints.
+OpenAI, Anthropic, Google Gemini (native and OpenAI-compatible), DeepSeek, Alibaba Bailian, Tencent Cloud, Volcengine Ark (chat, plus an asynchronous-task preset for Seed3D 3D and Seedance video with activation-aware model discovery), Zhipu, Moonshot, MiniMax, StepFun, Baidu Qianfan, SiliconFlow, xAI, Groq, Mistral, Together, Fireworks, Cerebras, OpenRouter, vLLM, Ollama, LM Studio, New API, TypeSafe (Jev, via custom JSON endpoints), plus custom OpenAI-compatible, Anthropic-compatible and JSON endpoints.
 
 DeepSeek, Kimi, Zhipu, MiniMax and Bailian each have a dedicated Anthropic-compatible account type, so Claude Code can reach them on its own protocol.
 

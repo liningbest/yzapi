@@ -950,3 +950,21 @@ func TestAsyncTruncatedDownloadLogged(t *testing.T) {
 		t.Fatalf("truncated download logged as result=%q status=%d error=%q", l.Result, l.StatusCode, l.Error)
 	}
 }
+
+// task_kind follows the upstream model, not the request name the admin chose, and is
+// only reported for asynchronous models of a family the guide has an example for.
+func TestAsyncTaskKindFromUpstream(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	spec := arkSpec(up.srv.URL)
+	spec.Mappings = map[string]string{"cube": "doubao-seed3d-3-0-261128", "clip": "doubao-seedance-2-0-mini-260615", "other": "hitem3d-2-0"}
+	sync := acctSpec{URL: up.srv.URL, Provider: "custom-json", Type: model.TypeCustom, Protocols: []string{model.ProtoCustomJSON},
+		Mappings: map[string]string{"seed3d-sync": "doubao-seed3d-3-0-261128"}, Endpoints: []string{"/classify"}}
+	e := newE2EAccounts(t, spec, sync)
+	snap := e.g.snap.get()
+	for name, want := range map[string]string{"cube": "3d", "clip": "video", "other": "", "seed3d-sync": "", "nope": ""} {
+		if got := snap.TaskKindFor(name); got != want {
+			t.Fatalf("%s: %q want %q", name, got, want)
+		}
+	}
+}

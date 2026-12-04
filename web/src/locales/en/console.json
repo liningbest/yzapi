@@ -243,8 +243,17 @@
       "none": "No custom endpoint model is configured, or your user group is not authorised for one; the examples below use TypeSafe Jev.",
       "asyncTitle": "Asynchronous tasks (3D / video generation)",
       "asyncCreate": "1. Create the task; the answer carries its ID",
-      "asyncPoll": "2. Poll its status (every 2–5 s); the terminal answer has the result URL and is charged once by its usage",
-      "asyncCancel": "3. Cancel or delete the task (optional)"
+      "asyncPoll": "2. Poll the task (every 10–30 seconds); at a terminal status the gateway charges once by usage",
+      "asyncCancel": "3. Cancel or delete the task (optional)",
+      "asyncS1": "3D / video generation models run as asynchronous tasks: POST creates a task and returns its ID, then GET polls it every 10–30 seconds until a terminal status (succeeded / failed etc.); the gateway charges once, by the upstream usage, at the terminal answer, and polling itself is free",
+      "asyncS2": "Result links (file_url / video_url) point straight at the upstream and usually expire after 24 hours, so download promptly; callback_url and other callbacks are not supported, only polling; each user may have a limited number of tasks in progress (set by the admin, 20 by default); only the task creator can query or cancel it",
+      "async3dTitle": "Async task · 3D generation",
+      "asyncVideoTitle": "Async task · video generation",
+      "asyncResult3d": "On success the result is content.file_url (a 3D file archive, valid for 24 hours)",
+      "asyncResultVideo": "On success the result is content.video_url (mp4, valid for 24 hours)",
+      "asyncResultGeneric": "Where the result appears in the terminal answer is defined by the upstream API",
+      "asyncGenericHint": "Apart from model, fill in the body as the upstream API documents it",
+      "videoPrompt": "An orange cat stretching on a sunny windowsill"
     },
     "images": {
       "s1": "An image model serves text-to-image, image-to-image (inpainting, multi-image composition) and variations: send JSON to /v1/images/generations for generation, and a multipart form with the image files to /v1/images/edits or /v1/images/variations",

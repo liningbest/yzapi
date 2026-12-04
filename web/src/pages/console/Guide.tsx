@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { userApi } from '@/api';
 import { PageHeader, SectionTitle } from '@/components';
+import type { UserModel } from '@/types';
 import { apiRoot } from './models/ApiDocModal';
 
 type ClientKey = 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | 'cline' | 'sdk' | 'images' | 'custom';
@@ -185,7 +186,12 @@ export default function Guide() {
       custom: (() => {
         // Non-chat JSON models (TypeSafe Jev, rerankers, classifiers): each is called on the
         // path(s) its account declares, with the same key as everything else.
-        const first = customModels.find((m) => m.endpoints?.length);
+        const syncModels = customModels.filter((m) => m.endpoints?.length);
+        const asyncModels = customModels.filter((m) => m.async_endpoints?.length);
+        // The TypeSafe sample is shown when the user has a synchronous custom model, or has
+        // no custom model at all (as a generic illustration); never to async-only users.
+        const showSync = syncModels.length > 0 || asyncModels.length === 0;
+        const first = syncModels[0];
         const cm = first?.name ?? 'jev';
         const cp = first?.endpoints?.[0] ?? '/systemone';
         const list = customModels.length
@@ -201,62 +207,87 @@ export default function Guide() {
               .join('\n')
           : t('console:guide.custom.none');
         // Asynchronous task APIs (3D / video generation): create, poll until a terminal
-        // status, then download; the gateway charges once at the terminal answer.
-        const asyncModel = customModels.find((m) => m.async_endpoints?.length);
-        const am = asyncModel?.name ?? 'doubao-seed3d-3-0-261128';
-        // Seed3D 3.0 requires geometry_quality and refuses text items in content.
-        const aq = /seed3d/i.test(am) ? '"geometry_quality":"low",' : '';
-        const ap = asyncModel?.async_endpoints?.[0] ?? '/contents/generations/tasks';
-        const asyncBlocks = asyncModel
+        // status, then download; the gateway charges once at the terminal answer. One
+        // example per request format the server recognised (task_kind is judged from the
+        // upstream model, not the request name); a generic one when none is known.
+        const asyncExample = (m: UserModel) => {
+          const ap = m.async_endpoints?.[0] ?? '/contents/generations/tasks';
+          let body: string;
+          let title: string;
+          let result: string;
+          if (m.task_kind === '3d') {
+            title = t('console:guide.custom.async3dTitle');
+            body = `{"model":"${m.name}","geometry_quality":"low","content":[{"type":"image_url","image_url":{"url":"https://example.com/input.png"}}]}`;
+            result = t('console:guide.custom.asyncResult3d');
+          } else if (m.task_kind === 'video') {
+            title = t('console:guide.custom.asyncVideoTitle');
+            body = `{"model":"${m.name}","content":[{"type":"text","text":"${t('console:guide.custom.videoPrompt')}"}],"resolution":"480p","duration":5,"ratio":"16:9"}`;
+            result = t('console:guide.custom.asyncResultVideo');
+          } else {
+            title = t('console:guide.custom.asyncTitle');
+            body = `{"model":"${m.name}"}`;
+            result = t('console:guide.custom.asyncResultGeneric');
+          }
+          return {
+            title: `${title} · ${m.name}`,
+            code: [
+              `# ${t('console:guide.custom.asyncCreate')}`,
+              ...(m.task_kind ? [] : [`# ${t('console:guide.custom.asyncGenericHint')}`]),
+              `curl ${root}/v1${ap} \\`,
+              `  -H "Authorization: Bearer ${KEY}" -H "Content-Type: application/json" \\`,
+              `  -d '${body}'`,
+              `# ${t('console:guide.custom.asyncPoll')}`,
+              `# ${result}`,
+              `curl ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
+              `# ${t('console:guide.custom.asyncCancel')}`,
+              `curl -X DELETE ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
+            ].join('\n'),
+          };
+        };
+        const exampleModels = [
+          asyncModels.find((m) => m.task_kind === '3d'),
+          asyncModels.find((m) => m.task_kind === 'video'),
+        ].filter((m): m is UserModel => !!m);
+        if (!exampleModels.length && asyncModels.length) exampleModels.push(asyncModels[0]);
+        const asyncBlocks = exampleModels.map(asyncExample);
+        const syncBlocks = showSync
           ? [
               {
-                title: t('console:guide.custom.asyncTitle'),
+                title: 'curl',
                 code: [
-                  `# ${t('console:guide.custom.asyncCreate')}`,
-                  `curl ${root}/v1${ap} \\`,
+                  `curl ${root}/v1${cp} \\`,
                   `  -H "Authorization: Bearer ${KEY}" -H "Content-Type: application/json" \\`,
-                  `  -d '{"model":"${am}",${aq}"content":[{"type":"image_url","image_url":{"url":"https://example.com/input.png"}}]}'`,
-                  `# ${t('console:guide.custom.asyncPoll')}`,
-                  `curl ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
-                  `# ${t('console:guide.custom.asyncCancel')}`,
-                  `curl -X DELETE ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
+                  `  -d '{"model":"${cm}","state":"I was charged twice.","questions":{"billing":{"type":"noul","instructions":"Is this about billing?"}}}'`,
+                ].join('\n'),
+              },
+              {
+                title: 'Python (typesafe_sdk, TypeSafe Jev)',
+                code: [
+                  `# pip install typesafe-sdk   (or: export TYPESAFE_BASE_URL="${root}" TYPESAFE_API_KEY="${KEY}")`,
+                  `from typesafe_sdk import TypeSafeClient, Noul`,
+                  `with TypeSafeClient(base_url="${root}", api_key="${KEY}") as client:`,
+                  `    r = client.system_one(state="I was charged twice.", questions={"billing": Noul(instructions="Is this about billing?")})`,
+                  `    print(r.answers["billing"])`,
+                ].join('\n'),
+              },
+              {
+                title: 'Python (requests)',
+                code: [
+                  `import requests`,
+                  `r = requests.post("${root}/v1${cp}", headers={"Authorization": "Bearer ${KEY}"},`,
+                  `                  json={"model": "${cm}", "state": "I was charged twice.", "questions": {"billing": {"type": "noul", "instructions": "Is this about billing?"}}})`,
+                  `print(r.status_code, r.json())`,
                 ].join('\n'),
               },
             ]
           : [];
         return {
-          steps: [t('console:guide.custom.s1'), t('console:guide.custom.s2'), t('console:guide.custom.s3')],
-          blocks: [
-            { title: t('console:guide.custom.available'), code: list },
-            ...asyncBlocks,
-            {
-              title: 'curl',
-              code: [
-                `curl ${root}/v1${cp} \\`,
-                `  -H "Authorization: Bearer ${KEY}" -H "Content-Type: application/json" \\`,
-                `  -d '{"model":"${cm}","state":"I was charged twice.","questions":{"billing":{"type":"noul","instructions":"Is this about billing?"}}}'`,
-              ].join('\n'),
-            },
-            {
-              title: 'Python (typesafe_sdk, TypeSafe Jev)',
-              code: [
-                `# pip install typesafe-sdk   (or: export TYPESAFE_BASE_URL="${root}" TYPESAFE_API_KEY="${KEY}")`,
-                `from typesafe_sdk import TypeSafeClient, Noul`,
-                `with TypeSafeClient(base_url="${root}", api_key="${KEY}") as client:`,
-                `    r = client.system_one(state="I was charged twice.", questions={"billing": Noul(instructions="Is this about billing?")})`,
-                `    print(r.answers["billing"])`,
-              ].join('\n'),
-            },
-            {
-              title: 'Python (requests)',
-              code: [
-                `import requests`,
-                `r = requests.post("${root}/v1${cp}", headers={"Authorization": "Bearer ${KEY}"},`,
-                `                  json={"model": "${cm}", "state": "I was charged twice.", "questions": {"billing": {"type": "noul", "instructions": "Is this about billing?"}}})`,
-                `print(r.status_code, r.json())`,
-              ].join('\n'),
-            },
+          steps: [
+            ...(showSync ? [t('console:guide.custom.s1'), t('console:guide.custom.s2')] : []),
+            ...(asyncModels.length ? [t('console:guide.custom.asyncS1'), t('console:guide.custom.asyncS2')] : []),
+            t('console:guide.custom.s3'),
           ],
+          blocks: [{ title: t('console:guide.custom.available'), code: list }, ...asyncBlocks, ...syncBlocks],
         };
       })(),
     }),

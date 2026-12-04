@@ -911,6 +911,8 @@ export interface UserModel {
   endpoints?: string[];
   /** Custom models: asynchronous task paths (POST creates; GET / DELETE <path>/{id}). */
   async_endpoints?: string[];
+  /** Async models: request format judged from the upstream model ("3d" Seed3D, "video" Seedance). */
+  task_kind?: '3d' | 'video';
 }
 
 export interface UserModelsResponse {

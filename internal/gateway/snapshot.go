@@ -122,6 +122,38 @@ func (s *Snapshot) AsyncEndpointsFor(reqModel string) []string {
 	return out
 }
 
+// TaskKindFor names the request format of an asynchronous model, judged by the upstream
+// model it maps to so the admin's request name does not matter: "3d" for Volcengine
+// Seed3D (image in, geometry_quality required), "video" for Seedance (text prompt,
+// optional image), "" when the family is not one the user guide has an example for.
+// Only the kind is exposed, never the upstream model name.
+func (s *Snapshot) TaskKindFor(reqModel string) string {
+	for _, u := range s.byModel[reqModel] {
+		if len(u.AsyncEndpoints) == 0 {
+			continue
+		}
+		up := u.Mappings[reqModel]
+		if up == "" {
+			up = reqModel
+		}
+		if k := taskKind(up); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
+func taskKind(upstreamModel string) string {
+	m := strings.ToLower(upstreamModel)
+	switch {
+	case strings.Contains(m, "seed3d"):
+		return "3d"
+	case strings.Contains(m, "seedance"):
+		return "video"
+	}
+	return ""
+}
+
 // MatchAsyncTaskPath splits a normalised client path ("/contents/generations/tasks/cgt-1"
 // or "/videos/v1/content") into the longest declared asynchronous endpoint, the task ID
 // segment that follows it and an optional sub-path ("/content", "/cancel"). ok is false
