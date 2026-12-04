@@ -89,6 +89,10 @@
     "vector_timeout_sec": {
       "label": "向量调用超时",
       "extra": "单次 embedding 调用的超时；超时后按「审核失败处理」策略执行。"
+    },
+    "max_inflight_async_tasks_per_user": {
+      "label": "单用户在途异步任务数",
+      "extra": "每个用户尚未结算的异步任务（3D / 视频生成等）上限，达到后新建任务返回 429；0 表示默认 20。取消任务不受限制。"
     }
   },
   "vector": {

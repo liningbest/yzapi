@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -98,6 +99,12 @@ type Gateway struct {
 	bodyBudget     *budget
 	trustedProxies *config.TrustedProxyMatcher
 	Metrics        Metrics
+
+	// Background loops (quota refresh, async task reconciliation), stopped by Close.
+	stop           chan struct{}
+	stopOnce       sync.Once
+	wg             sync.WaitGroup
+	reconcileEvery time.Duration
 }
 
 // Metrics holds request-level counters exported at /metrics.
@@ -146,6 +153,9 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 		apikeys:  newCounterMap(),
 		accounts: newCounterMap(),
 		Metrics:  newMetrics(),
+		stop:     make(chan struct{}),
+
+		reconcileEvery: time.Minute,
 	}
 	g.snap = snapshotHolder{db: db, cipher: cipher}
 	if len(cfg.TrustedProxies) > 0 {
@@ -173,7 +183,9 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 			slog.Error("gateway snapshot reload after settings change failed; previous snapshot stays live", "err", err)
 		}
 	})
+	g.wg.Add(2)
 	go g.quotaRefresher()
+	go g.reconcileTasks()
 	return g, nil
 }
 
@@ -242,11 +254,17 @@ func (g *Gateway) Cipher() *crypto.Cipher   { return g.cipher }
 func (g *Gateway) GroupUsage(id uint) int64 { return g.quota.usage(id) }
 
 func (g *Gateway) quotaRefresher() {
+	defer g.wg.Done()
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
-	for range t.C {
-		g.quota.refresh()
-		g.rates.prune(10 * time.Minute)
+	for {
+		select {
+		case <-g.stop:
+			return
+		case <-t.C:
+			g.quota.refresh()
+			g.rates.prune(10 * time.Minute)
+		}
 	}
 }
 

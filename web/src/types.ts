@@ -138,6 +138,8 @@ export interface Provider {
   icon: string;
   /** Pre-filled endpoint paths for custom (non-chat JSON) accounts. */
   endpoints?: string[];
+  /** Pre-filled asynchronous task paths for custom accounts. */
+  async_endpoints?: string[];
   /** Preset mappings for providers without a model-listing API. */
   default_mappings?: { request_model: string; upstream_model: string }[];
 }
@@ -177,6 +179,8 @@ export interface Account {
   passthrough_models: boolean;
   /** Custom (non-chat JSON) accounts: client paths under /v1 this account serves. */
   endpoints: string[];
+  /** Custom accounts: asynchronous task paths (POST creates, GET / DELETE <path>/{id}). */
+  async_endpoints: string[];
   enabled: boolean;
   health: Health;
   cooldown_until: string | null;
@@ -201,6 +205,7 @@ export interface AccountInput {
   max_concurrency: number;
   passthrough_models?: boolean;
   endpoints?: string[];
+  async_endpoints?: string[];
   enabled: boolean;
   note?: string;
   skip_test?: boolean;
@@ -697,6 +702,7 @@ export interface PerformanceSettings {
   max_body_memory_mb: number;
   vector_max_concurrency: number;
   vector_timeout_sec: number;
+  max_inflight_async_tasks_per_user: number;
 }
 
 export interface VectorSettings {
@@ -900,6 +906,8 @@ export interface UserModel {
   models?: string[];
   /** Custom (non-chat JSON) models: client paths under /v1 on which the model is called. */
   endpoints?: string[];
+  /** Custom models: asynchronous task paths (POST creates; GET / DELETE <path>/{id}). */
+  async_endpoints?: string[];
 }
 
 export interface UserModelsResponse {

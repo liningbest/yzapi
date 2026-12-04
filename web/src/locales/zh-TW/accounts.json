@@ -99,11 +99,15 @@
     "passthroughExtra": "開啟後，未在映射中出現的模型名會原樣轉發給該帳號。適合同事使用各種程式設計客戶端、模型名不固定的場景；帳號類型決定它能接哪類請求。",
     "weight": "權重",
     "weightExtra": "同優先級帳號按權重隨機分配，預設 1；給新帳號設 5、舊帳號設 95 即 5% 灰度。",
-    "endpoints": "介面路徑",
+    "endpoints": "同步介面路徑",
     "endpointsExtra": "該帳號提供的客戶端路徑，寫在 /v1 之後，例如 /systemone。客戶端 POST /v1/systemone 會被原樣轉發到「服務位址 + /systemone」，只改寫 model 欄位並注入 Key；請求體必須帶 model。不能與內建介面（/chat、/responses、/messages、/embeddings、/images、/models）重名。",
-    "endpointsRequired": "至少填寫一個介面路徑",
+    "endpointsRequired": "同步介面路徑與非同步任務路徑至少填寫一個",
     "endpointsInvalid": "介面路徑不能包含查詢串、錨點或空白",
-    "endpointsPlaceholder": "輸入路徑後按 Enter，如 /systemone"
+    "endpointsPlaceholder": "輸入路徑後按 Enter，如 /systemone",
+    "asyncEndpoints": "非同步任務路徑",
+    "asyncEndpointsExtra": "非同步生成類介面（如火山方舟 3D / 影片的 /contents/generations/tasks）。客戶端 POST /v1<路徑> 建立任務，閘道把回傳的任務 ID 綁定到呼叫者與本帳號；之後 GET / DELETE /v1<路徑>/{id}（以及 /{id}/content、/{id}/cancel 等子路徑）只會轉發回建立它的帳號，且只有建立者能存取。任務到達終態時依上游回傳的 usage 記帳一次；不支援 callback_url 等回呼欄位，也不轉發無 ID 的任務列表。",
+    "asyncEndpointsPlaceholder": "輸入路徑後按 Enter，如 /contents/generations/tasks",
+    "endpointsOverlap": "同一路徑不能同時作為同步介面和非同步任務路徑"
   },
   "test": {
     "success": "連線成功",

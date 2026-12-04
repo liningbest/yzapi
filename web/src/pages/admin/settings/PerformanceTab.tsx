@@ -30,6 +30,7 @@ const FIELDS: FieldDef[] = [
   { name: 'max_body_memory_mb', min: 16, max: 65536, unit: 'mib' },
   { name: 'vector_max_concurrency', min: 1, max: 1024, unit: 'count' },
   { name: 'vector_timeout_sec', min: 1, max: 300, unit: 'seconds' },
+  { name: 'max_inflight_async_tasks_per_user', min: 0, max: 100000, unit: 'count' },
 ];
 
 export default function PerformanceTab({ data }: Props) {

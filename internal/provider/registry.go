@@ -26,6 +26,9 @@ type Provider struct {
 	Icon         string        `json:"icon"`
 	// Endpoints pre-fills the endpoint paths of a custom (non-chat JSON) account.
 	Endpoints []string `json:"endpoints,omitempty"`
+	// AsyncEndpoints pre-fills the asynchronous task paths of a custom account
+	// (POST creates a task, GET / DELETE <path>/{id} query or cancel it).
+	AsyncEndpoints []string `json:"async_endpoints,omitempty"`
 	// DefaultMappings pre-fills the model mappings of a new account for providers with
 	// no model-listing API (the admin form and the create API use them when the
 	// request carries no mappings and passthrough is off).
@@ -184,6 +187,19 @@ var registry = []Provider{
 		// TypeSafe has no model-listing API; the documented ids are jev-latest (the SDK
 		// default), jev-preview and the pinned jev-1.13.0.
 		DefaultMappings: []DefaultMapping{{RequestModel: "jev", UpstreamModel: "jev-latest"}}},
+	// Volcengine Ark asynchronous generation (Seed3D 3D models, Seedance video): POST
+	// creates a task, GET / DELETE /contents/generations/tasks/{id} query or cancel it;
+	// the terminal answer carries usage.completion_tokens. Kept apart from "volcengine"
+	// so the chat / image / embedding form of that preset is unaffected.
+	{Key: "volcengine-tasks", Name: "火山方舟 (异步任务: 3D / 视频)", BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
+		Types:      []string{model.TypeCustom},
+		Protocols:  []string{model.ProtoCustomJSON},
+		AuthHeader: "bearer", Discover: false, Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
+		// Seed3D 3.0 as listed by Ark's GET /models (verified with a real task): its create
+		// body is {"model","geometry_quality":"low"|...,"content":[{"type":"image_url",...}]}
+		// and it bills geometry + texture tokens as completion_tokens. Endpoint ids (ep-...)
+		// and Seedance models work through passthrough_models.
+		DefaultMappings: []DefaultMapping{{RequestModel: "doubao-seed3d-3-0-261128", UpstreamModel: "doubao-seed3d-3-0-261128"}}},
 	{Key: "custom-json", Name: "自定义 (JSON 接口)", BaseURL: "",
 		Types:      []string{model.TypeCustom},
 		Protocols:  []string{model.ProtoCustomJSON},

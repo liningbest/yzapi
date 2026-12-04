@@ -44,7 +44,7 @@ It is tuned for **coding tools**: Claude Code, Codex, OpenCode, Gemini CLI, Clin
 |---|---|
 | Unified API | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/images/generations` + `/edits` + `/variations` (one image account serves text-to-image, image-to-image and variations), `/v1/models`, native Gemini `/v1beta/models/*`, plus custom JSON endpoints `POST /v1/<path>` for non-chat models (classification, ranking, TypeSafe Jev); Bearer, `x-api-key` and `x-goog-api-key` auth |
 | Protocol conversion | OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini converted pairwise, including streaming, tool calls, images, thinking content and budget mapping; same-protocol requests pass through untouched |
-| Account pool | 28 built-in provider presets, several Chinese providers with dedicated Anthropic-compatible endpoints; model mapping, model discovery, priority, weight, concurrency cap, health, cooldown, half-open probe, cache-hit self check |
+| Account pool | 29 built-in provider presets, several Chinese providers with dedicated Anthropic-compatible endpoints; model mapping, model discovery, priority, weight, concurrency cap, health, cooldown, half-open probe, cache-hit self check |
 | Model groups | Ordered failover; the group name can be used as the model name |
 | Users and groups | Seats, group concurrency, per-key concurrency, per-minute request and token limits, monthly token quota, authorised model groups; key expiry and model allow-list |
 | Smart routing | Virtual model name (default `yz-auto`); context rules, local rules and vector similarity; sample management, decision preview, decision log |

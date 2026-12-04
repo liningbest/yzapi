@@ -57,6 +57,7 @@ interface FormValues {
   max_concurrency: number;
   passthrough_models?: boolean;
   endpoints?: string[];
+  async_endpoints?: string[];
   test_model?: string;
   note?: string;
   enabled: boolean;
@@ -78,6 +79,8 @@ function defaultBaseUrl(p: Provider | undefined, accountType: string | undefined
   return at?.base_url || p.base_url;
 }
 
+const cleanPaths = (xs: string[] | undefined) => (xs ?? []).map((x) => x.trim()).filter(Boolean);
+
 function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?: number): AccountInput {
   const apiKey = v.api_key?.trim();
   return {
@@ -98,7 +101,12 @@ function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?
     weight: v.weight ?? 1,
     max_concurrency: v.max_concurrency ?? 0,
     passthrough_models: v.passthrough_models ?? false,
-    ...(v.type === 'custom' ? { endpoints: (v.endpoints ?? []).map((x) => x.trim()).filter(Boolean) } : {}),
+    ...(v.type === 'custom'
+      ? {
+          endpoints: cleanPaths(v.endpoints),
+          async_endpoints: cleanPaths(v.async_endpoints),
+        }
+      : {}),
     enabled: v.enabled ?? true,
     note: v.note?.trim() || undefined,
     ...(skipTest ? { skip_test: true } : {}),
@@ -147,6 +155,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       max_concurrency: a.max_concurrency,
       passthrough_models: a.passthrough_models ?? false,
       endpoints: a.endpoints ?? [],
+      async_endpoints: a.async_endpoints ?? [],
       test_model: a.test_model || undefined,
       note: a.note,
       enabled: a.enabled,
@@ -186,8 +195,11 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       }
       applyBaseUrl(p, at);
       form.setFieldValue('protocols', protocolOptions(p, ty, at));
-      if (p?.endpoints?.length && !(form.getFieldValue('endpoints') as string[] | undefined)?.length) {
-        form.setFieldValue('endpoints', p.endpoints);
+      const curSync = (form.getFieldValue('endpoints') as string[] | undefined) ?? [];
+      const curAsync = (form.getFieldValue('async_endpoints') as string[] | undefined) ?? [];
+      if (!curSync.length && !curAsync.length) {
+        if (p?.endpoints?.length) form.setFieldValue('endpoints', p.endpoints);
+        if (p?.async_endpoints?.length) form.setFieldValue('async_endpoints', p.async_endpoints);
       }
       const curMaps = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
       if (p?.default_mappings?.length && !curMaps.some((m) => m?.request_model?.trim())) {
@@ -694,23 +706,41 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
               </Form.Item>
             </div>
             {type === 'custom' && (
-              <Form.Item
-                name="endpoints"
-                label={t('accounts:form.endpoints')}
-                extra={t('accounts:form.endpointsExtra')}
-                rules={[
-                  { required: true, message: t('accounts:form.endpointsRequired') },
-                  {
-                    validator: async (_, v: string[] | undefined) => {
-                      const xs = (v ?? []).map((x) => x.trim()).filter(Boolean);
-                      if (!xs.length) throw new Error(t('accounts:form.endpointsRequired'));
-                      if (xs.some((x) => /[?#\s]/.test(x))) throw new Error(t('accounts:form.endpointsInvalid'));
+              <>
+                <Form.Item
+                  name="endpoints"
+                  label={t('accounts:form.endpoints')}
+                  extra={t('accounts:form.endpointsExtra')}
+                  dependencies={['async_endpoints']}
+                  rules={[
+                    {
+                      validator: async (_, v: string[] | undefined) => {
+                        const xs = cleanPaths(v);
+                        const as = cleanPaths(form.getFieldValue('async_endpoints') as string[] | undefined);
+                        if (!xs.length && !as.length) throw new Error(t('accounts:form.endpointsRequired'));
+                        if (xs.some((x) => /[?#\s]/.test(x))) throw new Error(t('accounts:form.endpointsInvalid'));
+                        if (xs.some((x) => as.includes(x))) throw new Error(t('accounts:form.endpointsOverlap'));
+                      },
                     },
-                  },
-                ]}
-              >
-                <Select mode="tags" tokenSeparators={[',', ' ', '\n']} placeholder={t('accounts:form.endpointsPlaceholder')} open={false} className="yz-mono" />
-              </Form.Item>
+                  ]}
+                >
+                  <Select mode="tags" tokenSeparators={[',', ' ', '\n']} placeholder={t('accounts:form.endpointsPlaceholder')} open={false} className="yz-mono" />
+                </Form.Item>
+                <Form.Item
+                  name="async_endpoints"
+                  label={t('accounts:form.asyncEndpoints')}
+                  extra={t('accounts:form.asyncEndpointsExtra')}
+                  rules={[
+                    {
+                      validator: async (_, v: string[] | undefined) => {
+                        if (cleanPaths(v).some((x) => /[?#\s]/.test(x))) throw new Error(t('accounts:form.endpointsInvalid'));
+                      },
+                    },
+                  ]}
+                >
+                  <Select mode="tags" tokenSeparators={[',', ' ', '\n']} placeholder={t('accounts:form.asyncEndpointsPlaceholder')} open={false} className="yz-mono" />
+                </Form.Item>
+              </>
             )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', columnGap: 24, alignItems: 'start' }}>
               <Form.Item name="note" label={t('accounts:form.note')}>

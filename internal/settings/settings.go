@@ -40,6 +40,9 @@ type Performance struct {
 	MaxBodyMemoryMB      int `json:"max_body_memory_mb"`     // total bytes of request bodies held in memory
 	VectorMaxConcurrency int `json:"vector_max_concurrency"` // concurrent embedding calls
 	VectorTimeoutSec     int `json:"vector_timeout_sec"`     // per embedding call
+	// MaxInflightAsyncTasksPerUser caps a user's unsettled asynchronous custom tasks
+	// (billing state pending); 0 means the default of 20.
+	MaxInflightAsyncTasksPerUser int `json:"max_inflight_async_tasks_per_user"`
 }
 
 type Vector struct {
@@ -128,6 +131,8 @@ func Defaults() All {
 			MaxBodyMemoryMB:      512,
 			VectorMaxConcurrency: 16,
 			VectorTimeoutSec:     10,
+
+			MaxInflightAsyncTasksPerUser: 20,
 		},
 		SmartRoute: SmartRoute{
 			VirtualModel:   "yz-auto",
@@ -359,5 +364,5 @@ func (s *Store) SetElasticsearch(v Elasticsearch) error {
 	}
 	return s.applyLocked()
 }
-func (s *Store) SetPricing(v Pricing) error             { return s.save("pricing", v) }
-func (s *Store) SetBackup(v Backup) error               { return s.save("backup", v) }
+func (s *Store) SetPricing(v Pricing) error { return s.save("pricing", v) }
+func (s *Store) SetBackup(v Backup) error   { return s.save("backup", v) }

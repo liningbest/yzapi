@@ -40,7 +40,8 @@ type request struct {
 	pathStream   bool           // streaming decided by the URL (Gemini streamGenerateContent)
 	endpointPath string         // custom JSON endpoint: client path under /v1, e.g. "/systemone"
 	imagePath    string         // images: "/images/generations" | "/images/edits" | "/images/variations"
-	form         *multipartBody // set when the client sent multipart/form-data (image edits / variations)
+	form         *multipartBody // set when the client sent multipart/form-data (image edits / variations, async task creation)
+	asyncCreate  bool           // POST to an asynchronous custom endpoint: creates an upstream task
 	stream       bool
 	includeUsage bool
 	text         string
@@ -273,37 +274,11 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	g.activeUsers.touch(p.UserID)
 	g.keys.touch(p.KeyID)
 
-	perf := g.settings.Get().Performance
-	limit := int64(perf.MaxBodyKB) * 1024
-	if limit <= 0 {
-		limit = 20 << 20
+	if e := g.readBody(req); e != nil {
+		return e
 	}
-	// Reserve memory for the body before reading it so a burst of large uploads cannot
-	// exhaust the process; unknown lengths reserve the per-request cap and shrink to the
-	// actual read size immediately after io.ReadAll.
-	reserve := req.r.ContentLength
-	if reserve <= 0 || reserve > limit {
-		reserve = limit
-	}
-	if !g.bodyBudget.acquire(req.r.Context(), reserve, time.Duration(max(perf.QueueTimeoutSec, 1))*time.Second) {
-		return ErrMemoryBudget
-	}
-	req.reserved = reserve
-	body, err := io.ReadAll(http.MaxBytesReader(req.w, req.r.Body, limit))
-	if err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			return ErrBodyTooLarge
-		}
-		return newErr(400, "invalid_body", "Could not read request body")
-	}
-	actual := int64(len(body))
-	if req.reserved > actual {
-		g.bodyBudget.release(req.reserved - actual)
-		req.reserved = actual
-	}
-	req.body = body
-	if req.proto == model.ProtoOpenAIImages && isMultipart(req.r.Header.Get("Content-Type")) {
+	body := req.body
+	if (req.proto == model.ProtoOpenAIImages || req.asyncCreate) && isMultipart(req.r.Header.Get("Content-Type")) {
 		// Image edits / variations upload files: parse the form, take "model" from it and
 		// keep every part (files included) for verbatim re-encoding toward the upstream.
 		f, err := parseMultipart(body, req.r.Header.Get("Content-Type"))
@@ -375,6 +350,42 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		req.w.Header().Set("Retry-After", "5")
 		return e
 	}
+	return nil
+}
+
+// readBody reads the request body into req.body under the max_body_kb cap and the
+// gateway-wide body memory budget (released by releaseBudget).
+func (g *Gateway) readBody(req *request) *GatewayError {
+	perf := g.settings.Get().Performance
+	limit := int64(perf.MaxBodyKB) * 1024
+	if limit <= 0 {
+		limit = 20 << 20
+	}
+	// Reserve memory for the body before reading it so a burst of large uploads cannot
+	// exhaust the process; unknown lengths reserve the per-request cap and shrink to the
+	// actual read size immediately after io.ReadAll.
+	reserve := req.r.ContentLength
+	if reserve <= 0 || reserve > limit {
+		reserve = limit
+	}
+	if !g.bodyBudget.acquire(req.r.Context(), reserve, time.Duration(max(perf.QueueTimeoutSec, 1))*time.Second) {
+		return ErrMemoryBudget
+	}
+	req.reserved = reserve
+	body, err := io.ReadAll(http.MaxBytesReader(req.w, req.r.Body, limit))
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return ErrBodyTooLarge
+		}
+		return newErr(400, "invalid_body", "Could not read request body")
+	}
+	actual := int64(len(body))
+	if req.reserved > actual {
+		g.bodyBudget.release(req.reserved - actual)
+		req.reserved = actual
+	}
+	req.body = body
 	return nil
 }
 
@@ -532,11 +543,18 @@ func (g *Gateway) handleImages(w http.ResponseWriter, r *http.Request, path stri
 	g.runSimple(req)
 }
 
-// HandleCustom serves POST /v1/<path> for paths declared by custom (non-chat JSON)
-// accounts. The JSON body must carry "model"; it is forwarded verbatim (model rewritten
-// to the account's upstream name) to <base_url>/<path> and the reply is returned as-is.
-// Paths no enabled custom account declares answer 404 after authentication, so an
-// unknown path is indistinguishable from before this feature to unauthenticated callers.
+// HandleCustom serves the /v1 paths declared by custom (non-chat JSON) accounts.
+//
+// Synchronous endpoints (Account.Endpoints): POST /v1/<path>; the JSON body must carry
+// "model"; it is forwarded verbatim (model rewritten to the account's upstream name) to
+// <base_url>/<path> and the reply is returned as-is.
+//
+// Asynchronous endpoints (Account.AsyncEndpoints): POST /v1/<path> creates an upstream
+// task whose ID is bound to the caller and the account (custom_tasks); GET / DELETE
+// /v1/<path>/{id}[/<sub>] and POST /v1/<path>/{id}/<sub> go back to that account only.
+//
+// Every method authenticates first, so callers without a valid key cannot tell which
+// paths or tasks exist; unknown paths then answer 404.
 func (g *Gateway) HandleCustom(w http.ResponseWriter, r *http.Request) {
 	req := g.newRequest(w, r, model.ProtoCustomJSON)
 	defer g.releaseBudget(req)
@@ -547,11 +565,41 @@ func (g *Gateway) HandleCustom(w http.ResponseWriter, r *http.Request) {
 		g.fail(req, ErrEndpointNotFound)
 		return
 	}
-	if e := g.prepareCustom(req); e != nil {
+	if _, e := g.authenticate(req.r); e != nil {
 		g.fail(req, e)
 		return
 	}
-	g.runSimple(req)
+	snap := g.snap.get()
+	switch r.Method {
+	case http.MethodPost:
+		switch {
+		case snap.HasAsyncEndpoint(req.endpointPath):
+			req.asyncCreate = true
+			g.handleAsyncCreate(req)
+			return
+		case snap.HasEndpoint(req.endpointPath):
+			if e := g.prepareCustom(req); e != nil {
+				g.fail(req, e)
+				return
+			}
+			g.runSimple(req)
+			return
+		}
+		// POST /v1/<async path>/{id}/<sub>: a task sub-action (cancel, remix ...). A bare
+		// POST /v1/<async path>/{id} is not one: a mistyped endpoint must not become an ID.
+		if ep, id, sub, ok := snap.MatchAsyncTaskPath(req.endpointPath); ok && sub != "" {
+			g.handleCustomTask(req, ep, id, sub)
+			return
+		}
+	case http.MethodGet, http.MethodDelete:
+		// The bare endpoint (an upstream task list) is never relayed: tasks of every
+		// tenant sharing the account would leak.
+		if ep, id, sub, ok := snap.MatchAsyncTaskPath(req.endpointPath); ok {
+			g.handleCustomTask(req, ep, id, sub)
+			return
+		}
+	}
+	g.fail(req, ErrEndpointNotFound)
 }
 
 // ReservedEndpointPrefixes are the built-in /v1 routes a custom endpoint may never
@@ -756,7 +804,11 @@ func (g *Gateway) forward(req *request, cands []string) {
 			if tries >= maxTries {
 				break
 			}
-			if req.endpointPath != "" && !up.Endpoints[req.endpointPath] {
+			if req.asyncCreate {
+				if !up.AsyncEndpoints[req.endpointPath] {
+					continue // asynchronous endpoint: only accounts that declare it as such
+				}
+			} else if req.endpointPath != "" && !up.Endpoints[req.endpointPath] {
 				continue // custom endpoint: only accounts that declare this path
 			}
 			proto := pickProto(up, req.proto, conversion)
@@ -818,14 +870,14 @@ func (g *Gateway) forward(req *request, cands []string) {
 				}
 				t0 := time.Now()
 				sent := false
-				resp, err := g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
+				resp, err := g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
 				// Older OpenAI-compatible servers reject stream_options; retry once without the injection.
 				if err == nil && resp.StatusCode == 400 && dropUsage {
 					msg, rawErr := readErrorBody(resp)
 					if strings.Contains(msg, "stream_options") {
 						if b2, e2 := stripStreamOptions(body); e2 == nil {
 							body, dropUsage = b2, false
-							resp, err = g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent})
+							resp, err = g.doUpstream(ctx, &upstreamCall{up: up, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
 						} else {
 							resp.Body = io.NopCloser(bytes.NewReader(rawErr))
 							resp.ContentLength = int64(len(rawErr))
@@ -857,6 +909,12 @@ func (g *Gateway) forward(req *request, cands []string) {
 					g.health.fail(up.ID, cooldown, err.Error())
 					probeSettled = true
 					lastMsg, lastStatus = err.Error(), 502
+					if req.asyncCreate && sent {
+						// The task request reached the upstream, which may have created the
+						// task: another account would create a second, separately billed one.
+						g.fail(req, newErr(502, "upstream_failed", "Upstream failed after receiving the task request (not retried, to avoid creating a duplicate task): "+truncate(err.Error(), 300)))
+						return true
+					}
 					return false
 				}
 				rec.StatusCode = resp.StatusCode
@@ -895,6 +953,12 @@ func (g *Gateway) forward(req *request, cands []string) {
 							probeSettled = true
 						}
 						lastMsg, lastStatus = msg, resp.StatusCode
+						if req.asyncCreate && resp.StatusCode >= 500 {
+							// A 5xx may come after the upstream stored the task; only explicit
+							// refusals (401/402/403/404/408/429) move on to another account.
+							g.fail(req, newErr(502, "upstream_failed", "Upstream failed after receiving the task request (not retried, to avoid creating a duplicate task): "+truncate(msg, 300)))
+							return true
+						}
 						return false
 					}
 					// Non-retryable client error: relay it in the client's format.
@@ -1393,12 +1457,18 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		req.stream = false
 	}
 	// Book the reported usage first so a conversion failure cannot lose it.
-	u, ok := usageFromJSON(upProto, raw)
-	setUsage(req, u, ok, true)
-	if upProto == model.ProtoCustomJSON && ok && u.TotalTokens == 0 && len(req.attempts) > 0 {
-		// Custom JSON contract: a usage block that explicitly reports zero counts is a
-		// known, zero-consumption answer, unlike a reply that reports no usage at all.
-		req.attempts[len(req.attempts)-1].UsageStatus = model.UsageConfirmed
+	if req.asyncCreate {
+		// Asynchronous creation: bind the task (before the client can see its ID) and
+		// book usage by the task contract, never by the synchronous custom-json one.
+		g.bindAsyncTask(req, raw)
+	} else {
+		u, ok := usageFromJSON(upProto, raw)
+		setUsage(req, u, ok, true)
+		if upProto == model.ProtoCustomJSON && ok && u.TotalTokens == 0 && len(req.attempts) > 0 {
+			// Custom JSON contract: a usage block that explicitly reports zero counts is a
+			// known, zero-consumption answer, unlike a reply that reports no usage at all.
+			req.attempts[len(req.attempts)-1].UsageStatus = model.UsageConfirmed
+		}
 	}
 	out := raw
 	if upProto != req.proto {

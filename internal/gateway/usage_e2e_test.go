@@ -43,6 +43,7 @@ type acctSpec struct {
 	Mappings    map[string]string // request model -> upstream model
 	Passthrough bool
 	Endpoints   []string // custom accounts: client paths under /v1
+	Async       []string // custom accounts: asynchronous task paths under /v1
 }
 
 func chatSpec(url string) acctSpec {
@@ -94,7 +95,7 @@ func newE2EAccounts(t *testing.T, specs ...acctSpec) *e2e {
 	enc, _ := cipher.Encrypt("upstream-secret")
 	for i, sp := range specs {
 		acc := model.Account{Name: fmt.Sprintf("acc%d", i), Provider: sp.Provider, Type: sp.Type, BaseURL: sp.URL, APIKeyEnc: enc,
-			Protocols: model.StringList(sp.Protocols), Priority: i, Enabled: true, Health: "available", PassthroughModels: sp.Passthrough, Endpoints: model.StringList(sp.Endpoints)}
+			Protocols: model.StringList(sp.Protocols), Priority: i, Enabled: true, Health: "available", PassthroughModels: sp.Passthrough, Endpoints: model.StringList(sp.Endpoints), AsyncEndpoints: model.StringList(sp.Async)}
 		for rq, up := range sp.Mappings {
 			acc.Mappings = append(acc.Mappings, model.ModelMapping{RequestModel: rq, UpstreamModel: up})
 		}
@@ -104,6 +105,7 @@ func newE2EAccounts(t *testing.T, specs ...acctSpec) *e2e {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(g.Close) // runs before the log store closes (cleanups are LIFO)
 	return &e2e{g: g, db: db, logs: logs, key: key}
 }
 

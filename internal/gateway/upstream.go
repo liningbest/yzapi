@@ -72,6 +72,7 @@ type upstreamCall struct {
 	stream      bool
 	headers     http.Header // selected client headers to forward
 	sent        *bool       // set once the request has been written to the upstream connection
+	async       bool        // creates an asynchronous custom task
 }
 
 type attemptRecord struct {
@@ -141,6 +142,12 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 		req.Header.Set("Authorization", "Bearer "+c.up.APIKey)
 		if b := c.headers.Get("OpenAI-Beta"); b != "" {
 			req.Header.Set("OpenAI-Beta", b)
+		}
+		if c.async {
+			// Harmless async-mode switches some task APIs require on creation.
+			if v := c.headers.Get("X-DashScope-Async"); v != "" {
+				req.Header.Set("X-DashScope-Async", v)
+			}
 		}
 	}
 	if c.stream {

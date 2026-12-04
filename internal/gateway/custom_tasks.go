@@ -1,0 +1,875 @@
+package gateway
+
+// Asynchronous custom tasks: POST /v1<path> creates an upstream task (Volcengine Ark
+// Seed3D / Seedance, Meshy, self-hosted job APIs ...); GET / DELETE /v1<path>/{id}
+// [/<sub>] and POST /v1<path>/{id}/<sub> query, download, cancel or act on it.
+//
+// The task ID returned at creation is bound in custom_tasks to the caller (user, key,
+// group) and to the account that created it, so every follow-up call goes back to that
+// account and only its owner can reach it. Upstreams report usage only once the task
+// reaches a terminal state; that usage is charged exactly once, by whichever of a client
+// query or the background reconciler (custom_tasks_reconcile.go) first sees it, through
+// a settlement CallLog whose RequestID ("task-<id>") is unique in call_logs.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"yzapi/internal/gateway/convert"
+	"yzapi/internal/metrics"
+	"yzapi/internal/model"
+)
+
+const (
+	maxTaskIDLen        = 191
+	maxTaskSubpathLen   = 128
+	maxTaskSubpathParts = 4
+	// defaultMaxInflightAsyncTasks applies when the setting is 0.
+	defaultMaxInflightAsyncTasks = 20
+	// firstTaskPoll is when the reconciler first looks at a task no client polled.
+	firstTaskPoll = 2 * time.Minute
+	// maxTaskJSONBytes bounds a JSON task answer read into memory.
+	maxTaskJSONBytes = 64 << 20
+)
+
+var (
+	ErrAsyncTaskLimit     = newErr(429, "async_task_limit_exceeded", "Too many unfinished asynchronous tasks; wait for some to finish (query them through the gateway) before creating more")
+	ErrCallbackNotAllowed = newErr(400, "callback_url_not_supported", "Upstream callbacks are not supported through the gateway; poll the task with GET /v1<path>/{id} instead")
+	ErrTaskStore          = newErr(503, "task_store_unavailable", "The task registry is temporarily unavailable")
+	ErrAccountBusy        = newErr(429, "account_busy", "The upstream account that owns this task is at its concurrency limit")
+)
+
+// callbackFields are the request fields that would make an upstream deliver the result
+// straight to the client, bypassing the gateway (and its metering).
+var callbackFields = []string{"callback_url", "webhook", "webhook_url", "notify_url"}
+
+// taskIDChar reports whether c may appear in a task ID or a sub-path segment.
+func taskIDChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '.' || c == '_' || c == ':' || c == '@' || c == '-'
+}
+
+func validTaskSegment(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen || s == "." || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !taskIDChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// validTaskID accepts the IDs task APIs hand out (UUIDs, "cgt-2025...", "video_...",
+// ULIDs, "ns:id") and nothing that could change the upstream path.
+func validTaskID(id string) bool { return validTaskSegment(id, maxTaskIDLen) }
+
+// validTaskSubpath accepts "" or "/seg[/seg...]" (at most 4 segments, 128 bytes), each
+// segment made of task-ID characters and never "." or "..".
+func validTaskSubpath(sub string) bool {
+	if sub == "" {
+		return true
+	}
+	if !strings.HasPrefix(sub, "/") || len(sub) > maxTaskSubpathLen {
+		return false
+	}
+	parts := strings.Split(sub[1:], "/")
+	if len(parts) > maxTaskSubpathParts {
+		return false
+	}
+	for _, p := range parts {
+		if !validTaskSegment(p, maxTaskSubpathLen) {
+			return false
+		}
+	}
+	return true
+}
+
+func escapeSubpath(sub string) string {
+	if sub == "" {
+		return ""
+	}
+	parts := strings.Split(sub[1:], "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+// isCancelSubpath: cancelling stays possible when the caller is at the in-flight limit.
+func isCancelSubpath(sub string) bool { return sub == "/cancel" || sub == "/abort" }
+
+// ---- answer parsing ----
+
+func jsonObject(raw json.RawMessage) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func jsonString(m map[string]json.RawMessage, key string) string {
+	v, ok := m[key]
+	if !ok {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(v, &s) != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// extractAsyncTaskID finds the task ID in a creation answer: id, task_id, output.task_id,
+// data.task_id, data.id, then a plain string result (Meshy). The first value that is a
+// valid task ID wins; "" when there is none.
+func extractAsyncTaskID(raw []byte) string {
+	top := jsonObject(raw)
+	if top == nil {
+		return ""
+	}
+	output, data := jsonObject(top["output"]), jsonObject(top["data"])
+	for _, c := range []string{jsonString(top, "id"), jsonString(top, "task_id"), jsonString(output, "task_id"),
+		jsonString(data, "task_id"), jsonString(data, "id"), jsonString(top, "result")} {
+		if validTaskID(c) {
+			return c
+		}
+	}
+	return ""
+}
+
+// extractAsyncTaskStatus finds the task status (lower-cased, at most 32 bytes): status,
+// task_status, output.task_status, output.status, data.status.
+func extractAsyncTaskStatus(raw []byte) string {
+	top := jsonObject(raw)
+	if top == nil {
+		return ""
+	}
+	output, data := jsonObject(top["output"]), jsonObject(top["data"])
+	for _, c := range []string{jsonString(top, "status"), jsonString(top, "task_status"), jsonString(output, "task_status"),
+		jsonString(output, "status"), jsonString(data, "status")} {
+		if c != "" {
+			c = strings.ToLower(c)
+			if len(c) > 32 {
+				c = c[:32]
+			}
+			return c
+		}
+	}
+	return ""
+}
+
+func isSuccessTerminalStatus(s string) bool {
+	switch s {
+	case "succeeded", "completed", "done", "success":
+		return true
+	}
+	return false
+}
+
+func isFailureTerminalStatus(s string) bool {
+	switch s {
+	case "failed", "cancelled", "canceled", "expired":
+		return true
+	}
+	return false
+}
+
+// usageFromAsyncJSON reads task usage from usage, output.usage or data.usage. The
+// prompt_/completion_ pair wins over input_/output_ (aliases, never added); a usage
+// block with only total_tokens books it as completion tokens. The synchronous
+// custom-json parser (usageFromJSON) is deliberately left untouched.
+func usageFromAsyncJSON(raw []byte) (convert.Usage, bool) {
+	var u convert.Usage
+	top := jsonObject(raw)
+	if top == nil {
+		return u, false
+	}
+	container := top["usage"]
+	if len(container) == 0 || string(container) == "null" {
+		if o := jsonObject(top["output"]); o != nil && len(o["usage"]) > 0 && string(o["usage"]) != "null" {
+			container = o["usage"]
+		} else if d := jsonObject(top["data"]); d != nil && len(d["usage"]) > 0 && string(d["usage"]) != "null" {
+			container = d["usage"]
+		} else {
+			return u, false
+		}
+	}
+	type details struct {
+		CachedTokens *int `json:"cached_tokens"`
+	}
+	var r struct {
+		PromptTokens        *int     `json:"prompt_tokens"`
+		CompletionTokens    *int     `json:"completion_tokens"`
+		InputTokens         *int     `json:"input_tokens"`
+		OutputTokens        *int     `json:"output_tokens"`
+		TotalTokens         *int     `json:"total_tokens"`
+		PromptTokensDetails *details `json:"prompt_tokens_details"`
+		InputTokensDetails  *details `json:"input_tokens_details"`
+	}
+	if json.Unmarshal(container, &r) != nil {
+		return u, false
+	}
+	deref := func(p *int) int {
+		if p == nil || *p < 0 {
+			return 0
+		}
+		return *p
+	}
+	cached := 0
+	switch {
+	case r.PromptTokens != nil || r.CompletionTokens != nil:
+		u.PromptTokens, u.CompletionTokens = deref(r.PromptTokens), deref(r.CompletionTokens)
+		if r.PromptTokensDetails != nil {
+			cached = deref(r.PromptTokensDetails.CachedTokens)
+		}
+	case r.InputTokens != nil || r.OutputTokens != nil:
+		u.PromptTokens, u.CompletionTokens = deref(r.InputTokens), deref(r.OutputTokens)
+		if r.InputTokensDetails != nil {
+			cached = deref(r.InputTokensDetails.CachedTokens)
+		}
+	case r.TotalTokens != nil:
+		u.CompletionTokens = deref(r.TotalTokens)
+	default:
+		return u, false
+	}
+	if cached > 0 {
+		u.PromptTokensDetails = &struct {
+			CachedTokens int `json:"cached_tokens"`
+		}{CachedTokens: min(cached, u.PromptTokens)}
+	}
+	u.TotalTokens = u.PromptTokens + u.CompletionTokens
+	return u, true
+}
+
+// taskAnswer classifies one upstream answer about a task.
+type taskAnswer int
+
+const (
+	answerRunning taskAnswer = iota // not terminal (or nothing to settle yet)
+	answerUsage                     // terminal with usage (possibly an explicit zero)
+	answerNoUsage                   // terminal success without usage: consumption unknown
+	answerFailed                    // terminal failure / cancellation without usage
+)
+
+// classifyTaskAnswer: with a status field only a terminal status settles, so running
+// tasks that report cumulative usage never lock the charge early; without one, a
+// positive usage means the work is done.
+func classifyTaskAnswer(status string, usageKnown bool, total int) taskAnswer {
+	success, failure := isSuccessTerminalStatus(status), isFailureTerminalStatus(status)
+	switch {
+	case status == "":
+		if usageKnown && total > 0 {
+			return answerUsage
+		}
+		return answerRunning
+	case !success && !failure:
+		return answerRunning
+	case usageKnown:
+		return answerUsage
+	case success:
+		return answerNoUsage
+	default:
+		return answerFailed
+	}
+}
+
+// ---- creation ----
+
+// handleAsyncCreate is POST /v1<async path>: the synchronous custom pipeline (JSON or
+// multipart body, model resolution, quota and rate limits, account selection) with the
+// task rules: no callback fields, a per-user cap on unsettled tasks, no retry on another
+// account once the upstream may have created the task, and the task bound before the
+// client sees its ID (relay -> bindAsyncTask).
+func (g *Gateway) handleAsyncCreate(req *request) {
+	if e := g.prepare(req); e != nil {
+		g.fail(req, e)
+		return
+	}
+	if e := rejectCallbackFields(req.raw, req.form); e != nil {
+		g.fail(req, e)
+		return
+	}
+	if e := g.checkAsyncInflightLimit(req.principal.UserID); e != nil {
+		g.fail(req, e)
+		return
+	}
+	g.runSimple(req)
+}
+
+// rejectCallbackFields refuses a body asking the upstream to call the client back.
+func rejectCallbackFields(raw map[string]json.RawMessage, form *multipartBody) *GatewayError {
+	for _, f := range callbackFields {
+		if form != nil {
+			if strings.TrimSpace(form.field(f)) != "" {
+				return ErrCallbackNotAllowed
+			}
+			continue
+		}
+		v := bytes.TrimSpace(raw[f])
+		if len(v) > 0 && string(v) != "null" && string(v) != `""` {
+			return ErrCallbackNotAllowed
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) maxInflightAsyncTasks() int64 {
+	if n := g.settings.Get().Performance.MaxInflightAsyncTasksPerUser; n > 0 {
+		return int64(n)
+	}
+	return defaultMaxInflightAsyncTasks
+}
+
+// checkAsyncInflightLimit caps a user's unsettled tasks, so a group close to its quota
+// cannot start many expensive generations whose cost is only known when they finish.
+// The count-then-create is not atomic: concurrent creations may overshoot slightly.
+func (g *Gateway) checkAsyncInflightLimit(userID uint) *GatewayError {
+	var n int64
+	if err := g.db.Model(&model.CustomTask{}).Where("user_id = ? AND billing_state = ?", userID, model.TaskBillingPending).
+		Count(&n).Error; err != nil {
+		slog.Error("count in-flight async tasks", "user_id", userID, "err", err)
+		return ErrTaskStore
+	}
+	if n >= g.maxInflightAsyncTasks() {
+		return ErrAsyncTaskLimit
+	}
+	return nil
+}
+
+// bindAsyncTask runs on a 2xx creation answer before it is written to the client: it
+// records the task binding and books the creation attempt's usage. A creation answer is
+// normally just an ID (usage "none" for this request, the charge comes at the terminal
+// state); one that is already terminal is charged here and stored as billed.
+func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
+	if len(req.attempts) == 0 {
+		return
+	}
+	a := &req.attempts[len(req.attempts)-1]
+	taskID := extractAsyncTaskID(raw)
+	if taskID == "" {
+		// Nothing to bind: the attempt stays "unknown" (the upstream processed it).
+		slog.Warn("async task creation answer carries no task id", "path", req.endpointPath, "account", req.log.AccountName, "request_id", req.id)
+		return
+	}
+	status := extractAsyncTaskStatus(raw)
+	u, ok := usageFromAsyncJSON(raw)
+	task := g.newTaskRecord(req, taskID, status)
+	switch classifyTaskAnswer(status, ok, u.TotalTokens) {
+	case answerUsage:
+		a.UsageStatus = model.UsageConfirmed
+		a.PromptTokens, a.CompletionTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
+		if u.PromptTokensDetails != nil {
+			req.log.CachedTokens = int64(u.PromptTokensDetails.CachedTokens)
+		}
+		task.BillingState, task.BillUsageStatus = model.TaskBillingBilled, model.UsageConfirmed
+		task.PromptTokens, task.CompletionTokens, task.CachedTokens = a.PromptTokens, a.CompletionTokens, req.log.CachedTokens
+		task.BillRequestID = req.id
+	case answerNoUsage:
+		a.UsageStatus = model.UsageUnknown
+		task.BillingState, task.BillUsageStatus, task.BillRequestID = model.TaskBillingBilled, model.UsageUnknown, req.id
+	case answerFailed:
+		a.UsageStatus = model.UsageNone
+		task.BillingState = model.TaskBillingBilled
+	default:
+		a.UsageStatus = model.UsageNone // charged when the task reaches its terminal state
+		next := time.Now().Add(firstTaskPoll)
+		task.NextPollAt = &next
+	}
+	g.insertTask(task)
+}
+
+func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.CustomTask {
+	t := &model.CustomTask{
+		UserID: req.principal.UserID, Username: req.principal.Username, APIKeyID: req.principal.KeyID, APIKeyName: req.principal.KeyName,
+		Endpoint: req.endpointPath, TaskID: taskID,
+		AccountID: req.log.AccountID, AccountName: req.log.AccountName, Provider: req.log.Provider,
+		RequestModel: req.model, UpstreamModel: req.log.UpstreamModel,
+		BillingState: model.TaskBillingPending, Status: status,
+	}
+	if req.group != nil {
+		t.GroupID, t.GroupName = req.group.ID, req.group.Name
+	}
+	return t
+}
+
+// insertTask stores a new binding. An existing row with the same (user, path, id) is
+// kept as it is: overwriting it would lose that task's billing context. Failures are
+// logged and the upstream answer still reaches the client, which must not retry an
+// expensive creation because the gateway's bookkeeping failed.
+func (g *Gateway) insertTask(t *model.CustomTask) {
+	err := g.db.Create(t).Error
+	if err == nil {
+		return
+	}
+	var n int64
+	if cerr := g.db.Model(&model.CustomTask{}).Where("user_id = ? AND endpoint = ? AND task_id = ?", t.UserID, t.Endpoint, t.TaskID).
+		Count(&n).Error; cerr == nil && n > 0 {
+		slog.Error("async task id already bound for this user; keeping the existing binding",
+			"user_id", t.UserID, "endpoint", t.Endpoint, "task_id", t.TaskID, "new_account_id", t.AccountID)
+		return
+	}
+	slog.Error("store async task binding", "user_id", t.UserID, "endpoint", t.Endpoint, "task_id", t.TaskID, "err", err)
+}
+
+// ---- follow-up calls ----
+
+// handleCustomTask relays GET / DELETE /v1<endpoint>/{id}[/<sub>] and
+// POST /v1<endpoint>/{id}/<sub> to the account that created the task, for its owner only.
+func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath string) {
+	p, e := g.authenticate(req.r)
+	if e != nil {
+		g.fail(req, e)
+		return
+	}
+	req.principal = p
+	req.snap = g.snap.get()
+	grp := resolveGroup(req.snap, p.GroupID)
+	if grp == nil {
+		g.fail(req, ErrGroupDisabled)
+		return
+	}
+	req.group = grp
+	g.activeUsers.touch(p.UserID)
+	g.keys.touch(p.KeyID)
+
+	var task model.CustomTask
+	if err := g.db.Where("user_id = ? AND endpoint = ? AND task_id = ?", p.UserID, endpoint, taskID).First(&task).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			g.fail(req, ErrEndpointNotFound) // another tenant's task looks exactly like none
+			return
+		}
+		slog.Error("look up async task", "user_id", p.UserID, "endpoint", endpoint, "err", err)
+		g.fail(req, ErrTaskStore)
+		return
+	}
+	req.model = task.RequestModel
+	req.log.RequestModel, req.log.UpstreamModel = task.RequestModel, task.UpstreamModel
+	req.log.AccountID, req.log.AccountName, req.log.Provider = task.AccountID, task.AccountName, task.Provider
+	req.log.UpstreamProtocol = model.ProtoCustomJSON
+
+	if p.KeyModels != nil && !p.KeyModels[task.RequestModel] {
+		g.fail(req, ErrKeyModelDenied)
+		return
+	}
+	if grp.Allowed != nil && !grp.Allowed[task.RequestModel] {
+		if mg := req.snap.GroupByName(task.RequestModel); mg == nil || !grp.ModelGroupNames[mg.Name] {
+			g.fail(req, ErrModelNotAllowed)
+			return
+		}
+	}
+	if e := g.rates.admitPair(
+		"k:"+strconv.FormatUint(uint64(p.KeyID), 10), p.KeyRPM, p.KeyTPM,
+		"g:"+strconv.FormatUint(uint64(grp.ID), 10), grp.RequestsPerMinute, grp.TokensPerMinute,
+	); e != nil {
+		req.w.Header().Set("Retry-After", "5")
+		g.fail(req, e)
+		return
+	}
+
+	var body []byte
+	contentType := ""
+	if req.r.Method == http.MethodPost {
+		if e := g.readBody(req); e != nil {
+			g.fail(req, e)
+			return
+		}
+		body, contentType = req.body, req.r.Header.Get("Content-Type")
+		var e *GatewayError
+		if body, e = taskActionBody(body, contentType, &task); e != nil {
+			g.fail(req, e)
+			return
+		}
+		if !isCancelSubpath(subpath) {
+			// remix and similar actions start new upstream work: same cap as creation.
+			if e := g.checkAsyncInflightLimit(p.UserID); e != nil {
+				g.fail(req, e)
+				return
+			}
+		}
+	}
+
+	release, e := g.acquire(req)
+	if e != nil {
+		g.fail(req, e)
+		return
+	}
+	defer release()
+
+	up, ok := req.snap.Accounts[task.AccountID]
+	if !ok || !up.HasProtocol(model.ProtoCustomJSON) || !up.AsyncEndpoints[task.Endpoint] {
+		// Never another account: the task exists only where it was created.
+		g.fail(req, ErrNoUpstream)
+		return
+	}
+	ctr := g.accounts.get(up.ID)
+	if !ctr.tryAcquire(int64(up.MaxConcurrency)) {
+		g.fail(req, ErrAccountBusy)
+		return
+	}
+	defer ctr.release()
+
+	// No overall timeout: downloads of large results (.glb, .mp4) must not be cut. The
+	// transport bounds the wait for headers and an idle reader bounds stalls.
+	ctx, cancel := context.WithCancel(req.r.Context())
+	defer cancel()
+	rec := attemptRecord{AccountID: up.ID, AccountName: up.Name, Provider: up.Provider, Protocol: model.ProtoCustomJSON,
+		Model: task.UpstreamModel, UsageStatus: model.UsageNone}
+	t0 := time.Now()
+	resp, err := g.taskRequest(ctx, up, &task, req.r.Method, subpath, req.r.URL.RawQuery, body, contentType, req.r.Header)
+	rec.LatencyMs = time.Since(t0).Milliseconds()
+	if err != nil {
+		rec.Error = err.Error()
+		req.attempts = append(req.attempts, rec)
+		if req.r.Context().Err() != nil {
+			req.wrote = true
+			req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
+			g.finish(req)
+			return
+		}
+		g.health.fail(up.ID, g.cooldown(), err.Error())
+		g.fail(req, newErr(502, "upstream_failed", "Upstream request failed: "+truncate(err.Error(), 300)))
+		return
+	}
+	defer resp.Body.Close()
+	rec.StatusCode = resp.StatusCode
+	req.attempts = append(req.attempts, rec)
+	req.log.FirstByteMs = time.Since(req.start).Milliseconds()
+	if resp.StatusCode >= 500 {
+		// Business 4xx (task gone, cannot cancel) never cools the account.
+		g.health.fail(up.ID, g.cooldown(), "task call: "+resp.Status)
+	}
+
+	var rbody io.ReadCloser = resp.Body
+	if idle := g.settings.Get().Performance.StreamIdleTimeout; idle > 0 {
+		ir := newIdleReader(resp.Body, time.Duration(idle)*time.Second, cancel)
+		defer ir.Close()
+		rbody = ir
+	}
+	br := bufio.NewReader(rbody)
+	w := req.w
+	setUpstreamHeaders(w, up, task.UpstreamModel, model.ProtoCustomJSON)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			w.Header().Set("Retry-After", ra)
+		}
+	}
+
+	if looksJSON(resp.Header.Get("Content-Type"), br) {
+		raw, rerr := io.ReadAll(io.LimitReader(br, maxTaskJSONBytes))
+		req.log.UpstreamLatencyMs = time.Since(t0).Milliseconds()
+		if rerr != nil {
+			g.fail(req, newErr(502, "upstream_read_failed", "Failed reading upstream response: "+rerr.Error()))
+			return
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			switch {
+			case req.r.Method == http.MethodGet && subpath == "":
+				g.trySettleAsyncTask(&task, raw)
+			case req.r.Method == http.MethodPost && subpath != "":
+				// remix-style actions answer with a new task: bind it before the client
+				// can poll it.
+				if newID := extractAsyncTaskID(raw); newID != "" && newID != task.TaskID {
+					nt := g.newTaskRecord(req, newID, extractAsyncTaskStatus(raw))
+					nt.Endpoint, nt.AccountID, nt.AccountName, nt.Provider = task.Endpoint, task.AccountID, task.AccountName, task.Provider
+					nt.RequestModel, nt.UpstreamModel = task.RequestModel, task.UpstreamModel
+					next := time.Now().Add(firstTaskPoll)
+					nt.NextPollAt = &next
+					g.insertTask(nt)
+				}
+			}
+		}
+		ct := resp.Header.Get("Content-Type")
+		if ct == "" {
+			ct = "application/json"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(resp.StatusCode)
+		_, werr := w.Write(raw)
+		g.finishTaskCall(req, resp.StatusCode, werr)
+		return
+	}
+
+	// Binary results, redirects and empty answers are streamed through untouched.
+	for _, h := range []string{"Content-Type", "Content-Disposition", "Content-Length", "Location", "Accept-Ranges",
+		"Content-Range", "ETag", "Last-Modified", "Cache-Control"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	_, cerr := io.Copy(w, br)
+	req.log.UpstreamLatencyMs = time.Since(t0).Milliseconds()
+	g.finishTaskCall(req, resp.StatusCode, cerr)
+}
+
+// taskActionBody screens and adapts the body of a POST sub-action: callback fields are
+// refused (JSON or multipart) and a JSON "model" naming the task's model is rewritten to
+// the upstream name. Anything else is forwarded as sent.
+func taskActionBody(body []byte, contentType string, task *model.CustomTask) ([]byte, *GatewayError) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return body, nil
+	}
+	if isMultipart(contentType) {
+		f, err := parseMultipart(body, contentType)
+		if err != nil {
+			return nil, newErr(400, "invalid_body", "Could not parse multipart form: "+err.Error())
+		}
+		return body, rejectCallbackFields(nil, f)
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil || raw == nil {
+		return body, nil
+	}
+	if e := rejectCallbackFields(raw, nil); e != nil {
+		return nil, e
+	}
+	var m string
+	if json.Unmarshal(raw["model"], &m) == nil && m == task.RequestModel && task.UpstreamModel != "" && task.UpstreamModel != m {
+		raw["model"], _ = json.Marshal(task.UpstreamModel)
+		if b, err := json.Marshal(raw); err == nil {
+			return b, nil
+		}
+	}
+	return body, nil
+}
+
+// looksJSON decides whether an answer is JSON: by media type, or, when the upstream sent
+// none or a generic text type (some servers label JSON text/plain), by its first
+// non-blank byte.
+func looksJSON(contentType string, br *bufio.Reader) bool {
+	if contentType != "" {
+		mt, _, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			return false
+		}
+		if mt == "application/json" || strings.HasSuffix(mt, "+json") {
+			return true
+		}
+		if mt != "text/plain" {
+			return false
+		}
+	}
+	for i := 1; i <= 64; i++ {
+		b, _ := br.Peek(i)
+		if len(b) < i {
+			return false
+		}
+		switch b[i-1] {
+		case ' ', '\t', '\r', '\n':
+		case '{', '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (g *Gateway) finishTaskCall(req *request, status int, writeErr error) {
+	req.wrote = true
+	req.log.StatusCode = status
+	switch {
+	case writeErr != nil && req.r.Context().Err() != nil:
+		req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
+	case status >= 500:
+		req.log.Result = "upstream_error"
+	case status >= 400:
+		req.log.Result = "client_error"
+	default:
+		req.log.Result = "success"
+	}
+	g.finish(req)
+}
+
+func (g *Gateway) cooldown() time.Duration {
+	if cd := time.Duration(g.settings.Get().Performance.CooldownSec) * time.Second; cd > 0 {
+		return cd
+	}
+	return 60 * time.Second
+}
+
+// taskRequest sends one call about a task to the account that created it:
+// <base_url><endpoint>/<id>[<sub>][?query]. The client's Content-Type (with a body),
+// Accept and Range headers are forwarded; credentials come from the account.
+func (g *Gateway) taskRequest(ctx context.Context, up *Upstream, task *model.CustomTask, method, subpath, rawQuery string,
+	body []byte, contentType string, client http.Header) (*http.Response, error) {
+	target := up.BaseURL + task.Endpoint + "/" + url.PathEscape(task.TaskID) + escapeSubpath(subpath)
+	if rawQuery != "" {
+		target += "?" + rawQuery
+	}
+	var rd io.Reader
+	if len(body) > 0 {
+		rd = bytes.NewReader(body)
+	}
+	r, err := http.NewRequestWithContext(ctx, method, target, rd)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		r.Header.Set("Content-Type", contentType)
+	}
+	r.Header.Set("User-Agent", "yzapi-gateway/1.0")
+	if up.AuthHeader == "x-api-key" {
+		r.Header.Set("x-api-key", up.APIKey)
+	}
+	r.Header.Set("Authorization", "Bearer "+up.APIKey)
+	accept := "*/*"
+	if client != nil {
+		if a := client.Get("Accept"); a != "" {
+			accept = a
+		}
+		if rg := client.Get("Range"); rg != "" {
+			r.Header.Set("Range", rg)
+		}
+	}
+	r.Header.Set("Accept", accept)
+	return g.client.Load().Do(r)
+}
+
+// ---- exactly-once settlement ----
+
+var settleableStates = []string{model.TaskBillingPending, model.TaskBillingAbandoned}
+
+// trySettleAsyncTask examines a 2xx JSON answer about a task (client query or
+// reconciler) and, at a terminal state, claims the charge: one atomic UPDATE moves the
+// row from pending / abandoned to pending_log with the usage frozen in it, and only the
+// winner writes the settlement log. Non-terminal answers only refresh the status.
+func (g *Gateway) trySettleAsyncTask(task *model.CustomTask, raw []byte) {
+	status := extractAsyncTaskStatus(raw)
+	u, ok := usageFromAsyncJSON(raw)
+	now := time.Now()
+	ans := classifyTaskAnswer(status, ok, u.TotalTokens)
+	if ans == answerRunning {
+		if status != "" && status != task.Status {
+			g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state IN ?", task.ID, settleableStates).
+				Updates(map[string]any{"status": status, "updated_at": now})
+			task.Status = status
+		}
+		return
+	}
+	billID := "task-" + strconv.FormatUint(uint64(task.ID), 10)
+	upd := map[string]any{"status": status, "next_poll_at": nil, "updated_at": now}
+	switch ans {
+	case answerUsage:
+		cached := int64(0)
+		if u.PromptTokensDetails != nil {
+			cached = int64(u.PromptTokensDetails.CachedTokens)
+		}
+		upd["billing_state"], upd["bill_request_id"], upd["bill_usage_status"] = model.TaskBillingPendingLog, billID, model.UsageConfirmed
+		upd["prompt_tokens"], upd["completion_tokens"], upd["cached_tokens"] = int64(u.PromptTokens), int64(u.CompletionTokens), cached
+	case answerNoUsage:
+		upd["billing_state"], upd["bill_request_id"], upd["bill_usage_status"] = model.TaskBillingPendingLog, billID, model.UsageUnknown
+		upd["prompt_tokens"], upd["completion_tokens"], upd["cached_tokens"] = int64(0), int64(0), int64(0)
+	default: // failed / cancelled without consumption: nothing to charge
+		upd["billing_state"] = model.TaskBillingBilled
+	}
+	res := g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state IN ?", task.ID, settleableStates).Updates(upd)
+	if res.Error != nil {
+		// Left pending: the next query or the reconciler retries the claim.
+		slog.Error("claim async task settlement", "task", task.ID, "err", res.Error)
+		return
+	}
+	if res.RowsAffected != 1 {
+		return // already settled by a concurrent query, another instance or the reconciler
+	}
+	if upd["billing_state"] != model.TaskBillingPendingLog {
+		task.BillingState = model.TaskBillingBilled
+		return
+	}
+	var claimed model.CustomTask
+	if err := g.db.First(&claimed, task.ID).Error; err != nil {
+		// The claim is committed; the reconciler's pending_log pass writes the log.
+		slog.Error("reload claimed async task", "task", task.ID, "err", err)
+		return
+	}
+	*task = claimed
+	g.recordTaskBilling(task)
+}
+
+// recordTaskBilling writes the settlement CallLog of a task in pending_log and marks it
+// billed. The log's RequestID is the task's BillRequestID, unique in call_logs, so a
+// repeated attempt (after a crash between the log and the state change) can never
+// charge twice; when the log already exists the in-memory quota is not added again.
+//
+// Accepted residual: if the database stalls committing the journal for longer than the
+// reconciler's 30 s grace while marking billed also failed, the reconciler records the
+// log a second time. call_logs keeps one row (unique request_id), but the in-memory
+// quota counter is added twice until the month rolls over (refresh never lowers it).
+func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
+	if task.BillRequestID == "" {
+		task.BillRequestID = "task-" + strconv.FormatUint(uint64(task.ID), 10)
+	}
+	var exists int64
+	if err := g.db.Model(&model.CallLog{}).Where("request_id = ?", task.BillRequestID).Count(&exists).Error; err != nil {
+		slog.Error("check async task settlement log", "task", task.ID, "err", err)
+		return
+	}
+	if exists == 0 {
+		usage := task.BillUsageStatus
+		if usage == "" {
+			usage = model.UsageConfirmed
+		}
+		now := time.Now()
+		l := &model.CallLog{
+			RequestID: task.BillRequestID, CreatedAt: now,
+			UserID: task.UserID, Username: task.Username, APIKeyID: task.APIKeyID, APIKeyName: task.APIKeyName,
+			GroupID: task.GroupID, GroupName: task.GroupName,
+			AccountID: task.AccountID, AccountName: task.AccountName, Provider: task.Provider,
+			RequestModel: task.RequestModel, UpstreamModel: task.UpstreamModel,
+			APIType: model.TypeCustom, ClientProtocol: model.ProtoCustomJSON, UpstreamProtocol: model.ProtoCustomJSON,
+			CachedTokens: task.CachedTokens, Result: "success", StatusCode: http.StatusOK,
+			Client: "async-task",
+		}
+		attempt := attemptRecord{AccountID: task.AccountID, AccountName: task.AccountName, Provider: task.Provider,
+			Protocol: model.ProtoCustomJSON, Model: task.UpstreamModel, StatusCode: http.StatusOK, UsageStatus: usage}
+		if usage == model.UsageConfirmed {
+			attempt.PromptTokens, attempt.CompletionTokens = task.PromptTokens, task.CompletionTokens
+		}
+		r := &request{log: l, attempts: []attemptRecord{attempt}}
+		l.UsageStatus, l.PromptTokens, l.CompletionTokens = usageFromAttempts(r.attempts)
+		l.TotalTokens = l.PromptTokens + l.CompletionTokens
+		l.TokensKnown = l.UsageStatus == model.UsageConfirmed
+		g.priceAttempts(r)
+		if b, err := json.Marshal(r.attempts); err == nil {
+			l.Attempts = model.JSON(b)
+		}
+		if l.TotalTokens > 0 {
+			g.quota.add(task.GroupID, l.TotalTokens)
+			g.rates.addTokens("g:"+strconv.FormatUint(uint64(task.GroupID), 10), l.TotalTokens)
+			g.rates.addTokens("k:"+strconv.FormatUint(uint64(task.APIKeyID), 10), l.TotalTokens)
+			g.Metrics.Tokens.With(metrics.Label("kind", "prompt")).Add(l.PromptTokens)
+			g.Metrics.Tokens.With(metrics.Label("kind", "completion")).Add(l.CompletionTokens)
+		}
+		g.logs.Record(l)
+	}
+	if err := g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state = ?", task.ID, model.TaskBillingPendingLog).
+		Updates(map[string]any{"billing_state": model.TaskBillingBilled, "updated_at": time.Now()}).Error; err != nil {
+		// The reconciler finds the row in pending_log, sees the log and finishes here.
+		slog.Error("mark async task billed", "task", task.ID, "err", err)
+		return
+	}
+	task.BillingState = model.TaskBillingBilled
+}

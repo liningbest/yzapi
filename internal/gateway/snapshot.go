@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"log/slog"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,7 @@ type Upstream struct {
 	MaxConcurrency int
 	Passthrough    bool            // accepts unmapped model names as-is
 	Endpoints      map[string]bool // custom accounts: client paths under /v1 this account serves
+	AsyncEndpoints map[string]bool // custom accounts: asynchronous task paths under /v1
 	Extra          map[string]any
 }
 
@@ -76,6 +78,7 @@ type Snapshot struct {
 	lowerDup     map[string]bool        // lower-cased names configured with more than one spelling
 	passthrough  map[string][]*Upstream // model type -> accounts accepting unmapped names
 	endpoints    map[string]bool        // client paths served by enabled custom accounts
+	asyncEnds    map[string]bool        // asynchronous task paths served by enabled custom accounts
 	Groups       map[uint]*GroupView
 	DefaultGroup *GroupView
 	ModelGroups  map[uint]*ModelGroupView
@@ -94,8 +97,54 @@ func (s *Snapshot) UpstreamsFor(reqModel string) []*Upstream { return s.byModel[
 // PassthroughFor lists accounts of the given type that accept unmapped model names.
 func (s *Snapshot) PassthroughFor(typ string) []*Upstream { return s.passthrough[typ] }
 
-// HasEndpoint reports whether any enabled custom account serves the client path.
+// HasEndpoint reports whether any enabled custom account serves the client path
+// synchronously.
 func (s *Snapshot) HasEndpoint(path string) bool { return s.endpoints[path] }
+
+// HasAsyncEndpoint reports whether any enabled custom account serves the client path as
+// an asynchronous task endpoint.
+func (s *Snapshot) HasAsyncEndpoint(path string) bool { return s.asyncEnds[path] }
+
+// AsyncEndpointsFor lists, sorted, the asynchronous task paths under /v1 on which a
+// custom model can be called.
+func (s *Snapshot) AsyncEndpointsFor(reqModel string) []string {
+	set := map[string]bool{}
+	for _, u := range s.byModel[reqModel] {
+		for ep := range u.AsyncEndpoints {
+			set[ep] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for ep := range set {
+		out = append(out, ep)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// MatchAsyncTaskPath splits a normalised client path ("/contents/generations/tasks/cgt-1"
+// or "/videos/v1/content") into the longest declared asynchronous endpoint, the task ID
+// segment that follows it and an optional sub-path ("/content", "/cancel"). ok is false
+// when no asynchronous endpoint prefixes the path or the ID / sub-path is not acceptable.
+func (s *Snapshot) MatchAsyncTaskPath(p string) (endpoint, taskID, subpath string, ok bool) {
+	for ep := range s.asyncEnds {
+		if len(ep) > len(endpoint) && strings.HasPrefix(p, ep+"/") {
+			endpoint = ep
+		}
+	}
+	if endpoint == "" {
+		return "", "", "", false
+	}
+	rest := p[len(endpoint)+1:]
+	taskID, subpath = rest, ""
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		taskID, subpath = rest[:i], rest[i:]
+	}
+	if !validTaskID(taskID) || !validTaskSubpath(subpath) {
+		return "", "", "", false
+	}
+	return endpoint, taskID, subpath, true
+}
 
 // EndpointsFor lists, sorted, the client paths under /v1 on which a custom model can be
 // called: the union of the endpoint paths of the enabled accounts that map it. Empty for
@@ -285,6 +334,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		lowerDup:    map[string]bool{},
 		passthrough: map[string][]*Upstream{},
 		endpoints:   map[string]bool{},
+		asyncEnds:   map[string]bool{},
 		Groups:      map[uint]*GroupView{},
 		ModelGroups: map[uint]*ModelGroupView{},
 		groupByName: map[string]*ModelGroupView{},
@@ -321,6 +371,11 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 			for _, ep := range a.Endpoints {
 				u.Endpoints[ep] = true
 				snap.endpoints[ep] = true
+			}
+			u.AsyncEndpoints = map[string]bool{}
+			for _, ep := range a.AsyncEndpoints {
+				u.AsyncEndpoints[ep] = true
+				snap.asyncEnds[ep] = true
 			}
 		}
 		for _, pr := range a.Protocols {
@@ -405,6 +460,15 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		snap.Groups[g.ID] = gv
 		if g.IsDefault {
 			snap.DefaultGroup = gv
+		}
+	}
+	// The admin API keeps a path's mode (sync / async) gateway-wide; a row edited behind
+	// it could still declare one path both ways. Asynchronous wins so task IDs never
+	// reach the synchronous pipeline.
+	for ep := range snap.asyncEnds {
+		if snap.endpoints[ep] {
+			delete(snap.endpoints, ep)
+			slog.Warn("custom endpoint declared both synchronous and asynchronous; serving it as asynchronous", "path", ep)
 		}
 	}
 	h.cur.Store(snap)

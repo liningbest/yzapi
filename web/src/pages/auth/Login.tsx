@@ -126,7 +126,7 @@ export default function Login() {
 
             <div className="yz-login-facts">
               <div>
-                <b>28</b>
+                <b>29</b>
                 <span>{t('auth:login.factProviders')}</span>
               </div>
               <div>

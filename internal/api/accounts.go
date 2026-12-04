@@ -47,10 +47,13 @@ type accountIn struct {
 	PassthroughModels bool `json:"passthrough_models"`
 	// Endpoints (custom accounts): client paths under /v1 served by this account.
 	Endpoints []string `json:"endpoints"`
-	Enabled   *bool    `json:"enabled"`
-	Note      string   `json:"note"`
-	SkipTest  bool     `json:"skip_test"`
-	AccountID uint     `json:"account_id"`
+	// AsyncEndpoints (custom accounts): asynchronous task paths (create, then
+	// GET / DELETE <path>/{id}); disjoint from Endpoints across all accounts.
+	AsyncEndpoints []string `json:"async_endpoints"`
+	Enabled        *bool    `json:"enabled"`
+	Note           string   `json:"note"`
+	SkipTest       bool     `json:"skip_test"`
+	AccountID      uint     `json:"account_id"`
 }
 
 func (s *Server) accountView(a *model.Account) gin.H {
@@ -62,7 +65,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 		"id": a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
 		"base_url": a.BaseURL, "has_key": key != "", "api_key_masked": maskKey(key),
 		"protocols": a.Protocols, "mappings": a.Mappings, "test_model": a.TestModel,
-		"priority": a.Priority, "weight": a.Weight, "max_concurrency": a.MaxConcurrency, "passthrough_models": a.PassthroughModels, "endpoints": endpointsView(a.Endpoints), "enabled": a.Enabled,
+		"priority": a.Priority, "weight": a.Weight, "max_concurrency": a.MaxConcurrency, "passthrough_models": a.PassthroughModels, "endpoints": endpointsView(a.Endpoints), "async_endpoints": endpointsView(a.AsyncEndpoints), "enabled": a.Enabled,
 		"health": a.Health, "cooldown_until": a.CooldownUntil, "last_error": a.LastError,
 		"note": a.Note, "created_at": a.CreatedAt, "updated_at": a.UpdatedAt,
 	}
@@ -147,15 +150,32 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 		if msg != "" {
 			return msg
 		}
-		if len(eps) == 0 && len(p.Endpoints) > 0 {
-			eps = append([]string(nil), p.Endpoints...)
+		aeps, msg := normalizeEndpoints(in.AsyncEndpoints)
+		if msg != "" {
+			return msg
 		}
-		if len(eps) == 0 {
+		if len(eps) == 0 && len(aeps) == 0 {
+			eps = append([]string(nil), p.Endpoints...)
+			aeps = append([]string(nil), p.AsyncEndpoints...)
+		}
+		if len(eps) == 0 && len(aeps) == 0 {
 			return "自定义接口账号至少需要一个接口路径"
 		}
-		in.Endpoints = eps
+		if len(eps)+len(aeps) > 20 {
+			return "接口路径最多 20 条"
+		}
+		syncSet := map[string]bool{}
+		for _, e := range eps {
+			syncSet[e] = true
+		}
+		for _, e := range aeps {
+			if syncSet[e] {
+				return "同一路径不能同时作为同步接口和异步任务接口: " + e
+			}
+		}
+		in.Endpoints, in.AsyncEndpoints = eps, aeps
 	} else {
-		in.Endpoints = nil
+		in.Endpoints, in.AsyncEndpoints = nil, nil
 	}
 	in.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
 	if in.BaseURL == "" {
@@ -269,6 +289,13 @@ func (s *Server) createAccount(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	if msg, err := s.endpointModeConflict(&in, 0); err != nil {
+		serverError(c, err)
+		return
+	} else if msg != "" {
+		fail(c, 400, "endpoint_mode_conflict", msg)
+		return
+	}
 	if strings.TrimSpace(in.APIKey) == "" {
 		badRequest(c, "API Key 不能为空")
 		return
@@ -290,7 +317,7 @@ func (s *Server) createAccount(c *gin.Context) {
 	}
 	a := model.Account{Name: in.Name, Provider: in.Provider, AccountType: in.AccountType, Type: in.Type, BaseURL: in.BaseURL,
 		APIKeyEnc: enc, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
-		Endpoints: model.StringList(in.Endpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
+		Endpoints: model.StringList(in.Endpoints), AsyncEndpoints: model.StringList(in.AsyncEndpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
 	for _, m := range in.Mappings {
 		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel})
 	}
@@ -362,9 +389,11 @@ func accountMatches(a *model.Account, in *accountIn, key string) bool {
 			}
 		}
 	}
-	if e1, e2 := set(a.Endpoints), set(in.Endpoints); len(e1) != len(e2) {
-		return false
-	} else {
+	for _, pair := range [][2][]string{{a.Endpoints, in.Endpoints}, {a.AsyncEndpoints, in.AsyncEndpoints}} {
+		e1, e2 := set(pair[0]), set(pair[1])
+		if len(e1) != len(e2) {
+			return false
+		}
 		for k := range e1 {
 			if !e2[k] {
 				return false
@@ -405,6 +434,13 @@ func (s *Server) updateAccount(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	if msg, err := s.endpointModeConflict(&in, a.ID); err != nil {
+		serverError(c, err)
+		return
+	} else if msg != "" {
+		fail(c, 400, "endpoint_mode_conflict", msg)
+		return
+	}
 	rawKey := strings.TrimSpace(in.APIKey)
 	reuseKey := rawKey == "" || rawKey == "******"
 	// Snapshot before Updates(&a): gorm writes the new values back into a, so a
@@ -443,7 +479,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 			// A plain []string in an Updates map is rendered by gorm as a SQL row value "(?, ?)"
 			// ("row value misused" on SQLite); StringList serialises to its JSON column form.
 			"api_key_enc": enc, "protocols": model.StringList(in.Protocols), "test_model": in.TestModel, "priority": in.Priority,
-			"weight": in.Weight, "max_concurrency": in.MaxConcurrency, "passthrough_models": in.PassthroughModels, "endpoints": model.StringList(in.Endpoints), "note": in.Note}
+			"weight": in.Weight, "max_concurrency": in.MaxConcurrency, "passthrough_models": in.PassthroughModels, "endpoints": model.StringList(in.Endpoints), "async_endpoints": model.StringList(in.AsyncEndpoints), "note": in.Note}
 		if in.Enabled != nil {
 			upd["enabled"] = *in.Enabled
 		}
@@ -1143,6 +1179,44 @@ func normalizeEndpoints(in []string) ([]string, string) {
 		return nil, "接口路径最多 20 条"
 	}
 	return out, ""
+}
+
+// endpointModeConflict reports a path this account declares in one mode (synchronous or
+// asynchronous) that another account declares in the other mode. A path's mode is
+// gateway-wide, so dispatch never depends on which account a request lands on. The
+// result is a user-facing message, empty when there is no conflict.
+func (s *Server) endpointModeConflict(in *accountIn, selfID uint) (string, error) {
+	if in.Type != model.TypeCustom || (len(in.Endpoints) == 0 && len(in.AsyncEndpoints) == 0) {
+		return "", nil
+	}
+	var others []model.Account
+	q := s.db.Select("id", "name", "endpoints", "async_endpoints").Where("type = ?", model.TypeCustom)
+	if selfID != 0 {
+		q = q.Where("id <> ?", selfID)
+	}
+	if err := q.Find(&others).Error; err != nil {
+		return "", err
+	}
+	syncOther, asyncOther := map[string]string{}, map[string]string{}
+	for _, o := range others {
+		for _, e := range o.Endpoints {
+			syncOther[e] = o.Name
+		}
+		for _, e := range o.AsyncEndpoints {
+			asyncOther[e] = o.Name
+		}
+	}
+	for _, e := range in.Endpoints {
+		if name, ok := asyncOther[e]; ok {
+			return "路径 " + e + " 已被账号「" + name + "」声明为异步任务接口，不能再作为同步接口", nil
+		}
+	}
+	for _, e := range in.AsyncEndpoints {
+		if name, ok := syncOther[e]; ok {
+			return "路径 " + e + " 已被账号「" + name + "」声明为同步接口，不能再作为异步任务接口", nil
+		}
+	}
+	return "", nil
 }
 
 func endpointsView(eps model.StringList) []string {

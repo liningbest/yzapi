@@ -240,7 +240,11 @@
       "s2": "位址是閘道根位址加路徑，Key 與其他客戶端相同；閘道只改寫 model、注入上游 Key，其餘原樣轉發，回應原樣返回",
       "s3": "下面列出了你有權使用的自訂介面模型和路徑；把 <YOUR_API_KEY> 換成你的 Key",
       "available": "可用的自訂介面",
-      "none": "管理員尚未設定自訂介面模型，或你所在的使用者群組沒有授權；下面的範例以 TypeSafe Jev 為例。"
+      "none": "管理員尚未設定自訂介面模型，或你所在的使用者群組沒有授權；下面的範例以 TypeSafe Jev 為例。",
+      "asyncTitle": "非同步任務（3D / 影片生成等）",
+      "asyncCreate": "1. 建立任務，回傳任務 ID",
+      "asyncPoll": "2. 輪詢任務狀態（建議間隔 2–5 秒），終態時回傳結果連結並依 usage 計費一次",
+      "asyncCancel": "3. 取消或刪除任務（可選）"
     },
     "images": {
       "s1": "圖像模型同時支援文生圖、圖生圖（含局部重繪、多圖合成）和變體：文生圖發 JSON 到 /v1/images/generations，圖生圖和變體用 multipart 表單上傳圖片到 /v1/images/edits、/v1/images/variations",

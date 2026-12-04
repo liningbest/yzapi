@@ -21,7 +21,10 @@ export default function Guide() {
   const textModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'text').map((m) => m.name), [models.data]);
   const imageModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'image' && m.kind === 'model').map((m) => m.name), [models.data]);
   const imageModel = imageModels[0] ?? 'gpt-image-2.5';
-  const customModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'custom' && m.kind === 'model' && (m.endpoints?.length ?? 0) > 0), [models.data]);
+  const customModels = useMemo(
+    () => (models.data?.models ?? []).filter((m) => m.type === 'custom' && m.kind === 'model' && (m.endpoints?.length ?? 0) + (m.async_endpoints?.length ?? 0) > 0),
+    [models.data],
+  );
   const [model, setModel] = useState<string>('');
   const chosen = model || textModels[0] || 'gpt-5.5';
   const [tab, setTab] = useState<ClientKey>('claude-code');
@@ -182,16 +185,50 @@ export default function Guide() {
       custom: (() => {
         // Non-chat JSON models (TypeSafe Jev, rerankers, classifiers): each is called on the
         // path(s) its account declares, with the same key as everything else.
-        const first = customModels[0];
+        const first = customModels.find((m) => m.endpoints?.length);
         const cm = first?.name ?? 'jev';
         const cp = first?.endpoints?.[0] ?? '/systemone';
         const list = customModels.length
-          ? customModels.map((m) => `${m.name}  ->  ${(m.endpoints ?? []).map((p) => `POST ${root}/v1${p}`).join('  |  ')}`).join('\n')
+          ? customModels
+              .map((m) =>
+                [
+                  ...(m.endpoints ?? []).map((p) => `POST ${root}/v1${p}`),
+                  ...(m.async_endpoints ?? []).map((p) => `POST ${root}/v1${p}  ->  GET|DELETE ${root}/v1${p}/{id}`),
+                ]
+                  .map((x, i) => (i === 0 ? `${m.name}  ->  ${x}` : `${' '.repeat(m.name.length)}  ->  ${x}`))
+                  .join('\n'),
+              )
+              .join('\n')
           : t('console:guide.custom.none');
+        // Asynchronous task APIs (3D / video generation): create, poll until a terminal
+        // status, then download; the gateway charges once at the terminal answer.
+        const asyncModel = customModels.find((m) => m.async_endpoints?.length);
+        const am = asyncModel?.name ?? 'doubao-seed3d-3-0-261128';
+        // Seed3D 3.0 requires geometry_quality and refuses text items in content.
+        const aq = /seed3d/i.test(am) ? '"geometry_quality":"low",' : '';
+        const ap = asyncModel?.async_endpoints?.[0] ?? '/contents/generations/tasks';
+        const asyncBlocks = asyncModel
+          ? [
+              {
+                title: t('console:guide.custom.asyncTitle'),
+                code: [
+                  `# ${t('console:guide.custom.asyncCreate')}`,
+                  `curl ${root}/v1${ap} \\`,
+                  `  -H "Authorization: Bearer ${KEY}" -H "Content-Type: application/json" \\`,
+                  `  -d '{"model":"${am}",${aq}"content":[{"type":"image_url","image_url":{"url":"https://example.com/input.png"}}]}'`,
+                  `# ${t('console:guide.custom.asyncPoll')}`,
+                  `curl ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
+                  `# ${t('console:guide.custom.asyncCancel')}`,
+                  `curl -X DELETE ${root}/v1${ap}/<task_id> -H "Authorization: Bearer ${KEY}"`,
+                ].join('\n'),
+              },
+            ]
+          : [];
         return {
           steps: [t('console:guide.custom.s1'), t('console:guide.custom.s2'), t('console:guide.custom.s3')],
           blocks: [
             { title: t('console:guide.custom.available'), code: list },
+            ...asyncBlocks,
             {
               title: 'curl',
               code: [

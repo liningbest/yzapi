@@ -185,15 +185,20 @@ type Account struct {
 	// Endpoints (custom accounts only): client paths under /v1 that this account serves,
 	// e.g. "/systemone" for POST /v1/systemone -> <base_url>/systemone. Normalised to a
 	// leading slash and no trailing slash; other account types keep this empty.
-	Endpoints     StringList `gorm:"type:text" json:"endpoints"`
-	Enabled       bool       `gorm:"default:true;index" json:"enabled"`
-	Health        string     `gorm:"size:16;default:available" json:"health"`
-	CooldownUntil *time.Time `json:"cooldown_until"`
-	LastError     string     `gorm:"size:512" json:"last_error"`
-	Note          string     `gorm:"size:255" json:"note"`
-	Extra         JSON       `gorm:"type:text" json:"extra"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	Endpoints StringList `gorm:"type:text" json:"endpoints"`
+	// AsyncEndpoints (custom accounts only): client paths under /v1 that follow the
+	// asynchronous task lifecycle (POST /v1<path> creates a task, GET / DELETE
+	// /v1<path>/{id}[/<sub>] query or cancel it). Disjoint from Endpoints, across all
+	// accounts: a path is either synchronous or asynchronous gateway-wide.
+	AsyncEndpoints StringList `gorm:"type:text" json:"async_endpoints"`
+	Enabled        bool       `gorm:"default:true;index" json:"enabled"`
+	Health         string     `gorm:"size:16;default:available" json:"health"`
+	CooldownUntil  *time.Time `json:"cooldown_until"`
+	LastError      string     `gorm:"size:512" json:"last_error"`
+	Note           string     `gorm:"size:255" json:"note"`
+	Extra          JSON       `gorm:"type:text" json:"extra"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type ModelMapping struct {
@@ -478,7 +483,52 @@ func All() []any {
 		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &APIKey{},
 		&CallLog{}, &UsageHourly{}, &RouteSample{}, &RouteDecision{},
 		&PolicyGroup{}, &SensitiveWord{}, &AuditSample{}, &AuditLog{}, &Setting{}, &ModelPrice{}, &ConfigSnapshot{},
+		&CustomTask{},
 	}
+}
+
+// Billing states of an asynchronous custom task.
+const (
+	TaskBillingPending    = "pending"     // waiting for a terminal answer from the upstream
+	TaskBillingPendingLog = "pending_log" // terminal usage locked in the row, settlement log not yet confirmed
+	TaskBillingBilled     = "billed"      // settlement log recorded (or terminal without consumption)
+	TaskBillingAbandoned  = "abandoned"   // the reconciler gave up; a later client query can still settle it
+)
+
+// CustomTask binds an upstream asynchronous task created through a custom async endpoint
+// to the account that created it and to the tenant that owns it. The unique key
+// (user_id, endpoint, task_id) isolates tenants at the index level even when different
+// upstreams behind one path hand out colliding IDs. Billing moves
+// pending/abandoned -> pending_log (usage frozen in the row, BillRequestID fixed) ->
+// billed (settlement CallLog recorded under BillRequestID), so a crash at any point
+// neither loses nor duplicates the charge: call_logs.request_id is unique.
+type CustomTask struct {
+	ID            uint   `gorm:"primaryKey" json:"id"`
+	UserID        uint   `gorm:"not null;uniqueIndex:uq_custom_tasks_user_ep_tid;index:idx_custom_tasks_user_active,priority:1" json:"user_id"`
+	Endpoint      string `gorm:"size:128;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"endpoint"`
+	TaskID        string `gorm:"size:191;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"task_id"`
+	AccountID     uint   `gorm:"not null;index" json:"account_id"`
+	AccountName   string `gorm:"size:64" json:"account_name"`
+	Provider      string `gorm:"size:32" json:"provider"`
+	RequestModel  string `gorm:"size:128" json:"request_model"`
+	UpstreamModel string `gorm:"size:128" json:"upstream_model"`
+	GroupID       uint   `gorm:"not null" json:"group_id"`
+	GroupName     string `gorm:"size:64" json:"group_name"`
+	APIKeyID      uint   `gorm:"not null" json:"api_key_id"`
+	APIKeyName    string `gorm:"size:64" json:"api_key_name"`
+	Username      string `gorm:"size:64" json:"username"`
+
+	BillingState     string     `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
+	BillRequestID    string     `gorm:"size:40" json:"bill_request_id"`
+	BillUsageStatus  string     `gorm:"size:12" json:"bill_usage_status"` // confirmed | unknown
+	PromptTokens     int64      `gorm:"not null;default:0" json:"prompt_tokens"`
+	CompletionTokens int64      `gorm:"not null;default:0" json:"completion_tokens"`
+	CachedTokens     int64      `gorm:"not null;default:0" json:"cached_tokens"`
+	Status           string     `gorm:"size:32" json:"status"`
+	PollAttempts     int        `gorm:"not null;default:0" json:"poll_attempts"`
+	NextPollAt       *time.Time `gorm:"index:idx_custom_tasks_reconcile,priority:2" json:"next_poll_at"`
+	CreatedAt        time.Time  `gorm:"index" json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // TextKey is the idempotency hash of a sample text: SHA-256 of the trimmed text, hex.

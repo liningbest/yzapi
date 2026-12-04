@@ -1102,6 +1102,39 @@ func (s *Store) cleanup() {
 		}
 	}
 	s.db.Where("hour < ?", cutoff.AddDate(0, 0, -365)).Delete(&model.UsageHourly{})
+	s.cleanupCustomTasks(cutoff)
+}
+
+// minCustomTaskRetention keeps asynchronous task bindings for at least a week whatever
+// the log retention, so a short retention cannot orphan a task the client still polls.
+const minCustomTaskRetention = 7 * 24 * time.Hour
+
+// cleanupCustomTasks removes settled (billed / abandoned) task bindings older than the
+// later of the log cutoff and one week. Unsettled rows stay until they settle.
+func (s *Store) cleanupCustomTasks(cutoff time.Time) {
+	taskCutoff := cutoff
+	if floor := time.Now().Add(-minCustomTaskRetention); taskCutoff.After(floor) {
+		taskCutoff = floor
+	}
+	settled := []string{model.TaskBillingBilled, model.TaskBillingAbandoned}
+	for i := 0; i < 100; i++ {
+		var ids []uint
+		if err := s.db.Model(&model.CustomTask{}).Where("created_at < ? AND billing_state IN ?", taskCutoff, settled).
+			Limit(5000).Pluck("id", &ids).Error; err != nil {
+			slog.Warn("custom task cleanup select failed", "err", err)
+			return
+		}
+		if len(ids) == 0 {
+			return
+		}
+		if err := s.db.Where("id IN ?", ids).Delete(&model.CustomTask{}).Error; err != nil {
+			slog.Warn("custom task cleanup delete failed", "err", err)
+			return
+		}
+		if len(ids) < 5000 {
+			return
+		}
+	}
 }
 
 // Close flushes the journal and commits what it can within ctx.

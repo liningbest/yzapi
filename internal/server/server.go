@@ -125,8 +125,18 @@ func dataPlaneCORS(next http.Handler) http.Handler {
 }
 
 func mountSPA(r *gin.Engine, custom http.HandlerFunc) {
+	// Unmatched /v1 calls go to the custom-endpoint handler: POST for synchronous calls,
+	// asynchronous task creation and task sub-actions; GET / DELETE for task queries,
+	// downloads and cancellation. It authenticates before revealing whether a path exists.
 	isCustom := func(c *gin.Context) bool {
-		return c.Request.Method == http.MethodPost && strings.HasPrefix(c.Request.URL.Path, "/v1/")
+		if !strings.HasPrefix(c.Request.URL.Path, "/v1/") {
+			return false
+		}
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodGet, http.MethodDelete:
+			return true
+		}
+		return false
 	}
 	dist, err := fs.Sub(web.Dist, "dist")
 	if err != nil {

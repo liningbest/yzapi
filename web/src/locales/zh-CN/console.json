@@ -240,7 +240,11 @@
       "s2": "地址是网关根地址加路径，Key 与其他客户端相同；网关只改写 model、注入上游 Key，其余原样转发，响应原样返回",
       "s3": "下面列出了你有权使用的自定义接口模型和路径；把 <YOUR_API_KEY> 换成你的 Key",
       "available": "可用的自定义接口",
-      "none": "管理员尚未配置自定义接口模型，或你所在的用户组没有授权；下面的示例以 TypeSafe Jev 为例。"
+      "none": "管理员尚未配置自定义接口模型，或你所在的用户组没有授权；下面的示例以 TypeSafe Jev 为例。",
+      "asyncTitle": "异步任务（3D / 视频生成等）",
+      "asyncCreate": "1. 创建任务，返回任务 ID",
+      "asyncPoll": "2. 轮询任务状态（建议间隔 2–5 秒），终态时返回结果链接并按 usage 计费一次",
+      "asyncCancel": "3. 取消或删除任务（可选）"
     },
     "images": {
       "s1": "图像模型同时支持文生图、图生图（含局部重绘、多图合成）和变体：文生图发 JSON 到 /v1/images/generations，图生图和变体用 multipart 表单上传图片到 /v1/images/edits、/v1/images/variations",

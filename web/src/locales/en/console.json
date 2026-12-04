@@ -240,7 +240,11 @@
       "s2": "The URL is the gateway root plus the path and the key is the same as for every other client; the gateway rewrites only model, injects the upstream key, forwards the rest verbatim and returns the reply unchanged",
       "s3": "The custom models and paths you are allowed to use are listed below; replace <YOUR_API_KEY> with your key",
       "available": "Available custom endpoints",
-      "none": "No custom endpoint model is configured, or your user group is not authorised for one; the examples below use TypeSafe Jev."
+      "none": "No custom endpoint model is configured, or your user group is not authorised for one; the examples below use TypeSafe Jev.",
+      "asyncTitle": "Asynchronous tasks (3D / video generation)",
+      "asyncCreate": "1. Create the task; the answer carries its ID",
+      "asyncPoll": "2. Poll its status (every 2–5 s); the terminal answer has the result URL and is charged once by its usage",
+      "asyncCancel": "3. Cancel or delete the task (optional)"
     },
     "images": {
       "s1": "An image model serves text-to-image, image-to-image (inpainting, multi-image composition) and variations: send JSON to /v1/images/generations for generation, and a multipart form with the image files to /v1/images/edits or /v1/images/variations",

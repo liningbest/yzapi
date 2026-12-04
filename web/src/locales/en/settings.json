@@ -89,6 +89,10 @@
     "vector_timeout_sec": {
       "label": "Vector call timeout",
       "extra": "Timeout per embedding call; after it the compliance failure policy applies."
+    },
+    "max_inflight_async_tasks_per_user": {
+      "label": "In-flight async tasks per user",
+      "extra": "Cap on a user's unsettled asynchronous tasks (3D / video generation); new tasks beyond it get 429. 0 means the default of 20. Cancelling is never limited."
     }
   },
   "vector": {

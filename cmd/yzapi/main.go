@@ -208,6 +208,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	gw.Close() // background settlement must finish before the call log store closes
 	logs.Close(ctx)
 	auditWriter.Close(ctx)
 	decisionWriter.Close(ctx)

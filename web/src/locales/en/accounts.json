@@ -99,11 +99,15 @@
     "passthroughExtra": "When on, model names that have no mapping are forwarded to this account unchanged. Useful when teammates use assorted coding clients with varying default model names.",
     "weight": "Weight",
     "weightExtra": "Accounts sharing a priority are drawn in weighted-random order (default 1); weight 5 next to 95 is a 5% canary.",
-    "endpoints": "Endpoint paths",
+    "endpoints": "Synchronous endpoint paths",
     "endpointsExtra": "Client paths under /v1 that this account serves, e.g. /systemone. A client POST /v1/systemone is forwarded unchanged to \"<base URL>/systemone\" with only the model field rewritten and the key injected; the body must carry \"model\". Paths may not shadow built-in routes (/chat, /responses, /messages, /embeddings, /images, /models).",
-    "endpointsRequired": "At least one endpoint path is required",
+    "endpointsRequired": "Enter at least one synchronous endpoint or asynchronous task path",
     "endpointsInvalid": "Endpoint paths may not contain a query string, fragment or whitespace",
-    "endpointsPlaceholder": "Type a path and press Enter, e.g. /systemone"
+    "endpointsPlaceholder": "Type a path and press Enter, e.g. /systemone",
+    "asyncEndpoints": "Asynchronous task paths",
+    "asyncEndpointsExtra": "Task-style generation APIs (e.g. Volcengine Ark 3D / video at /contents/generations/tasks). A client POST /v1<path> creates a task and the gateway binds the returned task ID to the caller and this account; GET / DELETE /v1<path>/{id} (and sub-paths such as /{id}/content or /{id}/cancel) then go back to this account only, for the creator only. The task is charged once, from the usage the upstream reports at its terminal state. Callback fields such as callback_url are refused and task lists without an ID are not relayed.",
+    "asyncEndpointsPlaceholder": "Type a path and press Enter, e.g. /contents/generations/tasks",
+    "endpointsOverlap": "A path cannot be both a synchronous endpoint and an asynchronous task path"
   },
   "test": {
     "success": "Connection succeeded",

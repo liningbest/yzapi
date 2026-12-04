@@ -89,6 +89,10 @@
     "vector_timeout_sec": {
       "label": "向量呼叫逾時",
       "extra": "單次 embedding 呼叫的逾時；逾時後依「稽核失敗處理」策略執行。"
+    },
+    "max_inflight_async_tasks_per_user": {
+      "label": "單一使用者進行中非同步任務數",
+      "extra": "每位使用者尚未結算的非同步任務（3D / 影片生成等）上限，達到後新建任務回傳 429；0 表示預設 20。取消任務不受限制。"
     }
   },
   "vector": {

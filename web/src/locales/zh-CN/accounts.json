@@ -99,11 +99,15 @@
     "passthroughExtra": "开启后，未在映射中出现的模型名会原样转发给该账号。适合同事使用各种编程客户端、模型名不固定的场景；账号类型决定它能接哪类请求。",
     "weight": "权重",
     "weightExtra": "同优先级账号按权重随机分配，默认 1；给新账号设 5、旧账号设 95 即 5% 灰度。",
-    "endpoints": "接口路径",
+    "endpoints": "同步接口路径",
     "endpointsExtra": "该账号提供的客户端路径，写在 /v1 之后，例如 /systemone。客户端 POST /v1/systemone 会被原样转发到「服务地址 + /systemone」，只改写 model 字段并注入 Key；请求体必须带 model。不能与内置接口（/chat、/responses、/messages、/embeddings、/images、/models）重名。",
-    "endpointsRequired": "至少填写一个接口路径",
+    "endpointsRequired": "同步接口路径与异步任务路径至少填写一个",
     "endpointsInvalid": "接口路径不能包含查询串、锚点或空白",
-    "endpointsPlaceholder": "输入路径后回车，如 /systemone"
+    "endpointsPlaceholder": "输入路径后回车，如 /systemone",
+    "asyncEndpoints": "异步任务路径",
+    "asyncEndpointsExtra": "异步生成类接口（如火山方舟 3D / 视频的 /contents/generations/tasks）。客户端 POST /v1<路径> 创建任务，网关把返回的任务 ID 绑定到调用者与本账号；之后 GET / DELETE /v1<路径>/{id}（以及 /{id}/content、/{id}/cancel 等子路径）只会转发回创建它的账号，且只有创建者能访问。任务到达终态时按上游返回的 usage 记账一次；不支持 callback_url 等回调字段，也不转发无 ID 的任务列表。",
+    "asyncEndpointsPlaceholder": "输入路径后回车，如 /contents/generations/tasks",
+    "endpointsOverlap": "同一路径不能同时作为同步接口和异步任务路径"
   },
   "test": {
     "success": "连接成功",

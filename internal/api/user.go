@@ -26,7 +26,8 @@ func (s *Server) userModels(c *gin.Context) {
 		}
 		item := gin.H{"name": m.Name, "type": m.Type, "kind": m.Kind, "provider": m.Provider, "models": m.Models}
 		if m.Type == model.TypeCustom && m.Kind == "model" {
-			item["endpoints"] = snap.EndpointsFor(m.Name) // where POST /v1/<path> reaches this model
+			item["endpoints"] = snap.EndpointsFor(m.Name)            // where POST /v1/<path> reaches this model
+			item["async_endpoints"] = snap.AsyncEndpointsFor(m.Name) // POST creates a task; GET / DELETE <path>/{id}
 		}
 		out = append(out, item)
 	}
