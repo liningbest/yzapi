@@ -417,7 +417,7 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 		Endpoint: req.endpointPath, TaskID: taskID,
 		AccountID: req.log.AccountID, AccountName: req.log.AccountName, Provider: req.log.Provider,
 		RequestModel: req.model, UpstreamModel: req.log.UpstreamModel,
-		BillingState: model.TaskBillingPending, Status: status,
+		BillingState: model.TaskBillingPending, Status: status, BillFactor: req.factor,
 	}
 	if req.group != nil {
 		t.GroupID, t.GroupName = req.group.ID, req.group.Name
@@ -877,11 +877,12 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 		l.TotalTokens = l.PromptTokens + l.CompletionTokens
 		l.TokensKnown = l.UsageStatus == model.UsageConfirmed
 		g.priceAttempts(r)
+		applyBill(l, task.BillFactor)
 		if b, err := json.Marshal(r.attempts); err == nil {
 			l.Attempts = model.JSON(b)
 		}
+		g.quota.add(task.GroupID, task.UserID, l.TotalTokens, l.BillMicros)
 		if l.TotalTokens > 0 {
-			g.quota.add(task.GroupID, l.TotalTokens)
 			g.rates.addTokens("g:"+strconv.FormatUint(uint64(task.GroupID), 10), l.TotalTokens)
 			g.rates.addTokens("k:"+strconv.FormatUint(uint64(task.APIKeyID), 10), l.TotalTokens)
 			g.Metrics.Tokens.With(metrics.Label("kind", "prompt")).Add(l.PromptTokens)

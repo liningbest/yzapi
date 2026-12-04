@@ -1,11 +1,13 @@
 package api
 
 import (
+	"math"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yzapi/internal/gateway"
 	"yzapi/internal/model"
 )
 
@@ -19,9 +21,45 @@ type userGroupIn struct {
 	ModelGroupIDs     []uint `json:"model_group_ids"`
 	Enabled           *bool  `json:"enabled"`
 	Note              string `json:"note"`
+	// BillingFactor: price coefficient 0.01-100 (omitted = 1 on create, unchanged on update).
+	BillingFactor *float64 `json:"billing_factor"`
+	// MoneyQuota: monthly billed-amount cap in the display currency (omitted = unchanged / none).
+	MoneyQuota *float64 `json:"money_quota"`
+}
+
+const (
+	minBillingFactor = 0.01
+	maxBillingFactor = 100
+	maxMoneyQuota    = 1e9
+)
+
+// roundFactor keeps 4 decimals.
+func roundFactor(f float64) float64 { return math.Round(f*1e4) / 1e4 }
+
+// checkFactor validates a coefficient; allowZero lets a user inherit the group's.
+func checkFactor(f *float64, allowZero bool) string {
+	if f == nil {
+		return ""
+	}
+	*f = roundFactor(*f)
+	if allowZero && *f == 0 {
+		return ""
+	}
+	if math.IsNaN(*f) || *f < minBillingFactor || *f > maxBillingFactor {
+		return "价格系数范围 0.01 - 100"
+	}
+	return ""
+}
+
+func checkMoneyQuota(v *float64) string {
+	if v != nil && (math.IsNaN(*v) || *v < 0 || *v > maxMoneyQuota) {
+		return "金额额度不能为负数且不超过 10 亿"
+	}
+	return ""
 }
 
 func (s *Server) userGroupView(g *model.UserGroup, members int64) gin.H {
+	mu := s.gw.GroupMonth(g.ID)
 	ids := make([]uint, 0, len(g.ModelGroups))
 	mgs := make([]gin.H, 0, len(g.ModelGroups))
 	for _, mg := range g.ModelGroups {
@@ -31,7 +69,9 @@ func (s *Server) userGroupView(g *model.UserGroup, members int64) gin.H {
 	return gin.H{"id": g.ID, "name": g.Name, "max_concurrency": g.MaxConcurrency, "key_max_concurrency": g.KeyMaxConcurrency,
 		"token_quota": g.TokenQuota, "tokens_per_minute": g.TokensPerMinute, "requests_per_minute": g.RequestsPerMinute,
 		"is_default": g.IsDefault, "enabled": g.Enabled, "note": g.Note,
-		"model_group_ids": ids, "model_groups": mgs, "members_count": members, "tokens_used_month": s.gw.GroupUsage(g.ID),
+		"billing_factor": gateway.NormalizeFactor(g.BillingFactor), "money_quota": s.quotaOut(g.MoneyQuotaMicros),
+		"money_used_month": s.costOut(mu.BillMicros),
+		"model_group_ids":  ids, "model_groups": mgs, "members_count": members, "tokens_used_month": mu.Tokens,
 		"created_at": g.CreatedAt, "updated_at": g.UpdatedAt}
 }
 
@@ -94,6 +134,12 @@ func validateUserGroup(in *userGroupIn) string {
 	if in.TokenQuota < 0 {
 		return "Token 配额不能为负数"
 	}
+	if msg := checkFactor(in.BillingFactor, false); msg != "" {
+		return msg
+	}
+	if msg := checkMoneyQuota(in.MoneyQuota); msg != "" {
+		return msg
+	}
 	if len(in.ModelGroupIDs) > 100 {
 		return "最多授权 100 个模型组"
 	}
@@ -146,7 +192,13 @@ func (s *Server) createUserGroup(c *gin.Context) {
 	}
 	g := model.UserGroup{Name: in.Name, MaxConcurrency: in.MaxConcurrency, KeyMaxConcurrency: in.KeyMaxConcurrency,
 		TokenQuota: in.TokenQuota, TokensPerMinute: in.TokensPerMinute, RequestsPerMinute: in.RequestsPerMinute,
-		Enabled: in.Enabled == nil || *in.Enabled, Note: in.Note, ModelGroups: mgs}
+		Enabled: in.Enabled == nil || *in.Enabled, Note: in.Note, ModelGroups: mgs, BillingFactor: 1}
+	if in.BillingFactor != nil {
+		g.BillingFactor = *in.BillingFactor
+	}
+	if in.MoneyQuota != nil {
+		g.MoneyQuotaMicros = s.pricer.FromDisplay(*in.MoneyQuota)
+	}
 	disabled := !g.Enabled // decided before Create: gorm writes default:true back into the struct
 	if err := createWithEnabled(s.db, &g, disabled); err != nil {
 		conflictOrServerError(c, err, "用户组名称已存在")
@@ -193,6 +245,12 @@ func (s *Server) updateUserGroup(c *gin.Context) {
 			"token_quota": in.TokenQuota, "tokens_per_minute": in.TokensPerMinute, "requests_per_minute": in.RequestsPerMinute, "note": in.Note}
 		if in.Enabled != nil {
 			upd["enabled"] = *in.Enabled
+		}
+		if in.BillingFactor != nil {
+			upd["billing_factor"] = *in.BillingFactor
+		}
+		if in.MoneyQuota != nil {
+			upd["money_quota_micros"] = s.pricer.FromDisplay(*in.MoneyQuota)
 		}
 		if err := tx.Model(&g).Updates(upd).Error; err != nil {
 			return err

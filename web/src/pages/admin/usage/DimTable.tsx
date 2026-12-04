@@ -98,6 +98,26 @@ export default function DimTable({ title, icon, items, currency, loading, provid
       render: (v: number | undefined) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v ?? 0, currency)}</span>,
     },
     {
+      title: t('common:common.bill'),
+      dataIndex: 'bill',
+      width: 100,
+      align: 'right',
+      sorter: (a, b) => (a.bill ?? 0) - (b.bill ?? 0),
+      render: (v: number | undefined) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v ?? 0, currency)}</span>,
+    },
+    {
+      title: t('common:common.margin'),
+      dataIndex: 'margin',
+      width: 100,
+      align: 'right',
+      sorter: (a, b) => (a.margin ?? 0) - (b.margin ?? 0),
+      render: (v: number | undefined) => (
+        <span style={{ fontVariantNumeric: 'tabular-nums', color: (v ?? 0) < 0 ? 'var(--yz-danger, #cf1322)' : undefined }}>
+          {formatMoney(v ?? 0, currency)}
+        </span>
+      ),
+    },
+    {
       title: t('common:common.proportion'),
       key: 'ratio',
       width: 150,

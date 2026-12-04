@@ -256,6 +256,21 @@ func (g *Gateway) HTTPClient() *http.Client { return g.client.Load() }
 func (g *Gateway) Cipher() *crypto.Cipher   { return g.cipher }
 func (g *Gateway) GroupUsage(id uint) int64 { return g.quota.usage(id) }
 
+// MonthUsage is a group's or a user's consumption this month: tokens and billed micros.
+type MonthUsage struct{ Tokens, BillMicros int64 }
+
+// GroupMonth returns a user group's consumption this month.
+func (g *Gateway) GroupMonth(id uint) MonthUsage {
+	u := g.quota.group(id)
+	return MonthUsage{u.Tokens, u.Bill}
+}
+
+// UserMonth returns a user's consumption this month (all groups the user was in).
+func (g *Gateway) UserMonth(id uint) MonthUsage {
+	u := g.quota.user(id)
+	return MonthUsage{u.Tokens, u.Bill}
+}
+
 func (g *Gateway) quotaRefresher() {
 	defer g.wg.Done()
 	t := time.NewTicker(5 * time.Minute)
@@ -294,6 +309,12 @@ type GroupLoad struct {
 	Util    float64 `json:"util"`
 	Used    int64   `json:"tokens_used"`
 	Quota   int64   `json:"token_quota"`
+	// Billed amount this month and its cap, in the display currency (filled by the API
+	// from the micros below).
+	MoneyUsed        float64 `json:"money_used"`
+	MoneyQuota       float64 `json:"money_quota"`
+	MoneyUsedMicros  int64   `json:"-"`
+	MoneyQuotaMicros int64   `json:"-"`
 }
 
 type LiveStats struct {
@@ -326,7 +347,8 @@ func (g *Gateway) Live() LiveStats {
 	}
 	grpSnap := g.groups.snapshot()
 	for _, gv := range snap.Groups {
-		gl := GroupLoad{ID: gv.ID, Name: gv.Name, Current: grpSnap[gv.ID], Limit: int64(gv.MaxConcurrency), Used: g.quota.usage(gv.ID), Quota: gv.TokenQuota}
+		gl := GroupLoad{ID: gv.ID, Name: gv.Name, Current: grpSnap[gv.ID], Limit: int64(gv.MaxConcurrency), Used: g.quota.usage(gv.ID), Quota: gv.TokenQuota,
+			MoneyUsedMicros: g.quota.group(gv.ID).Bill, MoneyQuotaMicros: gv.MoneyQuota}
 		if gl.Limit > 0 {
 			gl.Util = float64(gl.Current) / float64(gl.Limit)
 		}

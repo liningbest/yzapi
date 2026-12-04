@@ -24,7 +24,8 @@ import { EmptyState, FilterBar, FormDrawer, NeutralTag, PageHeader, ProportionBa
 import { useTableQuery } from '@/hooks/useTableQuery';
 import type { UserGroup, UserGroupInput } from '@/types';
 import { PRIMARY, SEMANTIC } from '@/utils/constants';
-import { QUOTA_UNITS, formatNumber, formatTokens, joinQuota, splitQuota } from '@/utils/format';
+import { useSiteStore } from '@/stores/site';
+import { QUOTA_UNITS, formatMoney, formatNumber, formatTokens, joinQuota, splitQuota } from '@/utils/format';
 
 interface Filters {
   q?: string;
@@ -41,6 +42,8 @@ interface FormValues {
   model_group_ids: number[];
   enabled: boolean;
   note?: string;
+  billing_factor: number;
+  money_quota: number;
 }
 
 const DEFAULT_VALUES: FormValues = {
@@ -54,6 +57,8 @@ const DEFAULT_VALUES: FormValues = {
   model_group_ids: [],
   enabled: true,
   note: '',
+  billing_factor: 1,
+  money_quota: 0,
 };
 
 function toFormValues(g: UserGroup): FormValues {
@@ -69,6 +74,8 @@ function toFormValues(g: UserGroup): FormValues {
     model_group_ids: g.model_group_ids ?? [],
     enabled: g.enabled,
     note: g.note,
+    billing_factor: g.billing_factor ?? 1,
+    money_quota: g.money_quota ?? 0,
   };
 }
 
@@ -164,12 +171,15 @@ export default function UserGroups() {
       model_group_ids: v.model_group_ids ?? [],
       enabled: drawer.record?.is_default ? true : v.enabled,
       note: v.note?.trim() ?? '',
+      billing_factor: v.billing_factor ?? 1,
+      money_quota: v.money_quota ?? 0,
     };
     if (drawer.record) updateMut.mutate({ id: drawer.record.id, body });
     else createMut.mutate(body);
   };
 
   const unlimited = t('common:common.unlimited');
+  const currency = useSiteStore((s) => s.currency);
 
   const columns: ColumnsType<UserGroup> = [
     {
@@ -217,6 +227,25 @@ export default function UserGroups() {
         ),
     },
     {
+      title: t('userGroups:billingFactor'),
+      dataIndex: 'billing_factor',
+      width: 100,
+      align: 'right',
+      render: (v: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>×{v ?? 1}</span>,
+    },
+    {
+      title: t('userGroups:moneyQuota'),
+      dataIndex: 'money_quota',
+      width: 120,
+      align: 'right',
+      render: (v: number) =>
+        v > 0 ? (
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v, currency)}</span>
+        ) : (
+          <Typography.Text type="secondary">{unlimited}</Typography.Text>
+        ),
+    },
+    {
       title: t('userGroups:modelGroups'),
       dataIndex: 'model_groups',
       render: (v: UserGroup['model_groups']) =>
@@ -252,6 +281,17 @@ export default function UserGroups() {
           {r.token_quota > 0 ? (
             <div style={{ marginTop: 4 }}>
               <ProportionBar value={v} total={r.token_quota} color={quotaColor(v, r.token_quota)} width={100} />
+            </div>
+          ) : null}
+          <div style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(r.money_used_month ?? 0, currency)}</div>
+          {r.money_quota > 0 ? (
+            <div style={{ marginTop: 4 }}>
+              <ProportionBar
+                value={r.money_used_month ?? 0}
+                total={r.money_quota}
+                color={quotaColor(r.money_used_month ?? 0, r.money_quota)}
+                width={100}
+              />
             </div>
           ) : null}
         </div>
@@ -424,6 +464,22 @@ export default function UserGroups() {
                 />
               </Form.Item>
             </Space.Compact>
+          </Form.Item>
+          <Form.Item
+            name="money_quota"
+            label={t('userGroups:moneyQuota')}
+            extra={t('userGroups:form.moneyQuotaExtra', { currency })}
+            rules={[{ required: true, message: t('common:common.required') }]}
+          >
+            <InputNumber min={0} max={1e9} precision={2} style={{ width: '100%' }} addonBefore={currency === 'USD' ? '$' : '¥'} />
+          </Form.Item>
+          <Form.Item
+            name="billing_factor"
+            label={t('userGroups:billingFactor')}
+            extra={t('userGroups:form.billingFactorExtra')}
+            rules={[{ required: true, message: t('common:common.required') }]}
+          >
+            <InputNumber min={0.01} max={100} step={0.1} precision={4} style={{ width: '100%' }} addonBefore="×" />
           </Form.Item>
           <Form.Item
             name="model_group_ids"

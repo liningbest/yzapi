@@ -79,8 +79,14 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	if err := migrateIdempotencyKeys(db); err != nil {
 		return nil, fmt.Errorf("migrate create idempotency keys: %w", err)
 	}
+	backfillBill := db.Migrator().HasTable(&model.UsageHourly{}) && !db.Migrator().HasColumn(&model.UsageHourly{}, "BillMicros")
 	if err := db.AutoMigrate(model.All()...); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if backfillBill {
+		if err := migrateBillBackfill(db); err != nil {
+			return nil, fmt.Errorf("backfill billed amounts: %w", err)
+		}
 	}
 	if err := migrateModelPriceKey(db); err != nil {
 		return nil, fmt.Errorf("migrate model_prices key: %w", err)
@@ -650,4 +656,19 @@ func migrateCallLogRequestID(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// migrateBillBackfill runs once, when the billed-amount columns first appear (1.0.59):
+// before price coefficients existed every call was charged at cost, so existing logs
+// and rollups get bill = cost with coefficient 1. The statements are idempotent (only
+// rows still without a coefficient / bill are touched), so instances starting at once
+// on PostgreSQL may both run it.
+func migrateBillBackfill(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE call_logs SET bill_micros = cost_micros, bill_factor = 1 WHERE bill_factor = 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)",
+			model.CostLedgerUnverified).Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE usage_hourlies SET bill_micros = COALESCE(cost_micros, 0) WHERE bill_micros = 0").Error
+	})
 }

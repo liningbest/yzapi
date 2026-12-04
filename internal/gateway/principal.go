@@ -27,6 +27,10 @@ type Principal struct {
 	KeyTPM      int64
 	KeyRPM      int
 	GroupID     uint
+	// Per-user billing: coefficient override (0 = the group's) and monthly caps (0 = none).
+	UserFactor     float64
+	UserTokenQuota int64
+	UserMoneyQuota int64
 }
 
 const (
@@ -105,6 +109,7 @@ func (c *keyCache) lookup(raw string) *Principal {
 			// explicit admin disable (k.User.Enabled = false) still revokes access immediately.
 			p.UserEnabled = k.User.Enabled
 			p.GroupID = k.User.GroupID
+			p.UserFactor, p.UserTokenQuota, p.UserMoneyQuota = k.User.BillingFactor, k.User.TokenQuota, k.User.MoneyQuotaMicros
 		}
 		ttl = keyCacheTTL
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {

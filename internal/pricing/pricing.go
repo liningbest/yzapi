@@ -382,6 +382,18 @@ func (s *Service) Display(micros int64) float64 {
 	return amount
 }
 
+// FromDisplay converts an amount in the display currency into ledger micro-units.
+func (s *Service) FromDisplay(amount float64) int64 {
+	if s.Currency() == "CNY" {
+		amount /= s.rate()
+	}
+	micros := math.Round(amount * 1e6)
+	if micros >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(micros)
+}
+
 // Currency is the display currency costs are reported in (CNY or USD).
 func (s *Service) Currency() string {
 	c := strings.ToUpper(s.st.Get().Pricing.Currency)

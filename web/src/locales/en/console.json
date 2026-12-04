@@ -93,8 +93,8 @@
       "completion": "Output tokens",
       "total": "Total tokens",
       "cached": "Cached tokens",
-      "cost": "Est. cost",
-      "costHint": "Estimated from the prices set by the administrator; unpriced models are not counted",
+      "cost": "Charges",
+      "costHint": "What you are billed; unpriced models are not counted",
       "costUnverified": "{{count}} more requests have an unverified cost currency and are not counted"
     },
     "trend": "Token trend",
@@ -110,7 +110,7 @@
       "totalTokens": "Total tokens",
       "cachedTokens": "Cached tokens",
       "proportion": "Share",
-      "cost": "Est. cost"
+      "cost": "Charges"
     },
     "byClient": "By client",
     "byClientHint": "From raw logs, retention window only"
@@ -134,7 +134,7 @@
       "statusCode": "Status",
       "latency": "Latency",
       "time": "Time",
-      "cost": "Est. cost",
+      "cost": "Charges",
       "client": "Client"
     },
     "in": "In",
@@ -157,7 +157,7 @@
       "latency": "Total latency",
       "firstByte": "Upstream headers",
       "error": "Error",
-      "cost": "Est. cost",
+      "cost": "Charges",
       "firstContent": "First content out"
     },
     "empty": "No call records",
@@ -183,7 +183,12 @@
     "modelGroups": "Granted model groups",
     "allModels": "No model group restriction — all models are accessible",
     "dispatchHint": "Requests are dispatched in model-group order; when a model is unavailable the next one is tried automatically",
-    "modelsCount": "{{count}} models"
+    "modelsCount": "{{count}} models",
+    "billed": "billed",
+    "moneyQuota": "Spending limit",
+    "mine": "Mine",
+    "wholeGroup": "Whole group",
+    "dualHint": "Token and spending limits apply together: reaching either pauses calls until the next calendar month. Amounts are what you are billed"
   },
   "guide": {
     "title": "Client setup",

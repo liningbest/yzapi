@@ -57,6 +57,8 @@ type GroupView struct {
 	TokenQuota        int64
 	TokensPerMinute   int64
 	RequestsPerMinute int
+	BillingFactor     float64         // price coefficient (normalized: never 0)
+	MoneyQuota        int64           // monthly billed-amount cap, ledger micros (0 = none)
 	Allowed           map[string]bool // nil = all models allowed
 	ModelGroupNames   map[string]bool
 }
@@ -478,7 +480,8 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 	}
 	for _, g := range groups {
 		gv := &GroupView{ID: g.ID, Name: g.Name, Enabled: g.Enabled, MaxConcurrency: g.MaxConcurrency,
-			KeyMaxConcurrency: g.KeyMaxConcurrency, TokenQuota: g.TokenQuota, TokensPerMinute: g.TokensPerMinute, RequestsPerMinute: g.RequestsPerMinute}
+			KeyMaxConcurrency: g.KeyMaxConcurrency, TokenQuota: g.TokenQuota, TokensPerMinute: g.TokensPerMinute, RequestsPerMinute: g.RequestsPerMinute,
+			BillingFactor: NormalizeFactor(g.BillingFactor), MoneyQuota: g.MoneyQuotaMicros}
 		if len(g.ModelGroups) > 0 {
 			gv.Allowed = map[string]bool{}
 			gv.ModelGroupNames = map[string]bool{}

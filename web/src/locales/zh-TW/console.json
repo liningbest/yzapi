@@ -93,8 +93,8 @@
       "completion": "輸出 Token",
       "total": "總 Token",
       "cached": "快取 Token",
-      "cost": "估算費用",
-      "costHint": "按管理員設定的單價估算，未定價模型不計入",
+      "cost": "費用",
+      "costHint": "依你的計費價統計，未定價模型不計入",
       "costUnverified": "另有 {{count}} 條請求的費用幣種待核實，未計入"
     },
     "trend": "Token 趨勢",
@@ -110,7 +110,7 @@
       "totalTokens": "總 Token",
       "cachedTokens": "快取 Token",
       "proportion": "占比",
-      "cost": "估算費用"
+      "cost": "費用"
     },
     "byClient": "按用戶端",
     "byClientHint": "按明細日誌識別，僅保留期內"
@@ -134,7 +134,7 @@
       "statusCode": "狀態碼",
       "latency": "耗時",
       "time": "時間",
-      "cost": "估算費用",
+      "cost": "費用",
       "client": "用戶端"
     },
     "in": "輸入",
@@ -157,7 +157,7 @@
       "latency": "總耗時",
       "firstByte": "上游回應標頭到達",
       "error": "錯誤訊息",
-      "cost": "估算費用",
+      "cost": "費用",
       "firstContent": "首個正文寫出"
     },
     "empty": "暫無呼叫記錄",
@@ -183,7 +183,12 @@
     "modelGroups": "授權模型組",
     "allModels": "未限制模型組，可存取全部模型",
     "dispatchHint": "請求按模型組內順序派發，前一個模型不可用時自動嘗試下一個",
-    "modelsCount": "{{count}} 個模型"
+    "modelsCount": "{{count}} 個模型",
+    "billed": "已用金額",
+    "moneyQuota": "金額額度",
+    "mine": "我的用量",
+    "wholeGroup": "整個使用者群組",
+    "dualHint": "Token 與金額額度同時生效，任一用完即暫停呼叫，下個自然月自動恢復。金額依計費價統計"
   },
   "guide": {
     "title": "接入指引",

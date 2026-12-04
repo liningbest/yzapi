@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -251,6 +252,16 @@ func (s *Server) displayCost(l *model.CallLog) float64 {
 func (s *Server) fillCost(l *model.CallLog) {
 	l.CostUnverified = l.CostLedger == model.CostLedgerUnverified
 	l.Cost = s.displayCost(l)
+	l.Bill = s.displayBill(l)
+}
+
+// displayBill is a call log's billed amount (cost x coefficient) for display, 0 when the
+// currency is unverified. It is the only amount a user ever sees for their own calls.
+func (s *Server) displayBill(l *model.CallLog) float64 {
+	if l.CostLedger == model.CostLedgerUnverified {
+		return 0
+	}
+	return s.costOut(l.BillMicros)
 }
 
 // ---- price catalog import ----
@@ -563,3 +574,8 @@ func (s *Server) importApply(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"applied": true, "plan_id": si.id, "sha256": si.sha, "origin": si.origin, "options": si.opts, "plan": plan})
 }
+
+// quotaOut renders a stored money quota in the display currency, rounded to cents: the
+// quota is entered in cents and stored in ledger micros, so the conversion round trip
+// must not show as 300.0000024.
+func (s *Server) quotaOut(micros int64) float64 { return math.Round(s.costOut(micros)*100) / 100 }

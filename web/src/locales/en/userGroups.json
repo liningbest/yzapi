@@ -29,8 +29,12 @@
     "enabledExtra": "When disabled, members fall back to the default group; changes take effect immediately",
     "noteMax": "Note must be at most 255 characters",
     "tokensPerMinuteExtra": "0 = unlimited; trailing 60 seconds of actual consumption, 429 with Retry-After when exceeded",
-    "requestsPerMinuteExtra": "0 = unlimited; trailing 60 seconds of requests"
+    "requestsPerMinuteExtra": "0 = unlimited; trailing 60 seconds of requests",
+    "billingFactorExtra": "Billed amount = cost × coefficient, 0.01 – 100 (may be below 1). Applies to later calls only; recorded calls keep theirs. Members never see the coefficient or the cost",
+    "moneyQuotaExtra": "Counted on the billed amount ({{currency}}); 0 means unlimited. Per calendar month, enforced together with the token quota, whichever is reached first. While set, models without a price cannot be called"
   },
   "tokensPerMinute": "Tokens per minute",
-  "requestsPerMinute": "Requests per minute"
+  "requestsPerMinute": "Requests per minute",
+  "billingFactor": "Price coefficient",
+  "moneyQuota": "Spending limit"
 }

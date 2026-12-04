@@ -119,6 +119,13 @@ export default function Usage() {
       icon: <DatabaseOutlined />,
     },
     {
+      key: 'bill',
+      title: t('common:common.bill'),
+      value: s ? formatMoney(s.bill ?? 0, data?.currency) : '-',
+      hint: s ? t('usage:stats.marginHint', { margin: formatMoney(s.margin ?? 0, data?.currency) }) : undefined,
+      icon: <DatabaseOutlined />,
+    },
+    {
       key: 'cached',
       title: t('common:common.cachedTokens'),
       value: stat(s?.cached_tokens),

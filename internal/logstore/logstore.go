@@ -663,6 +663,9 @@ func Aggregate(batch []*model.CallLog) []*model.UsageHourly {
 				acost += a.CostMicros
 			}
 		}
+		if costOK {
+			u.BillMicros += l.BillMicros // the charge is the caller's, booked on the answering account
+		}
 		if rcost := l.CostMicros - acost; costOK && rcost > 0 {
 			u.CostMicros += rcost // cost not attributable to an attempt stays on the answering account
 		}
@@ -703,6 +706,7 @@ func applyRollup(tx *gorm.DB, batch []*model.CallLog) error {
 				"latency_ms":        gorm.Expr("usage_hourlies.latency_ms + ?", u.LatencyMs),
 				"cost_micros":       gorm.Expr("COALESCE(usage_hourlies.cost_micros, 0) + ?", u.CostMicros),
 				"cost_unverified":   gorm.Expr("COALESCE(usage_hourlies.cost_unverified, 0) + ?", u.CostUnverified),
+				"bill_micros":       gorm.Expr("COALESCE(usage_hourlies.bill_micros, 0) + ?", u.BillMicros),
 			}),
 		}).Create(u).Error
 		if err != nil {

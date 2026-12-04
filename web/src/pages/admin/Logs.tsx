@@ -200,6 +200,23 @@ export default function Logs() {
         ),
     },
     {
+      title: t('common:common.bill'),
+      key: 'bill',
+      width: 100,
+      align: 'right',
+      render: (_, r) =>
+        r.cost_unverified || (r.cost_known === false && !(r.bill ?? 0)) ? (
+          <span style={{ color: 'var(--yz-text-secondary)' }}>-</span>
+        ) : (
+          <Tooltip title={r.bill_factor ? `×${r.bill_factor}` : undefined}>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {r.cost_known === false ? '≥ ' : ''}
+              {formatMoney(r.bill ?? 0, currency)}
+            </span>
+          </Tooltip>
+        ),
+    },
+    {
       title: t('common:common.result'),
       dataIndex: 'result',
       width: 110,

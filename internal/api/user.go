@@ -235,6 +235,13 @@ func (s *Server) userGroup(c *gin.Context) {
 	for _, mg := range g.ModelGroups {
 		mgs = append(mgs, gin.H{"id": mg.ID, "name": mg.Name, "type": mg.Type, "models": mg.Models})
 	}
+	gm, um := s.gw.GroupMonth(g.ID), s.gw.UserMonth(u.ID)
+	// Amounts are billed amounts (cost x coefficient) in the display currency; neither
+	// the coefficient nor cost price is shown to users.
 	c.JSON(200, gin.H{"id": g.ID, "name": g.Name, "max_concurrency": g.MaxConcurrency, "key_max_concurrency": g.KeyMaxConcurrency,
-		"token_quota": g.TokenQuota, "tokens_used_month": s.gw.GroupUsage(g.ID), "model_groups": mgs, "is_default": g.IsDefault})
+		"token_quota": g.TokenQuota, "tokens_used_month": gm.Tokens,
+		"money_quota": s.quotaOut(g.MoneyQuotaMicros), "money_used_month": s.costOut(gm.BillMicros),
+		"user_token_quota": u.TokenQuota, "user_tokens_used_month": um.Tokens,
+		"user_money_quota": s.quotaOut(u.MoneyQuotaMicros), "user_money_used_month": s.costOut(um.BillMicros),
+		"currency": s.pricer.Currency(), "model_groups": mgs, "is_default": g.IsDefault})
 }

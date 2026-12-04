@@ -5,8 +5,10 @@ import {
   Avatar,
   Button,
   Card,
+  Divider,
   Form,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Radio,
@@ -33,8 +35,10 @@ import { userGroupsApi, usersApi } from '@/api';
 import { EmptyState, FilterBar, FormDrawer, NeutralTag, PageHeader, RoleTag, StatusDot, TimeCell } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
 import { useAuthStore } from '@/stores/auth';
-import type { AdminUser, Role, UserCreateInput, UserUpdateInput } from '@/types';
+import { useSiteStore } from '@/stores/site';
+import type { AdminUser, Role, UserBillingInput, UserCreateInput, UserUpdateInput } from '@/types';
 import { CHART_PALETTE } from '@/utils/constants';
+import { formatMoney, formatTokens } from '@/utils/format';
 
 interface Filters {
   role?: Role;
@@ -54,6 +58,49 @@ interface ResetFormValues {
 
 const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** Form values -> API: an empty field means 0 (inherit / no cap). */
+function billingBody(v: UserBillingInput): Required<UserBillingInput> {
+  return { billing_factor: v.billing_factor ?? 0, token_quota: v.token_quota ?? 0, money_quota: v.money_quota ?? 0 };
+}
+
+function BillingFields() {
+  const { t } = useTranslation(['users', 'common']);
+  const currency = useSiteStore((s) => s.currency);
+  return (
+    <>
+      <Divider plain orientation="left" style={{ fontSize: 13 }}>
+        {t('users:billing.title')}
+      </Divider>
+      <Form.Item
+        name="billing_factor"
+        label={t('users:billing.factor')}
+        extra={t('users:billing.factorExtra')}
+        rules={[
+          {
+            validator: (_, v?: number | null) =>
+              v == null || v === 0 || (v >= 0.01 && v <= 100) ? Promise.resolve() : Promise.reject(new Error(t('users:billing.factorRange'))),
+          },
+        ]}
+      >
+        <InputNumber min={0} max={100} step={0.1} precision={4} style={{ width: '100%' }} addonBefore="×" placeholder={t('users:billing.inherit')} />
+      </Form.Item>
+      <Form.Item name="token_quota" label={t('users:billing.tokenQuota')} extra={t('users:billing.tokenQuotaExtra')}>
+        <InputNumber min={0} precision={0} style={{ width: '100%' }} placeholder={t('common:common.unlimited')} />
+      </Form.Item>
+      <Form.Item name="money_quota" label={t('users:billing.moneyQuota')} extra={t('users:billing.moneyQuotaExtra', { currency })}>
+        <InputNumber
+          min={0}
+          max={1e9}
+          precision={2}
+          style={{ width: '100%' }}
+          addonBefore={currency === 'USD' ? '$' : '¥'}
+          placeholder={t('common:common.unlimited')}
+        />
+      </Form.Item>
+    </>
+  );
+}
+
 function avatarColor(name: string): string {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
@@ -66,6 +113,7 @@ export default function Users() {
   const qc = useQueryClient();
   const me = useAuthStore((s) => s.user);
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
+  const currency = useSiteStore((s) => s.currency);
 
   const [drawer, setDrawer] = useState<{ open: boolean; record?: AdminUser }>({ open: false });
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
@@ -153,7 +201,7 @@ export default function Users() {
   const submitDrawer = async () => {
     if (drawer.record) {
       const values = await editForm.validateFields();
-      updateMut.mutate({ id: drawer.record.id, body: values });
+      updateMut.mutate({ id: drawer.record.id, body: { ...values, ...billingBody(values) } });
     } else {
       const values = await createForm.validateFields();
       createMut.mutate({
@@ -162,6 +210,7 @@ export default function Users() {
         group_id: values.group_id,
         role: values.role,
         note: values.note,
+        ...billingBody(values),
       });
     }
   };
@@ -208,6 +257,35 @@ export default function Users() {
       width: 120,
       ellipsis: true,
       render: (v: string) => v || '-',
+    },
+    {
+      title: t('users:billing.factor'),
+      dataIndex: 'billing_factor',
+      width: 100,
+      align: 'right',
+      render: (v: number) =>
+        v > 0 ? (
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>×{v}</span>
+        ) : (
+          <Typography.Text type="secondary">{t('users:billing.inherit')}</Typography.Text>
+        ),
+    },
+    {
+      title: t('users:billing.month'),
+      key: 'month',
+      width: 170,
+      render: (_: unknown, r) => (
+        <div style={{ fontVariantNumeric: 'tabular-nums', fontSize: 12, lineHeight: 1.6 }}>
+          <div>
+            {formatTokens(r.tokens_used_month ?? 0)}
+            {r.token_quota > 0 ? <Typography.Text type="secondary"> / {formatTokens(r.token_quota)}</Typography.Text> : null}
+          </div>
+          <div>
+            {formatMoney(r.money_used_month ?? 0, currency)}
+            {r.money_quota > 0 ? <Typography.Text type="secondary"> / {formatMoney(r.money_quota, currency)}</Typography.Text> : null}
+          </div>
+        </div>
+      ),
     },
     {
       title: t('common:common.enabled'),
@@ -425,7 +503,14 @@ export default function Users() {
             form={editForm}
             layout="vertical"
             autoComplete="off"
-            initialValues={{ group_id: editing.group_id, role: editing.role, note: editing.note }}
+            initialValues={{
+              group_id: editing.group_id,
+              role: editing.role,
+              note: editing.note,
+              billing_factor: editing.billing_factor || undefined,
+              token_quota: editing.token_quota || undefined,
+              money_quota: editing.money_quota || undefined,
+            }}
           >
             <Form.Item label={t('common:common.username')}>
               <Input value={editing.username} readOnly disabled />
@@ -456,6 +541,7 @@ export default function Users() {
             <Form.Item name="note" label={t('common:common.note')} rules={[{ max: 255, message: t('users:form.noteMax') }]}>
               <Input.TextArea rows={3} maxLength={255} showCount placeholder={t('common:common.notePlaceholder')} />
             </Form.Item>
+            <BillingFields />
           </Form>
         ) : (
           <Form
@@ -536,6 +622,7 @@ export default function Users() {
             <Form.Item name="note" label={t('common:common.note')} rules={[{ max: 255, message: t('users:form.noteMax') }]}>
               <Input.TextArea rows={3} maxLength={255} showCount placeholder={t('common:common.notePlaceholder')} />
             </Form.Item>
+            <BillingFields />
           </Form>
         )}
       </FormDrawer>

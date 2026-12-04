@@ -31,5 +31,17 @@
     "passwordMismatch": "The two passwords do not match",
     "noteMax": "Note must be at most 255 characters"
   },
-  "mustChangePassword": "Password change required"
+  "mustChangePassword": "Password change required",
+  "billing": {
+    "title": "Billing and limits",
+    "factor": "Price coefficient",
+    "inherit": "Group default",
+    "factorExtra": "Leave empty to use the group's coefficient; a value here applies to this user only, 0.01 – 100 (may be below 1)",
+    "factorRange": "Coefficient must be 0.01 – 100",
+    "tokenQuota": "Personal token quota",
+    "tokenQuotaExtra": "Per calendar month, empty means unlimited; enforced together with the group quota, whichever is reached first",
+    "moneyQuota": "Personal spending limit",
+    "moneyQuotaExtra": "Billed amount ({{currency}}) per calendar month, empty means unlimited; while set, models without a price cannot be called",
+    "month": "This month / limit"
+  }
 }

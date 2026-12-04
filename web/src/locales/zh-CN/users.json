@@ -31,5 +31,17 @@
     "passwordMismatch": "两次输入的密码不一致",
     "noteMax": "备注最多 255 个字符"
   },
-  "mustChangePassword": "待修改密码"
+  "mustChangePassword": "待修改密码",
+  "billing": {
+    "title": "计费与额度",
+    "factor": "价格系数",
+    "inherit": "跟随用户组",
+    "factorExtra": "留空表示跟随用户组的系数；填写后只对该用户生效，范围 0.01 – 100，可低于 1",
+    "factorRange": "系数范围 0.01 – 100",
+    "tokenQuota": "个人 Token 配额",
+    "tokenQuotaExtra": "按自然月统计，留空不限制；与用户组配额同时生效，先到先限",
+    "moneyQuota": "个人金额额度",
+    "moneyQuotaExtra": "按计费金额（{{currency}}）和自然月统计，留空不限制；设置后未配置价格的模型将无法调用",
+    "month": "本月用量 / 额度"
+  }
 }

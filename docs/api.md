@@ -66,7 +66,7 @@
 ## 管理端 `/api/admin/*`（仅 admin）
 
 ### 概览
-- `GET /api/admin/overview/live` → `{active_users, streams, inflight, limit, waiting, queue_size, accounts:[{id,name,provider,priority,current,limit,util,health,cooldown_until,last_error}], groups:[{id,name,current,limit,util,tokens_used,token_quota}]}`
+- `GET /api/admin/overview/live` → `{active_users, streams, inflight, limit, waiting, queue_size, accounts:[{id,name,provider,priority,current,limit,util,health,cooldown_until,last_error}], groups:[{id,name,current,limit,util,tokens_used,token_quota,money_used,money_quota}]}`
 - `GET /api/admin/overview/usage?range=24h` → `{tokens:{total,prompt,completion,cached,cache_rate}, requests:{total,success,failed,fail_rate}, active_users, active_keys, trend:[{time, total_tokens, prompt_tokens, completion_tokens, cached_tokens, requests}]}`
 
 ### 供应商与模型
@@ -101,8 +101,9 @@
 
 ### 用户 `/api/admin/users`
 - `GET ?role=&group_id=&enabled=&q=&page=`；每项为 `user` 对象 + `api_keys_count` + `is_last_admin`（服务端按全部已启用管理员计算，前端据此禁用最后一个管理员的停用 / 降级 / 删除）
-- `POST {username, password, group_id, role:"user"|"admin", note}`
-- `PUT /:id {group_id, role, note}`
+- `POST {username, password, group_id, role:"user"|"admin", note, billing_factor?, token_quota?, money_quota?}`
+- `PUT /:id {group_id, role, note, billing_factor?, token_quota?, money_quota?}`（计费字段省略则不变；`billing_factor` 为 0 表示跟随用户组，否则 0.01 – 100；`token_quota` / `money_quota` 为 0 表示不限，不能为负）
+- 管理端用户对象另带 `billing_factor, token_quota, money_quota, tokens_used_month, money_used_month`（本月数据，金额为计费金额、显示币种）；`/api/auth/me` 不含这些字段
 - `DELETE /:id`
 - `PATCH /:id/enabled {enabled}`
 - `POST /:id/reset-password {password}`
@@ -110,8 +111,8 @@
 唯一管理员保护：对最后一个 admin 的禁用 / 降级 / 删除返回 409 `code:"last_admin"`。
 
 ### 用户组 `/api/admin/user-groups`
-对象：`{id, name, max_concurrency, key_max_concurrency, token_quota, is_default, enabled, note, model_group_ids:[...], model_groups:[{id,name}], members_count, tokens_used_month, created_at}`
-- `GET`、`POST {name,max_concurrency,key_max_concurrency,token_quota,tokens_per_minute,requests_per_minute,model_group_ids[],enabled,note}`、`PUT /:id`、`DELETE /:id`（有成员 409 `has_members`；默认组 409 `is_default`）、`PATCH /:id/enabled`
+对象：`{id, name, max_concurrency, key_max_concurrency, token_quota, billing_factor, money_quota, is_default, enabled, note, model_group_ids:[...], model_groups:[{id,name}], members_count, tokens_used_month, money_used_month, created_at}`
+- `GET`、`POST {name,max_concurrency,key_max_concurrency,token_quota,tokens_per_minute,requests_per_minute,model_group_ids[],enabled,note,billing_factor?,money_quota?}`（`billing_factor` 范围 0.01 – 100，创建时省略为 1、更新时省略不变；`money_quota` 为月度金额额度，显示币种，0 不限）、`PUT /:id`、`DELETE /:id`（有成员 409 `has_members`；默认组 409 `is_default`）、`PATCH /:id/enabled`
 
 ### 智能路由 `/api/admin/route`
 - 样本：`GET /samples?label=&q=&vectorized=true|false&page=`；对象 `{id,label:"simple"|"complex",text,threshold,note,vector_dim,vectorized:bool,created_at}`
@@ -194,6 +195,8 @@
 - 价格行的键 `(provider, pattern)` **唯一**且统一小写存储（唯一索引 `uq_model_prices_key`，升级时先把旧行小写并按上面的优先级去重）；新增 / 修改撞键返回 409 `price_exists`。价格 CRUD 与「恢复内置」在写库后重载运行态失败同样返回 503 `price_reload_failed`。
 - `PUT /api/admin/settings/pricing {currency:"CNY"|"USD", usd_to_cny}`：**显示币种**与汇率。账本固定为美元：人民币单价行按汇率折成美元入账，展示时再按显示币种换算；切换显示币种或汇率只改变展示，历史金额随之整体换算，不会被换标签或混币种累加。`GET /api/public/info`、价目表与用量报表都返回当前 `currency`，价目表另带 `ledger:"USD"`。
 - 费用在每次尝试结束时按当时单价估算并冻结：`call_logs.cost_micros`（美元账本的百万分之一单位，`cost_ledger:"USD"` 标记该行已按账本记账；无标记的旧行由启动迁移与 journal 回放按库来源逐行判定并各处理一次，判定不了的标为 `"unverified"`：原始数值保留在 `cost_micros`，`cost_known=false`，日志的 `cost` 为 0 且 `cost_unverified=true`，小时汇总不计其金额、只计入 `cost_unverified` 条数，用量报表 `summary.cost_unverified` 与各分布项 `cost_unverified` 给出条数；对账结果 `Mismatch` 增加 `log_cost / rollup_cost / log_unverified / rollup_unverified`）、`cost_known`（任一有 Token 的尝试无单价、或任一尝试用量为 unknown / partial，则为 false：此时金额只是已知部分的下限）；小时聚合 `cost_micros` 按尝试账号归属。管理端日志列表 / 详情与用户日志都带按显示币种换算后的 `cost`；用量报表 `summary.cost`、各分布项 `cost`、趋势点 `cost` 以及 `currency`；概览 `cost.total`。输入 Token 分三段计价：缓存读（`cached_tokens`，缓存价）、缓存写（`cache_write_tokens`，来自 Anthropic `cache_creation_input_tokens`，按 `cache_write_per_m`，该行没填则按输入价）、其余按输入价。单价修改后不回溯历史记录。
+- **价格系数与计费金额**：每次调用在记账时把 `bill_micros = round(cost_micros × 系数)` 与当时的系数 `bill_factor` 一起冻结在 `call_logs` 上（之后改系数不影响已记录的调用；异步任务按**创建时**的系数在终态结算），小时汇总增加 `bill_micros`。系数取用户的 `billing_factor`（非 0 时），否则取用户组的 `billing_factor`（默认 1，范围 0.01 – 100，保留 4 位小数，可低于 1）。**用户侧只看到计费金额**：`/api/user/logs` 的 `cost`、`/api/user/usage` 的 `summary.cost` / 各分布项与趋势点 `cost`、`/api/user/group` 的金额都是计费金额，不返回成本、系数与毛利；管理端日志额外带 `bill`（显示币种）与 `bill_factor`，管理端用量报表 `summary` 与各分布项带 `bill`、`margin`（计费 − 成本），趋势点带 `bill`，概览 `cost` 带 `bill`、`margin`。升级到 1.0.59 时一次性把旧记录回填为 `bill = cost`、系数 1（币种待核实的旧记录除外）。
+- **金额额度与 Token 额度双控制**：用户组与单个用户都可设月度 Token 配额（`token_quota`）与金额额度（`money_quota`，按计费金额、以显示币种输入与返回，账本内以美元百万分之一存为 `money_quota_micros`；修改汇率后，以人民币表示的额度会随汇率变化）。四项同时生效、先到先限，按自然月统计：用户 Token 用完 429 `user_quota_exceeded`，用户金额用完 429 `user_money_quota_exceeded`，组 Token 用完 429 `quota_exceeded`，组金额用完 429 `money_quota_exceeded`。用户或其用户组设有金额额度时，不会调用没有配置价格的上游模型（没有可用的有价账号时返回 403 `model_unpriced`），以免产生无法计入额度的消耗。用量在请求结束时记账，并发请求与异步任务（终态才结算）可能让最后一笔略微超出额度。
 
 ### 备份与还原 `/api/admin/backups`
 - 备份包是 tar.gz：`manifest.json`（`format:1`、`app_version`、`created_at`、`db_driver:"sqlite"`、`files` 每个文件的 SHA-256）加 `data/db/yzapi.db`、`data/journal/*`、`data/security/credential.key`（上游 Key 的加密密钥）与 `jwt.key`。一致性：先把 journal 与密钥复制成私有副本（边复制边算校验和），再用 `VACUUM INTO` 对运行中的数据库取快照，归档只写这些副本；计量写入器在每次提交的同一事务里把"journal 代次:已提交偏移"记入数据库（设置表 `journal_state`，不进配置快照），数据库快照因此自带精确的重放边界；包内检查点取快照里的边界（截到副本最后一个完整行），边界之前的记录已在快照里、还原后不重放，之后的记录还原时补回。复制 journal 与读取代次在同一把轮转锁下进行；若代次在复制与快照之间变化，说明副本已被轮转掉（轮转只在全部提交后发生），整份副本按已提交处理。没有记录边界的旧数据库检查点为 `0`，依赖 `request_id` 去重。因此备份开始前已落盘的计量恰好恢复一份，保留期已清理原始明细的历史记录不会被再次计入小时汇总，打包期间的追加、提交、检查点推进与轮转都不影响已归档的字节。**只支持默认路径的内嵌 SQLite**（数据目录下 `data/db/yzapi.db`）：PostgreSQL 或通过 `YZAPI_DB_DSN` 指定了自定义 SQLite 路径时，列表返回 `supported:false` 与 `unsupported_reason`，创建、还原、开启自动备份与命令行还原都返回 400 `backup_unsupported`；请用 `pg_dump` 或自行备份该数据库文件，并单独保存 `data/security`。备份包含全部上游 Key 的解密材料，下载与保管按密钥对待。
@@ -212,4 +215,4 @@
 - `PUT /api/user/keys/:id` 同 POST 字段；`PATCH /api/user/keys/:id/enabled {enabled}`；`DELETE /api/user/keys/:id`
 - `GET /api/user/usage?api_key_id=&model=&api_type=&range=&from=&to=&group_by=` → 同管理端用量结构（仅含 by_model / by_api_key / by_provider）
 - `GET /api/user/logs?api_key_id=&model=&result=&range=&q=&page=` → 同调用日志对象（脱敏，不含账号信息）
-- `GET /api/user/group` → `{id,name,max_concurrency,key_max_concurrency,token_quota,tokens_used_month,model_groups:[{id,name,models[]}]}`
+- `GET /api/user/group` → `{id,name,max_concurrency,key_max_concurrency,token_quota,tokens_used_month,money_quota,money_used_month,user_token_quota,user_tokens_used_month,user_money_quota,user_money_used_month,currency,model_groups:[{id,name,models[]}]}`（金额均为计费金额、显示币种；`user_*` 为本人的额度与本月用量）

@@ -37,6 +37,7 @@ type usageRow struct {
 	LatencyMs        int64
 	CostMicros       int64
 	CostUnverified   int64
+	BillMicros       int64
 }
 
 type dist struct {
@@ -51,7 +52,21 @@ type dist struct {
 	UnknownUsage     int64  `json:"unknown_usage"`
 	CostUnverified   int64  `json:"cost_unverified"` // requests whose cost currency is unverified (excluded from cost)
 	costMicros       int64
-	Cost             float64 `json:"cost"` // display currency
+	billMicros       int64
+	Cost             float64 `json:"cost"` // display currency; for a user's own report this is the billed amount
+	// Admin reports only: billed amount (cost x coefficient) and margin (bill - cost).
+	Bill   float64 `json:"bill,omitempty"`
+	Margin float64 `json:"margin,omitempty"`
+}
+
+// setMoney fills the display amounts. billed (a user's own report) shows the billed
+// amount as "cost" and nothing else, so cost price and coefficient never reach users.
+func (d *dist) setMoney(s *Server, billed bool) {
+	if billed {
+		d.Cost = s.costOut(d.billMicros)
+		return
+	}
+	d.Cost, d.Bill, d.Margin = s.costOut(d.costMicros), s.costOut(d.billMicros), s.costOut(d.billMicros-d.costMicros)
 }
 
 type trendPoint struct {
@@ -64,6 +79,7 @@ type trendPoint struct {
 	CompletionTokens int64            `json:"completion_tokens"`
 	CachedTokens     int64            `json:"cached_tokens"`
 	Cost             float64          `json:"cost"`
+	Bill             float64          `json:"bill,omitempty"` // admin reports only
 	Series           map[string]int64 `json:"series"`
 }
 
@@ -154,10 +170,12 @@ func (s *Server) clientDist(c *gin.Context, scopedUser uint, from, to time.Time)
 		PromptTokens int64
 		CompTokens   int64
 		CostMicros   int64
+		BillMicros   int64
 		Unverified   int64
 	}
 	q.Select("client, COUNT(*) AS requests, SUM(total_tokens) AS total_tokens, SUM(cached_tokens) AS cached_tokens, SUM(prompt_tokens) AS prompt_tokens, SUM(completion_tokens) AS comp_tokens, " +
 		"SUM(CASE WHEN cost_ledger = '" + model.CostLedgerUnverified + "' THEN 0 ELSE cost_micros END) AS cost_micros, " +
+		"SUM(CASE WHEN cost_ledger = '" + model.CostLedgerUnverified + "' THEN 0 ELSE bill_micros END) AS bill_micros, " +
 		"SUM(CASE WHEN cost_ledger = '" + model.CostLedgerUnverified + "' THEN 1 ELSE 0 END) AS unverified").
 		Group("client").Order("requests DESC").Scan(&rows)
 	out := make([]*dist, 0, len(rows))
@@ -166,8 +184,10 @@ func (s *Server) clientDist(c *gin.Context, scopedUser uint, from, to time.Time)
 		if name == "" {
 			name = "unknown"
 		}
-		out = append(out, &dist{Key: name, Name: name, Requests: r.Requests, TotalTokens: r.TotalTokens, CachedTokens: r.CachedTokens,
-			PromptTokens: r.PromptTokens, CompletionTokens: r.CompTokens, CostUnverified: r.Unverified, costMicros: r.CostMicros, Cost: s.costOut(r.CostMicros)})
+		d := &dist{Key: name, Name: name, Requests: r.Requests, TotalTokens: r.TotalTokens, CachedTokens: r.CachedTokens,
+			PromptTokens: r.PromptTokens, CompletionTokens: r.CompTokens, CostUnverified: r.Unverified, costMicros: r.CostMicros, billMicros: r.BillMicros}
+		d.setMoney(s, scopedUser != 0)
+		out = append(out, d)
 	}
 	return out
 }
@@ -180,6 +200,7 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time
 	}
 	nm := s.loadNames()
 	groupBy := c.DefaultQuery("group_by", "model")
+	billed := scopedUser != 0 // a user's own report: amounts are what they are charged
 	byDay := to.Sub(from) > 48*time.Hour
 
 	summary := dist{}
@@ -202,7 +223,8 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time
 		d.UnknownUsage += r.UnknownUsage
 		d.CostUnverified += r.CostUnverified
 		d.costMicros += r.CostMicros
-		d.Cost = s.costOut(d.costMicros)
+		d.billMicros += r.BillMicros
+		d.setMoney(s, billed)
 	}
 	for i := range rows {
 		r := &rows[i]
@@ -214,6 +236,7 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time
 		summary.UnknownUsage += r.UnknownUsage
 		summary.CostUnverified += r.CostUnverified
 		summary.costMicros += r.CostMicros
+		summary.billMicros += r.BillMicros
 
 		bucket := r.Hour
 		if byDay {
@@ -232,7 +255,12 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time
 		tp.PromptTokens += r.PromptTokens
 		tp.CompletionTokens += r.CompletionTokens
 		tp.CachedTokens += r.CachedTokens
-		tp.Cost += s.costOut(r.CostMicros)
+		if billed {
+			tp.Cost += s.costOut(r.BillMicros)
+		} else {
+			tp.Cost += s.costOut(r.CostMicros)
+			tp.Bill += s.costOut(r.BillMicros)
+		}
 		sk := r.RequestModel
 		if groupBy == "api_key" {
 			sk = nameOr(nm.keys, r.APIKeyID, "(已删除)")
@@ -287,10 +315,15 @@ func (s *Server) usageReport(c *gin.Context, scopedUser uint, from, to time.Time
 		success += r.Success
 		failed += r.Failed
 	}
+	summary.setMoney(s, billed)
+	sum := gin.H{"requests": summary.Requests, "success": success, "failed": failed, "prompt_tokens": summary.PromptTokens,
+		"completion_tokens": summary.CompletionTokens, "total_tokens": summary.TotalTokens, "cached_tokens": summary.CachedTokens,
+		"unknown_usage": summary.UnknownUsage, "cost": summary.Cost, "cost_unverified": summary.CostUnverified}
+	if !billed {
+		sum["bill"], sum["margin"] = summary.Bill, summary.Margin
+	}
 	return gin.H{
-		"summary": gin.H{"requests": summary.Requests, "success": success, "failed": failed, "prompt_tokens": summary.PromptTokens,
-			"completion_tokens": summary.CompletionTokens, "total_tokens": summary.TotalTokens, "cached_tokens": summary.CachedTokens,
-			"unknown_usage": summary.UnknownUsage, "cost": s.costOut(summary.costMicros), "cost_unverified": summary.CostUnverified},
+		"summary":        sum,
 		"currency":       s.pricer.Currency(),
 		"trend":          tl,
 		"by_provider":    toList("provider"),
@@ -338,7 +371,14 @@ func (s *Server) userUsage(c *gin.Context) {
 
 // ---- overview ----
 
-func (s *Server) overviewLive(c *gin.Context) { c.JSON(200, s.gw.Live()) }
+func (s *Server) overviewLive(c *gin.Context) {
+	ls := s.gw.Live()
+	for i := range ls.Groups {
+		g := &ls.Groups[i]
+		g.MoneyUsed, g.MoneyQuota = s.costOut(g.MoneyUsedMicros), s.quotaOut(g.MoneyQuotaMicros)
+	}
+	c.JSON(200, ls)
+}
 
 func (s *Server) overviewUsage(c *gin.Context) {
 	if c.Query("range") == "" {
@@ -371,7 +411,7 @@ func (s *Server) overviewUsage(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{
 		"tokens":       gin.H{"total": total, "prompt": sum["prompt_tokens"], "completion": sum["completion_tokens"], "cached": cached, "cache_rate": cacheRate},
-		"cost":         gin.H{"total": sum["cost"], "currency": rep["currency"]},
+		"cost":         gin.H{"total": sum["cost"], "bill": sum["bill"], "margin": sum["margin"], "currency": rep["currency"]},
 		"requests":     gin.H{"total": reqs, "success": sum["success"], "failed": failed, "fail_rate": failRate},
 		"active_users": activeUsers,
 		"active_keys":  activeKeys,

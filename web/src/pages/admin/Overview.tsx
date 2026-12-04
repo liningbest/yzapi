@@ -401,6 +401,14 @@ export default function Overview() {
           <StatCard
             title={t('common:common.cost')}
             value={usageData ? formatMoney(usageData.cost?.total, usageData.cost?.currency) : '-'}
+            hint={
+              usageData
+                ? t('overview:usage.billHint', {
+                    bill: formatMoney(usageData.cost?.bill ?? 0, usageData.cost?.currency),
+                    margin: formatMoney(usageData.cost?.margin ?? 0, usageData.cost?.currency),
+                  })
+                : undefined
+            }
             icon={<DatabaseOutlined />}
             loading={usage.isLoading}
           />

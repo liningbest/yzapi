@@ -29,8 +29,12 @@
     "enabledExtra": "停用後成員將回落到預設群組；設定變更即時生效",
     "noteMax": "備註最多 255 個字元",
     "tokensPerMinuteExtra": "0 表示不限制；按最近 60 秒實際消耗統計，超出後回傳 429 並帶 Retry-After",
-    "requestsPerMinuteExtra": "0 表示不限制；按最近 60 秒請求數統計"
+    "requestsPerMinuteExtra": "0 表示不限制；按最近 60 秒請求數統計",
+    "billingFactorExtra": "計費金額 = 成本 × 係數，範圍 0.01 – 100，可低於 1；只影響之後的呼叫，已記錄的不變。使用者本人看不到係數與成本",
+    "moneyQuotaExtra": "依計費金額（{{currency}}）統計，0 表示不限制；依自然月統計，與 Token 配額同時生效，先到先限。設定後未設定價格的模型將無法呼叫"
   },
   "tokensPerMinute": "每分鐘 Token 上限",
-  "requestsPerMinute": "每分鐘請求上限"
+  "requestsPerMinute": "每分鐘請求上限",
+  "billingFactor": "價格係數",
+  "moneyQuota": "金額額度"
 }

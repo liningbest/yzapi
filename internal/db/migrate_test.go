@@ -1,6 +1,7 @@
 package db
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -8,6 +9,7 @@ import (
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 
+	"yzapi/internal/config"
 	"yzapi/internal/model"
 )
 
@@ -88,4 +90,49 @@ func TestMigrateUsageHourlyAttemptsFillsNulls(t *testing.T) {
 	if nulls != 0 {
 		t.Fatalf("%d NULL attempts remain", nulls)
 	}
+}
+
+// Upgrading to billed amounts (1.0.59): rows written before coefficients existed were
+// charged at cost, so the first start fills bill = cost (coefficient 1) on logs and
+// rollups; unverified-currency logs are left out; a second start changes nothing.
+func TestMigrateBillBackfill(t *testing.T) {
+	cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"ALTER TABLE usage_hourlies DROP COLUMN bill_micros",
+		"ALTER TABLE call_logs DROP COLUMN bill_micros",
+		"ALTER TABLE call_logs DROP COLUMN bill_factor",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Exec("INSERT INTO call_logs (request_id, cost_micros, cost_ledger, created_at) VALUES ('a', 700, 'USD', CURRENT_TIMESTAMP), ('b', 900, 'unverified', CURRENT_TIMESTAMP)")
+	db.Exec("INSERT INTO usage_hourlies (hour, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, requests, success, failed, prompt_tokens, completion_tokens, total_tokens, cached_tokens, unknown_usage, latency_ms, attempts, cost_micros) VALUES ('2026-09-01 10:00:00', 1, 1, 0, 2, 'openai', 'm', '', 'text', 1, 1, 0, 5, 0, 5, 0, 0, 0, 1, 700)")
+	sqlDB, _ := db.DB()
+	sqlDB.Close()
+
+	check := func() {
+		t.Helper()
+		db, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { s, _ := db.DB(); s.Close() }()
+		var ls []model.CallLog
+		db.Order("request_id").Find(&ls)
+		if len(ls) != 2 || ls[0].BillMicros != 700 || ls[0].BillFactor != 1 || ls[1].BillMicros != 0 || ls[1].BillFactor != 0 {
+			t.Fatalf("logs %+v", ls)
+		}
+		var h model.UsageHourly
+		db.First(&h)
+		if h.BillMicros != 700 {
+			t.Fatalf("rollup bill %d", h.BillMicros)
+		}
+	}
+	check()
+	check()
 }

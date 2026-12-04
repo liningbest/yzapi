@@ -29,8 +29,12 @@
     "enabledExtra": "禁用后成员将回落到默认组；配置改动即时生效",
     "noteMax": "备注最多 255 个字符",
     "tokensPerMinuteExtra": "0 表示不限制；按最近 60 秒实际消耗统计，超出后返回 429 并带 Retry-After",
-    "requestsPerMinuteExtra": "0 表示不限制；按最近 60 秒请求数统计"
+    "requestsPerMinuteExtra": "0 表示不限制；按最近 60 秒请求数统计",
+    "billingFactorExtra": "计费金额 = 成本 × 系数，范围 0.01 – 100，可低于 1；只影响之后的调用，已记录的不变。用户本人看不到系数和成本",
+    "moneyQuotaExtra": "按计费金额（{{currency}}）统计，0 表示不限制；按自然月统计，与 Token 配额同时生效，先到先限。设置后未配置价格的模型将无法调用"
   },
   "tokensPerMinute": "每分钟 Token 上限",
-  "requestsPerMinute": "每分钟请求上限"
+  "requestsPerMinute": "每分钟请求上限",
+  "billingFactor": "价格系数",
+  "moneyQuota": "金额额度"
 }

@@ -150,6 +150,19 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
                 formatMoney(log.cost ?? 0, currency)
               )}
             </Descriptions.Item>
+            <Descriptions.Item label={t('common:common.bill')}>
+              {log.cost_unverified ? (
+                '-'
+              ) : (
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {log.cost_known === false ? '≥ ' : ''}
+                  {formatMoney(log.bill ?? 0, currency)}
+                  {log.bill_factor ? (
+                    <span style={{ color: 'var(--yz-text-secondary)', marginLeft: 6 }}>×{log.bill_factor}</span>
+                  ) : null}
+                </span>
+              )}
+            </Descriptions.Item>
             <Descriptions.Item label={t('common:common.totalLatency')}>{formatMs(log.latency_ms)}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.upstreamLatency')}>{formatMs(log.upstream_latency_ms)}</Descriptions.Item>
             <Descriptions.Item label={t('logs:detail.queueWait')}>

@@ -33,7 +33,7 @@ It is tuned for **coding tools**: Claude Code, Codex, OpenCode, Gemini CLI, Clin
 
 - **Configure once.** Members remember one URL and one key. Providers, key rotation and model retirements never touch the client.
 - **See the cost.** Every call freezes its cost at the price in effect; reports break it down by user, group, model, provider and client. A built-in price table can be synced from LiteLLM and other sources.
-- **Enforce limits.** Group concurrency, per-key concurrency, requests and tokens per minute, monthly token quota, key expiry and model allow-lists.
+- **Enforce limits.** Group concurrency, per-key concurrency, requests and tokens per minute, monthly token and spending limits per group and per user, key expiry and model allow-lists.
 - **Fail over fast.** Ordered model groups, account health with cooldown and half-open probes, priority plus weight for canary traffic.
 - **Never lose a count.** A local journal is written before the database, replayed on restart, deduplicated, and hourly rollups can be rebuilt and reconciled from the detail rows.
 - **Stay compliant.** Multi-pattern keyword matching plus semantic sample matching, block or audit-only policy groups, optional Elasticsearch body archiving.
@@ -46,7 +46,7 @@ It is tuned for **coding tools**: Claude Code, Codex, OpenCode, Gemini CLI, Clin
 | Protocol conversion | OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini converted pairwise, including streaming, tool calls, images, thinking content and budget mapping; same-protocol requests pass through untouched |
 | Account pool | 29 built-in provider presets, several Chinese providers with dedicated Anthropic-compatible endpoints; model mapping, model discovery, priority, weight, concurrency cap, health, cooldown, half-open probe, cache-hit self check |
 | Model groups | Ordered failover; the group name can be used as the model name |
-| Users and groups | Seats, group concurrency, per-key concurrency, per-minute request and token limits, monthly token quota, authorised model groups; key expiry and model allow-list |
+| Users and groups | Seats, group concurrency, per-key concurrency, per-minute request and token limits, monthly token quota and spending limit (per group and per user), price coefficient, authorised model groups; key expiry and model allow-list |
 | Smart routing | Virtual model name (default `yz-auto`); context rules, local rules and vector similarity; sample management, decision preview, decision log |
 | Compliance | Keyword matching (Aho-Corasick) plus semantic audit samples; policy groups with block / audit-only and risk levels; audit log; fails closed when rules cannot be loaded |
 | Pricing | Built-in reference prices; preview-then-apply sync from LiteLLM, EasyCLIProxyAPI, any URL or an uploaded file; separate cache-read and cache-write prices; USD ledger with switchable display currency |

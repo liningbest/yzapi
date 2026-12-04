@@ -100,7 +100,7 @@ func (s *Server) listUsers(c *gin.Context) {
 	admins := s.adminCount(s.db)
 	out := make([]gin.H, 0, len(rows))
 	for i := range rows {
-		v := userView(&rows[i])
+		v := s.adminUserView(&rows[i])
 		v["api_keys_count"] = cm[rows[i].ID]
 		v["is_last_admin"] = rows[i].Role == model.RoleAdmin && rows[i].Enabled && admins <= 1
 		out = append(out, v)
@@ -118,7 +118,7 @@ func (s *Server) getUser(c *gin.Context) {
 		notFound(c)
 		return
 	}
-	c.JSON(200, userView(&u))
+	c.JSON(200, s.adminUserView(&u))
 }
 
 func (s *Server) resolveGroup(id uint) (uint, string) {
@@ -146,6 +146,7 @@ func (s *Server) createUser(c *gin.Context) {
 		GroupID  uint   `json:"group_id"`
 		Role     string `json:"role"`
 		Note     string `json:"note"`
+		userBillingIn
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
@@ -172,18 +173,32 @@ func (s *Server) createUser(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	if msg := in.check(); msg != "" {
+		badRequest(c, msg)
+		return
+	}
 	h, err := crypto.HashPassword(in.Password)
 	if err != nil {
 		serverError(c, err)
 		return
 	}
 	u := model.User{Username: in.Username, PasswordHash: h, Role: in.Role, GroupID: gid, Enabled: true, MustChangePassword: true, Note: in.Note}
+	in.apply(s, func(col string, v any) {
+		switch col {
+		case "billing_factor":
+			u.BillingFactor = v.(float64)
+		case "token_quota":
+			u.TokenQuota = v.(int64)
+		case "money_quota_micros":
+			u.MoneyQuotaMicros = v.(int64)
+		}
+	})
 	if err := s.db.Create(&u).Error; err != nil {
 		conflictOrServerError(c, err, "用户名已存在")
 		return
 	}
 	s.db.Preload("Group").First(&u, u.ID)
-	c.JSON(200, userView(&u))
+	c.JSON(200, s.adminUserView(&u))
 }
 
 func (s *Server) updateUser(c *gin.Context) {
@@ -200,12 +215,18 @@ func (s *Server) updateUser(c *gin.Context) {
 		GroupID *uint   `json:"group_id"`
 		Role    *string `json:"role"`
 		Note    *string `json:"note"`
+		userBillingIn
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
 		return
 	}
+	if msg := in.check(); msg != "" {
+		badRequest(c, msg)
+		return
+	}
 	upd := map[string]any{}
+	in.apply(s, func(col string, v any) { upd[col] = v })
 	if in.GroupID != nil {
 		gid, msg := s.resolveGroup(*in.GroupID)
 		if msg != "" {
@@ -248,7 +269,7 @@ func (s *Server) updateUser(c *gin.Context) {
 	s.auth.invalidate(u.ID)
 	s.gw.InvalidateKeys()
 	s.db.Preload("Group").First(&u, id)
-	c.JSON(200, userView(&u))
+	c.JSON(200, s.adminUserView(&u))
 }
 
 func (s *Server) deleteUser(c *gin.Context) {
@@ -382,4 +403,48 @@ func (s *Server) unlockUser(c *gin.Context) {
 	s.auth.invalidate(id)
 	s.gw.InvalidateKeys()
 	c.JSON(200, gin.H{})
+}
+
+// userBillingIn is the per-user billing part of the admin user forms; omitted fields
+// are left unchanged.
+type userBillingIn struct {
+	BillingFactor *float64 `json:"billing_factor"` // 0 = inherit the group's, else 0.01-100
+	TokenQuota    *int64   `json:"token_quota"`    // monthly tokens, 0 = none
+	MoneyQuota    *float64 `json:"money_quota"`    // monthly billed amount in the display currency, 0 = none
+}
+
+func (in *userBillingIn) check() string {
+	if msg := checkFactor(in.BillingFactor, true); msg != "" {
+		return msg
+	}
+	if in.TokenQuota != nil && *in.TokenQuota < 0 {
+		return "Token 配额不能为负数"
+	}
+	return checkMoneyQuota(in.MoneyQuota)
+}
+
+func (in *userBillingIn) apply(s *Server, set func(col string, v any)) {
+	if in.BillingFactor != nil {
+		set("billing_factor", *in.BillingFactor)
+	}
+	if in.TokenQuota != nil {
+		set("token_quota", *in.TokenQuota)
+	}
+	if in.MoneyQuota != nil {
+		set("money_quota_micros", s.pricer.FromDisplay(*in.MoneyQuota))
+	}
+}
+
+// adminUserView adds what only admins see: the user's coefficient, own monthly caps
+// and this month's consumption (cost-side figures stay out of userView, which users
+// get for themselves).
+func (s *Server) adminUserView(u *model.User) gin.H {
+	v := userView(u)
+	mu := s.gw.UserMonth(u.ID)
+	v["billing_factor"] = u.BillingFactor
+	v["token_quota"] = u.TokenQuota
+	v["money_quota"] = s.quotaOut(u.MoneyQuotaMicros)
+	v["tokens_used_month"] = mu.Tokens
+	v["money_used_month"] = s.costOut(mu.BillMicros)
+	return v
 }

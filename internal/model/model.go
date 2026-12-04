@@ -128,9 +128,15 @@ type User struct {
 	MustChangePassword bool       `json:"must_change_password"`
 	SessionVersion     int        `json:"-"`
 	Note               string     `gorm:"size:255" json:"note"`
-	LastLoginAt        *time.Time `json:"last_login_at"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	// BillingFactor overrides the group's price coefficient for this user (0 = inherit).
+	BillingFactor float64 `gorm:"not null;default:0" json:"billing_factor"`
+	// Monthly per-user limits on top of the group's (0 = none). MoneyQuotaMicros is in
+	// the ledger currency (USD micros) of the billed amount; the API converts.
+	TokenQuota       int64      `gorm:"not null;default:0" json:"token_quota"`
+	MoneyQuotaMicros int64      `gorm:"not null;default:0" json:"money_quota_micros"`
+	LastLoginAt      *time.Time `json:"last_login_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type UserGroup struct {
@@ -141,14 +147,20 @@ type UserGroup struct {
 	TokenQuota        int64  `json:"token_quota"`
 	// Trailing-60s rate limits for the whole group (0 = unlimited). Tokens are counted
 	// when a request finishes, so a burst is admitted until the window fills.
-	TokensPerMinute   int64        `gorm:"not null;default:0" json:"tokens_per_minute"`
-	RequestsPerMinute int          `gorm:"not null;default:0" json:"requests_per_minute"`
-	IsDefault         bool         `gorm:"index" json:"is_default"`
-	Enabled           bool         `gorm:"default:true" json:"enabled"`
-	Note              string       `gorm:"size:255" json:"note"`
-	ModelGroups       []ModelGroup `gorm:"many2many:user_group_model_groups" json:"model_groups,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
+	TokensPerMinute   int64 `gorm:"not null;default:0" json:"tokens_per_minute"`
+	RequestsPerMinute int   `gorm:"not null;default:0" json:"requests_per_minute"`
+	// BillingFactor multiplies cost into the billed amount members are charged
+	// (0.01-100; 0 on rows from before the field means 1).
+	BillingFactor float64 `gorm:"not null;default:1" json:"billing_factor"`
+	// MoneyQuotaMicros caps the group's billed amount per calendar month, in the ledger
+	// currency (USD micros); 0 = none.
+	MoneyQuotaMicros int64        `gorm:"not null;default:0" json:"money_quota_micros"`
+	IsDefault        bool         `gorm:"index" json:"is_default"`
+	Enabled          bool         `gorm:"default:true" json:"enabled"`
+	Note             string       `gorm:"size:255" json:"note"`
+	ModelGroups      []ModelGroup `gorm:"many2many:user_group_model_groups" json:"model_groups,omitempty"`
+	CreatedAt        time.Time    `json:"created_at"`
+	UpdatedAt        time.Time    `json:"updated_at"`
 }
 
 type ModelGroup struct {
@@ -293,8 +305,13 @@ type CallLog struct {
 	// builds in their then-display currency, which the startup migration and the journal
 	// replay convert exactly once.
 	CostLedger string `gorm:"size:8" json:"cost_ledger,omitempty"`
+	// BillMicros is the amount charged to the caller: CostMicros x BillFactor, both
+	// frozen at record time (same ledger as CostMicros; meaningful when CostKnown).
+	BillMicros int64   `gorm:"not null;default:0" json:"bill_micros"`
+	BillFactor float64 `gorm:"not null;default:0" json:"bill_factor"`
 	// Cost is CostMicros in the display currency, filled by the API (not stored).
 	Cost           float64   `gorm:"-" json:"cost"`
+	Bill           float64   `gorm:"-" json:"bill"`            // BillMicros in the display currency, filled by the API
 	CostUnverified bool      `gorm:"-" json:"cost_unverified"` // the row's currency is unverified: Cost is 0 and the amount is counted nowhere
 	Error          string    `gorm:"size:1024" json:"error"`
 	Attempts       JSON      `gorm:"type:text" json:"attempts"`
@@ -331,8 +348,9 @@ type UsageHourly struct {
 	CachedTokens     int64 `json:"cached_tokens"`
 	UnknownUsage     int64 `json:"unknown_usage"` // requests whose usage is partial or unknown
 	LatencyMs        int64 `json:"latency_ms"`
-	CostMicros       int64 `gorm:"not null;default:0" json:"cost_micros"`     // ledger currency (USD); booked like tokens: on the attempt's account
-	CostUnverified   int64 `gorm:"not null;default:0" json:"cost_unverified"` // requests whose cost currency is unverified (their amounts are excluded from CostMicros)
+	CostMicros       int64 `gorm:"not null;default:0" json:"cost_micros"` // ledger currency (USD); booked like tokens: on the attempt's account
+	CostUnverified   int64 `gorm:"not null;default:0" json:"cost_unverified"`
+	BillMicros       int64 `gorm:"not null;default:0" json:"bill_micros"` // billed amount (cost x coefficient), same ledger and booking as CostMicros // requests whose cost currency is unverified (their amounts are excluded from CostMicros)
 }
 
 // ConfigSnapshot is a point-in-time copy of the routing configuration (accounts with
@@ -517,6 +535,8 @@ type CustomTask struct {
 	APIKeyID      uint   `gorm:"not null" json:"api_key_id"`
 	APIKeyName    string `gorm:"size:64" json:"api_key_name"`
 	Username      string `gorm:"size:64" json:"username"`
+	// BillFactor is the caller's price coefficient frozen when the task was created.
+	BillFactor float64 `gorm:"not null;default:0" json:"bill_factor"`
 
 	BillingState     string     `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
 	BillRequestID    string     `gorm:"size:40" json:"bill_request_id"`

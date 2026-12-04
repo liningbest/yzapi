@@ -32,6 +32,7 @@
     "activeKeys": "API keys",
     "trend": "Token trend",
     "trendEmpty": "No trend data",
-    "trendEmptyHint": "No requests were recorded in the selected time range."
+    "trendEmptyHint": "No requests were recorded in the selected time range.",
+    "billHint": "Billed {{bill}} · margin {{margin}}"
   }
 }

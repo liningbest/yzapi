@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -53,6 +54,10 @@ type request struct {
 	wrote    bool
 	capture  *capWriter
 	reserved int64 // body memory reserved from the budget
+
+	factor       float64     // price coefficient frozen for this call (set in prepare)
+	limits       quotaLimits // monthly caps applying to the caller
+	skipUnpriced bool        // a candidate account was skipped for lacking a price
 }
 
 func (g *Gateway) newRequest(w http.ResponseWriter, r *http.Request, proto string) *request {
@@ -133,6 +138,7 @@ func (g *Gateway) finish(req *request) {
 		g.Metrics.Tokens.With(metrics.Label("kind", "cached")).Add(l.CachedTokens)
 	}
 	g.priceAttempts(req)
+	applyBill(l, req.factor)
 	if len(req.attempts) > 0 {
 		b, _ := json.Marshal(req.attempts)
 		l.Attempts = model.JSON(b)
@@ -143,8 +149,10 @@ func (g *Gateway) finish(req *request) {
 	if req.group != nil {
 		l.GroupID, l.GroupName = req.group.ID, req.group.Name
 	}
+	if req.group != nil {
+		g.quota.add(req.group.ID, l.UserID, l.TotalTokens, l.BillMicros)
+	}
 	if l.TotalTokens > 0 && req.group != nil {
-		g.quota.add(req.group.ID, l.TotalTokens)
 		g.rates.addTokens("g:"+strconv.FormatUint(uint64(req.group.ID), 10), l.TotalTokens)
 	}
 	if l.TotalTokens > 0 && req.principal != nil {
@@ -340,8 +348,10 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	if p.KeyModels != nil && !p.KeyModels[req.model] {
 		return ErrKeyModelDenied
 	}
-	if g.quota.exceeded(grp.ID, grp.TokenQuota) {
-		return ErrQuotaExceeded
+	req.factor = EffectiveFactor(p.UserFactor, grp.BillingFactor)
+	req.limits = quotaLimits{GroupTokens: grp.TokenQuota, GroupMoney: grp.MoneyQuota, UserTokens: p.UserTokenQuota, UserMoney: p.UserMoneyQuota}
+	if e := g.quota.check(grp.ID, p.UserID, req.limits); e != nil {
+		return e
 	}
 	if e := g.rates.admitPair(
 		"k:"+strconv.FormatUint(uint64(p.KeyID), 10), p.KeyRPM, p.KeyTPM,
@@ -816,6 +826,11 @@ func (g *Gateway) forward(req *request, cands []string) {
 				continue
 			}
 			upstreamModel := up.mapModel(cand)
+			if req.limits.money() && !g.priced(up.Provider, upstreamModel) {
+				// A spending limit applies: an unpriced call could never be charged to it.
+				req.skipUnpriced = true
+				continue
+			}
 			rec := attemptRecord{AccountID: up.ID, AccountName: up.Name, Provider: up.Provider, Protocol: proto, Model: upstreamModel}
 			if proto == model.ProtoGemini && req.endpointPath == "" && !validGeminiModel(upstreamModel) {
 				// Local validation error: reject before taking account concurrency or half-open
@@ -1000,6 +1015,10 @@ func (g *Gateway) forward(req *request, cands []string) {
 		}
 	}
 	if lastStatus == 0 {
+		if req.skipUnpriced {
+			g.fail(req, ErrUnpricedModel)
+			return
+		}
 		g.fail(req, ErrNoUpstream)
 		return
 	}
@@ -1060,6 +1079,38 @@ func (g *Gateway) priceAttempts(req *request) {
 		total += micros
 	}
 	l.CostMicros, l.CostKnown, l.CostLedger = total, known, model.CostLedgerUSD
+}
+
+// priced reports whether the price table has a price for this provider and model.
+func (g *Gateway) priced(provider, upstreamModel string) bool {
+	pp := g.pricer.Load()
+	if pp == nil || *pp == nil {
+		return false
+	}
+	_, ok := (*pp).Cost(provider, upstreamModel, 1, 1, 0, 0)
+	return ok
+}
+
+// NormalizeFactor maps an unset coefficient (rows from before the field) to 1.
+func NormalizeFactor(f float64) float64 {
+	if f <= 0 {
+		return 1
+	}
+	return f
+}
+
+// EffectiveFactor is the caller's price coefficient: the user's override, else the group's.
+func EffectiveFactor(user, group float64) float64 {
+	if user > 0 {
+		return user
+	}
+	return NormalizeFactor(group)
+}
+
+// applyBill freezes the coefficient and the billed amount (cost x coefficient) on the log.
+func applyBill(l *model.CallLog, factor float64) {
+	l.BillFactor = NormalizeFactor(factor)
+	l.BillMicros = int64(math.Round(float64(l.CostMicros) * l.BillFactor))
 }
 
 // setUpstreamHeaders tells the client which upstream actually served the request, so

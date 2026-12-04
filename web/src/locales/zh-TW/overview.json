@@ -32,6 +32,7 @@
     "activeKeys": "API Key 數",
     "trend": "Token 趨勢",
     "trendEmpty": "尚無趨勢資料",
-    "trendEmptyHint": "所選時間範圍內沒有呼叫記錄。"
+    "trendEmptyHint": "所選時間範圍內沒有呼叫記錄。",
+    "billHint": "計費 {{bill}} · 毛利 {{margin}}"
   }
 }

@@ -31,5 +31,17 @@
     "passwordMismatch": "兩次輸入的密碼不一致",
     "noteMax": "備註最多 255 個字元"
   },
-  "mustChangePassword": "待修改密碼"
+  "mustChangePassword": "待修改密碼",
+  "billing": {
+    "title": "計費與額度",
+    "factor": "價格係數",
+    "inherit": "跟隨使用者群組",
+    "factorExtra": "留空表示跟隨使用者群組的係數；填寫後只對該使用者生效，範圍 0.01 – 100，可低於 1",
+    "factorRange": "係數範圍 0.01 – 100",
+    "tokenQuota": "個人 Token 配額",
+    "tokenQuotaExtra": "依自然月統計，留空不限制；與使用者群組配額同時生效，先到先限",
+    "moneyQuota": "個人金額額度",
+    "moneyQuotaExtra": "依計費金額（{{currency}}）與自然月統計，留空不限制；設定後未設定價格的模型將無法呼叫",
+    "month": "本月用量 / 額度"
+  }
 }

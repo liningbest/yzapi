@@ -85,6 +85,8 @@ export interface LiveGroup {
   util: number;
   tokens_used: number;
   token_quota: number;
+  money_used: number;
+  money_quota: number;
 }
 
 export interface OverviewLive {
@@ -109,7 +111,7 @@ export interface TrendPoint {
 
 export interface OverviewUsage {
   tokens: { total: number; prompt: number; completion: number; cached: number; cache_rate: number };
-  cost: { total: number; currency: string };
+  cost: { total: number; bill?: number; margin?: number; currency: string };
   requests: { total: number; success: number; failed: number; fail_rate: number };
   active_users: number;
   active_keys: number;
@@ -267,6 +269,20 @@ export interface AdminUser extends User {
   api_keys_count: number;
   /** Computed server-side over all enabled admins (not just the current page). */
   is_last_admin: boolean;
+  /** 0 = inherit the group's coefficient. */
+  billing_factor: number;
+  /** Personal monthly caps (0 = none); money in the display currency. */
+  token_quota: number;
+  money_quota: number;
+  tokens_used_month: number;
+  money_used_month: number;
+}
+
+/** Per-user billing fields of the admin user forms. */
+export interface UserBillingInput {
+  billing_factor?: number;
+  token_quota?: number;
+  money_quota?: number;
 }
 
 export interface UserListParams extends PageParams {
@@ -276,7 +292,7 @@ export interface UserListParams extends PageParams {
   q?: string;
 }
 
-export interface UserCreateInput {
+export interface UserCreateInput extends UserBillingInput {
   username: string;
   password: string;
   group_id: number;
@@ -284,7 +300,7 @@ export interface UserCreateInput {
   note?: string;
 }
 
-export interface UserUpdateInput {
+export interface UserUpdateInput extends UserBillingInput {
   group_id: number;
   role: Role;
   note?: string;
@@ -306,6 +322,11 @@ export interface UserGroup {
   model_groups: { id: number; name: string }[];
   members_count: number;
   tokens_used_month: number;
+  /** Price coefficient: billed amount = cost × coefficient. */
+  billing_factor: number;
+  /** Monthly billed-amount cap in the display currency (0 = none). */
+  money_quota: number;
+  money_used_month: number;
   created_at: string;
 }
 
@@ -319,6 +340,8 @@ export interface UserGroupInput {
   model_group_ids: number[];
   enabled: boolean;
   note?: string;
+  billing_factor: number;
+  money_quota: number;
 }
 
 // ---------- Smart route ----------
@@ -583,6 +606,9 @@ export interface CallLog {
   cost?: number;
   /** The row's stored currency could not be established after an upgrade; its amount is not counted anywhere. */
   cost_unverified?: boolean;
+  /** Admin only: billed amount (cost × coefficient) in the display currency, and the coefficient frozen on the call. */
+  bill?: number;
+  bill_factor?: number;
   usage_status?: UsageStatus;
   est_prompt_tokens?: number;
   result: LogResult;
@@ -639,6 +665,9 @@ export interface UsageSummary {
   cost: number;
   /** Requests whose cost currency is unverified; excluded from cost. */
   cost_unverified?: number;
+  /** Admin reports only: billed amount and margin (bill − cost). */
+  bill?: number;
+  margin?: number;
 }
 
 export interface UsageTrendPoint {
@@ -657,6 +686,9 @@ export interface UsageDim {
   total_tokens: number;
   cached_tokens: number;
   cost?: number;
+  /** Admin reports only. */
+  bill?: number;
+  margin?: number;
 }
 
 export interface UsageResponse {
@@ -987,5 +1019,13 @@ export interface MyGroup {
   tokens_per_minute: number;
   requests_per_minute: number;
   tokens_used_month: number;
+  /** Billed amounts (display currency); the coefficient is never sent to users. */
+  money_quota: number;
+  money_used_month: number;
+  user_token_quota: number;
+  user_tokens_used_month: number;
+  user_money_quota: number;
+  user_money_used_month: number;
+  currency: string;
   model_groups: { id: number; name: string; models: string[] }[];
 }

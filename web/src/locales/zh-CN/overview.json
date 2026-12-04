@@ -32,6 +32,7 @@
     "activeKeys": "API Key 数",
     "trend": "Token 趋势",
     "trendEmpty": "暂无趋势数据",
-    "trendEmptyHint": "所选时间范围内没有调用记录。"
+    "trendEmptyHint": "所选时间范围内没有调用记录。",
+    "billHint": "计费 {{bill}} · 毛利 {{margin}}"
   }
 }
