@@ -801,3 +801,50 @@ func TestAggregateUnverifiedCost(t *testing.T) {
 		t.Fatalf("cost=%d unverified=%d tokens=%d", cost, unv, tokens)
 	}
 }
+
+// A journal written before price coefficients (no bill fields) replayed after the
+// upgrade is billed at cost with coefficient 1, and reconciliation compares the billed
+// amount between logs and rollup.
+func TestLegacyJournalReplayBillAndReconcile(t *testing.T) {
+	db := testDB(t)
+	dir := t.TempDir()
+	s, err := New(db, dir, func() int { return 30 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close(context.Background())
+	legacy := map[string]any{"request_id": "old-1", "user_id": 1, "group_id": 1, "provider": "p", "request_model": "m",
+		"api_type": "text", "result": "success", "status_code": 200, "prompt_tokens": 7, "total_tokens": 7,
+		"usage_status": model.UsageConfirmed, "cost_micros": 700, "cost_known": true, "cost_ledger": model.CostLedgerUSD,
+		"created_at": sampleTime()}
+	b, _ := json.Marshal(legacy)
+	f, err := os.OpenFile(filepath.Join(dir, "data", "journal", journalFile), os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(append(b, '\n'))
+	f.Close()
+
+	s2, err := New(db, dir, func() int { return 30 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close(context.Background())
+	var l model.CallLog
+	if err := db.Where("request_id = ?", "old-1").First(&l).Error; err != nil || l.BillMicros != 700 || l.BillFactor != 1 {
+		t.Fatalf("replayed legacy log: %+v %v", l, err)
+	}
+	var roll model.UsageHourly
+	if err := db.First(&roll).Error; err != nil || roll.BillMicros != 700 {
+		t.Fatalf("rollup bill: %+v %v", roll, err)
+	}
+	day := sampleTime().Truncate(24 * time.Hour)
+	if mm, err := Reconcile(db, day, day.Add(24*time.Hour)); err != nil || len(mm) != 0 {
+		t.Fatalf("reconcile after replay: %v %+v", err, mm)
+	}
+	db.Model(&model.UsageHourly{}).Where("id = ?", roll.ID).Update("bill_micros", 0)
+	mm, err := Reconcile(db, day, day.Add(24*time.Hour))
+	if err != nil || len(mm) != 1 || mm[0].LogBill != 700 || mm[0].RollupBill != 0 {
+		t.Fatalf("a bill-only difference must be reported: %v %+v", err, mm)
+	}
+}

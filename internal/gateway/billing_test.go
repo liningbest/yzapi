@@ -3,9 +3,11 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"yzapi/internal/model"
 )
@@ -168,6 +170,101 @@ func TestAsyncTaskBillFactorFrozenAtCreation(t *testing.T) {
 		t.Fatalf("settlement %+v", settle)
 	}
 	if u := e.g.UserMonth(e.userID(t)); u.BillMicros != 180000 || u.Tokens != 30000 {
+		t.Fatalf("user month %+v", u)
+	}
+}
+
+// A derived task (remix) is billed at the caller's coefficient like a creation, and
+// starting one obeys the monthly caps; polling an existing task does not.
+func TestDerivedTaskCoefficientAndQuota(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	up.extra = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/remix") {
+			_, _ = io.WriteString(w, `{"id":"cgt-remix","status":"queued"}`)
+			return true
+		}
+		return false
+	}
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+	e.setBilling(t, map[string]any{"billing_factor": 3}, nil)
+	id := e.create(t)
+	if w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"prompt":"x"}`, ""); w.Code != 200 {
+		t.Fatalf("remix: %d %s", w.Code, w.Body.String())
+	}
+	if nt := e.task(t, "cgt-remix"); nt.BillFactor != 3 {
+		t.Fatalf("derived task factor %v, want 3", nt.BillFactor)
+	}
+	up.set("cgt-remix", fmt.Sprintf(succeeded30k, "cgt-remix"))
+	if w := e.do(http.MethodGet, "/v1"+arkPath+"/cgt-remix", e.key, "", ""); w.Code != 200 {
+		t.Fatalf("poll: %d", w.Code)
+	}
+	settle := settlementLogs(e.waitLogs(t, 4))
+	if len(settle) != 1 || settle[0].CostMicros != 60000 || settle[0].BillMicros != 180000 {
+		t.Fatalf("derived settlement %+v", settle)
+	}
+
+	// The user's spending limit is now used up: a new remix is refused, a poll is not.
+	e.setBilling(t, nil, map[string]any{"money_quota_micros": 100000})
+	if w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"prompt":"x"}`, ""); w.Code != 429 ||
+		!strings.Contains(w.Body.String(), "user_money_quota_exceeded") {
+		t.Fatalf("remix over the limit: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodGet, "/v1"+arkPath+"/cgt-remix", e.key, "", ""); w.Code != 200 {
+		t.Fatalf("poll over the limit: %d", w.Code)
+	}
+
+	// With a spending limit, a remix of an unpriced model is refused before the upstream.
+	e.setBilling(t, nil, map[string]any{"money_quota_micros": 1_000_000_000})
+	e.g.SetPricer(testPricer{table: map[string]float64{}})
+	n := up.count()
+	if w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"prompt":"x"}`, ""); w.Code != 403 ||
+		!strings.Contains(w.Body.String(), "model_unpriced") || up.count() != n {
+		t.Fatalf("unpriced remix: %d %s (upstream calls %d -> %d)", w.Code, w.Body.String(), n, up.count())
+	}
+}
+
+// A settlement the journal could not take is not marked billed on the spot: the task
+// stays in pending_log, the reconciler does not record it a second time while it waits
+// in memory, and it is marked billed once the record is committed (one log, one charge).
+func TestAsyncSettlementWaitsForDurableLog(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+	id := e.create(t)
+	e.waitLogs(t, 1)
+
+	restore := e.logs.DetachJournalForTest()
+	up.set(id, fmt.Sprintf(succeeded30k, id))
+	if w := e.do(http.MethodGet, "/v1"+arkPath+"/"+id, e.key, "", ""); w.Code != 200 {
+		t.Fatalf("poll: %d", w.Code)
+	}
+	if task := e.task(t, id); task.BillingState != model.TaskBillingPendingLog {
+		t.Fatalf("billed before the log was durable: %s", task.BillingState)
+	}
+	// Reconciler passes while the record waits in memory: no second charge.
+	e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("updated_at", time.Now().Add(-time.Hour))
+	e.g.ReconcileTasksOnce(context.Background())
+	e.g.ReconcileTasksOnce(context.Background())
+	if u := e.g.UserMonth(e.userID(t)); u.Tokens != 30000 || u.BillMicros != 60000 {
+		t.Fatalf("charged more than once while pending: %+v", u)
+	}
+	// The overflow may already have been committed to the database by now (the drainer
+	// commits it even while the journal is unwritable); either way it is charged once.
+
+	restore()
+	settle := settlementLogs(e.waitLogs(t, 3))
+	if len(settle) != 1 || settle[0].TotalTokens != 30000 {
+		t.Fatalf("settlement %+v", settle)
+	}
+	e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("updated_at", time.Now().Add(-time.Hour))
+	e.g.ReconcileTasksOnce(context.Background())
+	if task := e.task(t, id); task.BillingState != model.TaskBillingBilled {
+		t.Fatalf("not billed after commit: %s", task.BillingState)
+	}
+	if u := e.g.UserMonth(e.userID(t)); u.Tokens != 30000 {
 		t.Fatalf("user month %+v", u)
 	}
 }

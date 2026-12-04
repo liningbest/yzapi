@@ -462,6 +462,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 		return
 	}
 	req.group = grp
+	// A derived task (remix and similar) is billed at the caller's coefficient now, like
+	// a creation; polls, downloads and cancels charge nothing.
+	req.factor = EffectiveFactor(p.UserFactor, grp.BillingFactor)
+	req.limits = quotaLimits{GroupTokens: grp.TokenQuota, GroupMoney: grp.MoneyQuota, UserTokens: p.UserTokenQuota, UserMoney: p.UserMoneyQuota}
 	g.activeUsers.touch(p.UserID)
 	g.keys.touch(p.KeyID)
 
@@ -513,7 +517,16 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 			return
 		}
 		if !isCancelSubpath(subpath) {
-			// remix and similar actions start new upstream work: same cap as creation.
+			// remix and similar actions start new upstream work: the same monthly caps,
+			// price requirement and in-flight cap as a creation.
+			if e := g.quota.check(grp.ID, p.UserID, req.limits); e != nil {
+				g.fail(req, e)
+				return
+			}
+			if req.limits.money() && !g.priced(task.Provider, task.UpstreamModel) {
+				g.fail(req, ErrUnpricedModel)
+				return
+			}
 			if e := g.checkAsyncInflightLimit(p.UserID); e != nil {
 				g.fail(req, e)
 				return
@@ -851,6 +864,11 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 		slog.Error("check async task settlement log", "task", task.ID, "err", err)
 		return
 	}
+	if exists == 0 && g.logs.HasPending(task.BillRequestID) {
+		// Recorded earlier but held in memory only (journal unwritable): stay in
+		// pending_log until it is committed; recording again would charge the quota twice.
+		return
+	}
 	if exists == 0 {
 		usage := task.BillUsageStatus
 		if usage == "" {
@@ -889,7 +907,13 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 			g.Metrics.Tokens.With(metrics.Label("kind", "completion")).Add(l.CompletionTokens)
 			g.Metrics.Tokens.With(metrics.Label("kind", "cached")).Add(l.CachedTokens)
 		}
-		g.logs.Record(l)
+		if !g.logs.RecordDurable(l) {
+			// Not durable yet: the task stays in pending_log. If the record is committed
+			// from memory the reconciler finds it and marks the task billed; if the process
+			// exits first, the reconciler records it again after the restart.
+			slog.Warn("async task settlement not durable yet; task stays pending_log", "task", task.ID)
+			return
+		}
 	}
 	if err := g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state = ?", task.ID, model.TaskBillingPendingLog).
 		Updates(map[string]any{"billing_state": model.TaskBillingBilled, "updated_at": time.Now()}).Error; err != nil {

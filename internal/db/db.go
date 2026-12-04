@@ -79,14 +79,11 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	if err := migrateIdempotencyKeys(db); err != nil {
 		return nil, fmt.Errorf("migrate create idempotency keys: %w", err)
 	}
-	backfillBill := db.Migrator().HasTable(&model.UsageHourly{}) && !db.Migrator().HasColumn(&model.UsageHourly{}, "BillMicros")
 	if err := db.AutoMigrate(model.All()...); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	if backfillBill {
-		if err := migrateBillBackfill(db); err != nil {
-			return nil, fmt.Errorf("backfill billed amounts: %w", err)
-		}
+	if err := migrateBillBackfill(db); err != nil {
+		return nil, fmt.Errorf("backfill billed amounts: %w", err)
 	}
 	if err := migrateModelPriceKey(db); err != nil {
 		return nil, fmt.Errorf("migrate model_prices key: %w", err)
@@ -658,17 +655,41 @@ func migrateCallLogRequestID(db *gorm.DB) error {
 	return nil
 }
 
-// migrateBillBackfill runs once, when the billed-amount columns first appear (1.0.59):
-// before price coefficients existed every call was charged at cost, so existing logs
-// and rollups get bill = cost with coefficient 1. The statements are idempotent (only
-// rows still without a coefficient / bill are touched), so instances starting at once
-// on PostgreSQL may both run it.
+// billBackfillMarker records in settings that migrateBillBackfill has committed.
+const billBackfillMarker = "migration.bill_backfill"
+
+// migrateBillBackfill runs until it has committed once (1.0.59): before price
+// coefficients existed every call was charged at cost, so existing logs and rollups get
+// bill = cost with coefficient 1. It is keyed on a marker written in the same
+// transaction, not on the columns being new, so an upgrade interrupted between adding
+// the columns and the backfill finishes it on the next start. On PostgreSQL an advisory
+// lock serialises instances starting at once and the marker is re-checked under it.
+// Rows written by 1.0.59+ before the marker existed carry bill_factor > 0 and a bill,
+// so they are left alone.
 func migrateBillBackfill(db *gorm.DB) error {
+	var n int64
+	if err := db.Model(&model.Setting{}).Where("key = ?", billBackfillMarker).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(7461228)").Error; err != nil { // arbitrary constant: bill backfill
+				return err
+			}
+			if err := tx.Model(&model.Setting{}).Where("key = ?", billBackfillMarker).Count(&n).Error; err != nil || n > 0 {
+				return err
+			}
+		}
 		if err := tx.Exec("UPDATE call_logs SET bill_micros = cost_micros, bill_factor = 1 WHERE bill_factor = 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)",
 			model.CostLedgerUnverified).Error; err != nil {
 			return err
 		}
-		return tx.Exec("UPDATE usage_hourlies SET bill_micros = COALESCE(cost_micros, 0) WHERE bill_micros = 0").Error
+		if err := tx.Exec("UPDATE usage_hourlies SET bill_micros = COALESCE(cost_micros, 0) WHERE bill_micros = 0").Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.Setting{Key: billBackfillMarker, Value: "done", UpdatedAt: time.Now()}).Error
 	})
 }

@@ -310,11 +310,16 @@ func (s *Store) lineBoundary(off int64) bool {
 //     is full further records are dropped and counted.
 //
 // Callers needing a hard guarantee should alert on overflow_records, dirty and sync_failures.
-func (s *Store) Record(l *model.CallLog) {
+func (s *Store) Record(l *model.CallLog) { s.RecordDurable(l) }
+
+// RecordDurable is Record reporting whether the record reached the journal (write(2)
+// succeeded). false means it is held in memory only (see HasPending) or was dropped, and
+// is lost if the process exits before the journal becomes writable again.
+func (s *Store) RecordDurable(l *model.CallLog) bool {
 	b, err := json.Marshal(l)
 	if err != nil {
 		s.dropped.Add(1)
-		return
+		return false
 	}
 	b = append(b, '\n')
 	s.mu.Lock()
@@ -348,6 +353,24 @@ func (s *Store) Record(l *model.CallLog) {
 		}
 	}
 	s.mu.Unlock()
+	s.wake()
+	return err == nil
+}
+
+// HasPending reports whether a record with this request ID is held in the in-memory
+// overflow (journal unwritable), i.e. recorded but neither durable nor committed yet.
+func (s *Store) HasPending(requestID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.overflow {
+		if l.RequestID == requestID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) wake() {
 	select {
 	case s.notify <- struct{}{}:
 	default:
@@ -578,6 +601,7 @@ func (s *Store) commitAt(batch []*model.CallLog, next int64) error {
 			if s.fixCost != nil {
 				s.fixCost(l)
 			}
+			normalizeLegacyBill(l)
 		}
 		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "request_id"}}, DoNothing: true}).
 			CreateInBatches(fresh, 256).Error; err != nil {
@@ -793,6 +817,19 @@ func Rebuild(db *gorm.DB, from, to time.Time, retentionDays int) (hours int, row
 }
 
 // Mismatch is one hour whose rollup differs from the raw logs.
+// normalizeLegacyBill gives a record written before price coefficients (1.0.58 and
+// older, replayed from the journal after an upgrade) the bill it had then: its cost at
+// coefficient 1. 1.0.59+ always stamps a coefficient >= 0.01.
+func normalizeLegacyBill(l *model.CallLog) {
+	if l.BillFactor > 0 {
+		return
+	}
+	l.BillFactor = 1
+	if l.CostLedger != model.CostLedgerUnverified {
+		l.BillMicros = l.CostMicros
+	}
+}
+
 type Mismatch struct {
 	Hour             time.Time `json:"hour"`
 	LogRequests      int64     `json:"log_requests"`
@@ -803,6 +840,8 @@ type Mismatch struct {
 	RollupCost       int64     `json:"rollup_cost"`       // ledger micros
 	LogUnverified    int64     `json:"log_unverified"`    // requests whose cost currency is unverified
 	RollupUnverified int64     `json:"rollup_unverified"` // the rollup's count of the same
+	LogBill          int64     `json:"log_bill"`          // billed amount, ledger micros, unverified rows excluded
+	RollupBill       int64     `json:"rollup_bill"`
 }
 
 // normalizeLegacyUsage re-derives a request's usage from its attempt records when the
@@ -968,8 +1007,8 @@ func Reconcile(db *gorm.DB, from, to time.Time) ([]Mismatch, error) {
 	from = from.Truncate(time.Hour)
 	toExcl := to.Truncate(time.Hour).Add(time.Hour)
 	type hourSum struct {
-		Hour                               time.Time
-		Requests, Tokens, Cost, Unverified int64
+		Hour                                     time.Time
+		Requests, Tokens, Cost, Unverified, Bill int64
 	}
 	// Bucket raw logs in Go so the query stays portable across SQLite and PostgreSQL.
 	var raw []struct {
@@ -977,8 +1016,9 @@ func Reconcile(db *gorm.DB, from, to time.Time) ([]Mismatch, error) {
 		TotalTokens int64
 		CostMicros  int64
 		CostLedger  string
+		BillMicros  int64
 	}
-	if err := db.Model(&model.CallLog{}).Select("created_at, total_tokens, cost_micros, cost_ledger").Where("created_at >= ? AND created_at < ?", from, toExcl).Scan(&raw).Error; err != nil {
+	if err := db.Model(&model.CallLog{}).Select("created_at, total_tokens, cost_micros, cost_ledger, bill_micros").Where("created_at >= ? AND created_at < ?", from, toExcl).Scan(&raw).Error; err != nil {
 		return nil, err
 	}
 	byHour := map[int64]*hourSum{}
@@ -995,33 +1035,34 @@ func Reconcile(db *gorm.DB, from, to time.Time) ([]Mismatch, error) {
 			x.Unverified++
 		} else {
 			x.Cost += r.CostMicros
+			x.Bill += r.BillMicros
 		}
 	}
 	var roll []struct {
-		Hour                               time.Time
-		Requests, Tokens, Cost, Unverified int64
+		Hour                                     time.Time
+		Requests, Tokens, Cost, Unverified, Bill int64
 	}
-	if err := db.Model(&model.UsageHourly{}).Select("hour, SUM(requests) AS requests, SUM(total_tokens) AS tokens, SUM(COALESCE(cost_micros, 0)) AS cost, SUM(COALESCE(cost_unverified, 0)) AS unverified").
+	if err := db.Model(&model.UsageHourly{}).Select("hour, SUM(requests) AS requests, SUM(total_tokens) AS tokens, SUM(COALESCE(cost_micros, 0)) AS cost, SUM(COALESCE(cost_unverified, 0)) AS unverified, SUM(COALESCE(bill_micros, 0)) AS bill").
 		Where("hour >= ? AND hour < ?", from, toExcl).Group("hour").Scan(&roll).Error; err != nil {
 		return nil, err
 	}
 	rollMap := map[int64]hourSum{}
 	for _, r := range roll {
-		rollMap[r.Hour.Unix()] = hourSum{Hour: r.Hour, Requests: r.Requests, Tokens: r.Tokens, Cost: r.Cost, Unverified: r.Unverified}
+		rollMap[r.Hour.Unix()] = hourSum{Hour: r.Hour, Requests: r.Requests, Tokens: r.Tokens, Cost: r.Cost, Unverified: r.Unverified, Bill: r.Bill}
 	}
 	mismatch := func(l, r hourSum) Mismatch {
 		return Mismatch{Hour: l.Hour, LogRequests: l.Requests, RollupRequests: r.Requests, LogTokens: l.Tokens, RollupTokens: r.Tokens,
-			LogCost: l.Cost, RollupCost: r.Cost, LogUnverified: l.Unverified, RollupUnverified: r.Unverified}
+			LogCost: l.Cost, RollupCost: r.Cost, LogUnverified: l.Unverified, RollupUnverified: r.Unverified, LogBill: l.Bill, RollupBill: r.Bill}
 	}
 	var out []Mismatch
 	for k, l := range byHour {
 		r := rollMap[k]
-		if r.Requests != l.Requests || r.Tokens != l.Tokens || r.Cost != l.Cost || r.Unverified != l.Unverified {
+		if r.Requests != l.Requests || r.Tokens != l.Tokens || r.Cost != l.Cost || r.Unverified != l.Unverified || r.Bill != l.Bill {
 			out = append(out, mismatch(*l, r))
 		}
 	}
 	for k, r := range rollMap {
-		if _, ok := byHour[k]; !ok && (r.Requests != 0 || r.Tokens != 0 || r.Cost != 0 || r.Unverified != 0) {
+		if _, ok := byHour[k]; !ok && (r.Requests != 0 || r.Tokens != 0 || r.Cost != 0 || r.Unverified != 0 || r.Bill != 0) {
 			out = append(out, mismatch(hourSum{Hour: time.Unix(k, 0)}, r))
 		}
 	}

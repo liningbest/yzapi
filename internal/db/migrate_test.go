@@ -105,6 +105,7 @@ func TestMigrateBillBackfill(t *testing.T) {
 		"ALTER TABLE usage_hourlies DROP COLUMN bill_micros",
 		"ALTER TABLE call_logs DROP COLUMN bill_micros",
 		"ALTER TABLE call_logs DROP COLUMN bill_factor",
+		"DELETE FROM settings WHERE key = '" + billBackfillMarker + "'", // a pre-1.0.59 database has no marker
 	} {
 		if err := db.Exec(q).Error; err != nil {
 			t.Fatal(err)
@@ -135,4 +136,41 @@ func TestMigrateBillBackfill(t *testing.T) {
 	}
 	check()
 	check()
+}
+
+// An upgrade interrupted after the columns were added but before the backfill committed
+// (columns present, marker absent) finishes the backfill on the next start; rows that
+// 1.0.59 already billed are left alone.
+func TestMigrateBillBackfillResumesAfterInterruption(t *testing.T) {
+	cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec("DELETE FROM settings WHERE key = ?", billBackfillMarker)
+	db.Exec("INSERT INTO call_logs (request_id, cost_micros, cost_ledger, bill_micros, bill_factor, created_at) VALUES ('old', 700, 'USD', 0, 0, CURRENT_TIMESTAMP), ('new', 1000, 'USD', 2000, 2, CURRENT_TIMESTAMP)")
+	db.Exec("INSERT INTO usage_hourlies (hour, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, requests, success, failed, prompt_tokens, completion_tokens, total_tokens, cached_tokens, unknown_usage, latency_ms, attempts, cost_micros, bill_micros) VALUES ('2026-09-01 10:00:00', 1, 1, 0, 2, 'openai', 'm', '', 'text', 1, 1, 0, 5, 0, 5, 0, 0, 0, 1, 700, 0), ('2026-09-01 11:00:00', 1, 1, 0, 2, 'openai', 'm', '', 'text', 1, 1, 0, 5, 0, 5, 0, 0, 0, 1, 1000, 2000)")
+	s, _ := db.DB()
+	s.Close()
+
+	db, err = Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s, _ := db.DB(); s.Close() }()
+	var ls []model.CallLog
+	db.Order("request_id").Find(&ls)
+	if len(ls) != 2 || ls[0].RequestID != "new" || ls[0].BillMicros != 2000 || ls[0].BillFactor != 2 || ls[1].BillMicros != 700 || ls[1].BillFactor != 1 {
+		t.Fatalf("logs after resumed backfill %+v", ls)
+	}
+	var hs []model.UsageHourly
+	db.Order("hour").Find(&hs)
+	if len(hs) != 2 || hs[0].BillMicros != 700 || hs[1].BillMicros != 2000 {
+		t.Fatalf("rollups after resumed backfill %+v", hs)
+	}
+	var n int64
+	db.Model(&model.Setting{}).Where("key = ?", billBackfillMarker).Count(&n)
+	if n != 1 {
+		t.Fatal("marker not written")
+	}
 }
