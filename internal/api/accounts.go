@@ -307,7 +307,7 @@ func (s *Server) createAccount(c *gin.Context) {
 	// and compared (see accountCreateRetry). There is no pre-insert lookup: the
 	// database constraint decides, so two concurrent creates cannot both insert.
 	if !in.SkipTest {
-		if ok, _, msg := s.probeAccount(c.Request.Context(), &in, in.APIKey); !ok {
+		if ok, _, msg, _ := s.probeAccount(c.Request.Context(), &in, in.APIKey); !ok {
 			fail(c, 400, "validation_failed", "连接验证失败: "+msg)
 			return
 		}
@@ -471,7 +471,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 		}
 	}
 	if !in.SkipTest && (keyChanged || baseChanged) {
-		if ok, _, msg := s.probeAccount(c.Request.Context(), &in, probeKey); !ok {
+		if ok, _, msg, _ := s.probeAccount(c.Request.Context(), &in, probeKey); !ok {
 			fail(c, 400, "validation_failed", "连接验证失败: "+msg)
 			return
 		}
@@ -781,13 +781,7 @@ func (s *Server) probeActivation(ctx context.Context, url, key string, models []
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			st := activationUnknown
-			resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, "", map[string]any{"model": m, "content": []any{}})
-			if err == nil {
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-				resp.Body.Close()
-				st = classifyActivation(resp.StatusCode, raw)
-			}
+			st, _, _ := s.probeTaskModel(ctx, url, key, m)
 			mu.Lock()
 			out[m] = st
 			mu.Unlock()
@@ -795,6 +789,34 @@ func (s *Server) probeActivation(ctx context.Context, url, key string, models []
 	}
 	wg.Wait()
 	return out
+}
+
+// probeTaskModel sends the empty-content create body for one model and returns its
+// activation state, the round-trip latency and the upstream's explanation.
+func (s *Server) probeTaskModel(ctx context.Context, url, key, model string) (state string, latencyMs int64, detail string) {
+	t0 := time.Now()
+	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, "", map[string]any{"model": model, "content": []any{}})
+	if err != nil {
+		return activationUnknown, 0, err.Error()
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	latencyMs = time.Since(t0).Milliseconds()
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	detail = truncateStr(string(raw), 300)
+	if json.Unmarshal(raw, &e) == nil && e.Error.Message != "" {
+		detail = e.Error.Message
+	}
+	state = classifyActivation(resp.StatusCode, raw)
+	if state == activationUnknown {
+		detail = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, detail)
+	}
+	return state, latencyMs, detail
 }
 
 func classifyActivation(status int, raw []byte) string {
@@ -819,7 +841,7 @@ func classifyActivation(status int, raw []byte) string {
 }
 
 // probeAccount performs a minimal upstream call. Returns ok, latency, message.
-func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (bool, int64, string) {
+func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (ok bool, latencyMs int64, msg string, skipped bool) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	base := strings.TrimRight(in.BaseURL, "/")
@@ -828,7 +850,7 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (b
 		testModel = in.Mappings[0].UpstreamModel
 	}
 	if testModel == "" {
-		return true, 0, "未指定测试模型（透传账号），已跳过连接验证"
+		return true, 0, "未指定测试模型（透传账号），已跳过连接验证", true
 	}
 	has := map[string]bool{}
 	for _, p := range in.Protocols {
@@ -841,9 +863,23 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (b
 	)
 	switch in.Type {
 	case model.TypeImage:
-		return true, 0, "图像账号保存时不做真实调用"
+		return true, 0, "图像账号不做真实调用（会产生费用），未测试", true
 	case model.TypeCustom:
-		return true, 0, "自定义接口账号保存时不做真实调用"
+		// Asynchronous-task presets with a free probe (Volcengine Ark) get a real check:
+		// an empty-content create that the upstream refuses before creating anything.
+		if p, found := provider.Get(in.Provider); found && p.DiscoverProbe != "" {
+			st, lat, detail := s.probeTaskModel(ctx, base+p.DiscoverProbe, key, testModel)
+			switch st {
+			case activationOpen:
+				return true, lat, "已开通，接口可达", false
+			case activationNotOpen:
+				return false, lat, "模型未开通: " + detail, false
+			case activationNotFound:
+				return false, lat, "模型不存在或无权访问: " + detail, false
+			}
+			return false, lat, detail, false
+		}
+		return true, 0, "自定义接口账号不做真实调用（请求格式各异），未测试", true
 	case model.TypeEmbedding:
 		url = base + "/embeddings"
 		body = map[string]any{"model": testModel, "input": "ping"}
@@ -867,12 +903,12 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (b
 		}
 	}
 	if url == "" {
-		return false, 0, "账号没有可探测的协议"
+		return false, 0, "账号没有可探测的协议", false
 	}
 	t0 := time.Now()
 	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, proto, body)
 	if err != nil {
-		return false, 0, err.Error()
+		return false, 0, err.Error(), false
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -887,9 +923,9 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (b
 		if json.Unmarshal(raw, &e) == nil && e.Error.Message != "" {
 			msg = e.Error.Message
 		}
-		return false, lat, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg)
+		return false, lat, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg), false
 	}
-	return true, lat, "连接正常"
+	return true, lat, "连接正常", false
 }
 
 func (s *Server) testAccount(c *gin.Context) {
@@ -926,8 +962,8 @@ func (s *Server) testAccount(c *gin.Context) {
 		badRequest(c, "API Key 不能为空")
 		return
 	}
-	ok, lat, msg := s.probeAccount(c.Request.Context(), &in, key)
-	c.JSON(200, gin.H{"ok": ok, "latency_ms": lat, "message": msg, "model": in.TestModel})
+	ok, lat, msg, skipped := s.probeAccount(c.Request.Context(), &in, key)
+	c.JSON(200, gin.H{"ok": ok, "latency_ms": lat, "message": msg, "model": in.TestModel, "skipped": skipped})
 }
 
 func truncateStr(s string, n int) string {
@@ -961,12 +997,8 @@ func (s *Server) testAccountModel(c *gin.Context) {
 		return
 	}
 	probe := &accountIn{Provider: a.Provider, Type: a.Type, BaseURL: a.BaseURL, Protocols: a.Protocols, TestModel: strings.TrimSpace(in.Model)}
-	if a.Type == model.TypeImage || a.Type == model.TypeCustom {
-		c.JSON(200, gin.H{"ok": true, "latency_ms": 0, "message": "该类型账号不做真实调用", "model": in.Model})
-		return
-	}
-	ok2, lat, msg := s.probeAccount(c.Request.Context(), probe, key)
-	c.JSON(200, gin.H{"ok": ok2, "latency_ms": lat, "message": msg, "model": in.Model})
+	ok2, lat, msg, skipped := s.probeAccount(c.Request.Context(), probe, key)
+	c.JSON(200, gin.H{"ok": ok2, "latency_ms": lat, "message": msg, "model": in.Model, "skipped": skipped})
 }
 
 // updateAccountMappings replaces the model mappings of an account.

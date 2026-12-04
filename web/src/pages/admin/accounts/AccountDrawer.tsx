@@ -121,7 +121,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const [form] = Form.useForm<FormValues>();
   const isEdit = id !== undefined;
 
-  const [testResult, setTestResult] = useState<{ ok: boolean; title: string; detail?: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; skipped?: boolean; title: string; detail?: string } | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [discover, setDiscover] = useState<{
     open: boolean;
@@ -271,7 +271,9 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const testMut = useMutation({
     mutationFn: (body: AccountInput) => accountsApi.test(body),
     onSuccess: (r: AccountTestResult) => {
-      if (r.ok) {
+      if (r.skipped) {
+        setTestResult({ ok: true, skipped: true, title: t('accounts:test.skipped'), detail: r.message });
+      } else if (r.ok) {
         setTestResult({
           ok: true,
           title: t('accounts:test.success'),
@@ -398,7 +400,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       <Spin spinning={isEdit && detail.isLoading}>
         {testResult ? (
           <Alert
-            type={testResult.ok ? 'success' : 'error'}
+            type={testResult.skipped ? 'info' : testResult.ok ? 'success' : 'error'}
             showIcon
             closable
             onClose={() => setTestResult(null)}

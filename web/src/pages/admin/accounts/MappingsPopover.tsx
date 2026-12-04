@@ -23,7 +23,12 @@ interface Props {
 
 type Row = ModelMapping & { key: string };
 
-type LatencyState = { status: 'idle' } | { status: 'testing' } | { status: 'ok'; ms: number } | { status: 'fail'; message: string };
+type LatencyState =
+  | { status: 'idle' }
+  | { status: 'testing' }
+  | { status: 'ok'; ms: number }
+  | { status: 'skipped'; message: string }
+  | { status: 'fail'; message: string };
 
 /** Clickable "N models" tag that opens an editable mapping table with per-model latency tests. */
 export default function MappingsPopover({ account }: Props) {
@@ -54,7 +59,14 @@ export default function MappingsPopover({ account }: Props) {
     setLatency((s) => ({ ...s, [k]: { status: 'testing' } }));
     try {
       const r: AccountTestResult = await accountsApi.testModel(account.id, m.upstream_model);
-      setLatency((s) => ({ ...s, [k]: r.ok ? { status: 'ok', ms: r.latency_ms } : { status: 'fail', message: r.message } }));
+      setLatency((s) => ({
+        ...s,
+        [k]: r.skipped
+          ? { status: 'skipped', message: r.message }
+          : r.ok
+            ? { status: 'ok', ms: r.latency_ms }
+            : { status: 'fail', message: r.message },
+      }));
     } catch (e) {
       setLatency((s) => ({ ...s, [k]: { status: 'fail', message: (e as NormalizedError).message } }));
     }
@@ -139,6 +151,15 @@ export default function MappingsPopover({ account }: Props) {
             <i className="yz-dot" style={{ background: st.ms < 1500 ? 'var(--yz-success)' : 'var(--yz-warning)' }} />
             <span className="yz-mono">{t('accounts:mappings.ok', { ms: st.ms })}</span>
           </span>
+        );
+      case 'skipped':
+        return (
+          <Tooltip title={st.message}>
+            <span className="yz-status" style={{ color: 'var(--yz-text-secondary)', cursor: 'help' }}>
+              <i className="yz-dot" style={{ background: 'var(--yz-text-tertiary)' }} />
+              {t('accounts:mappings.skipped')}
+            </span>
+          </Tooltip>
         );
       case 'fail':
         return (

@@ -113,7 +113,8 @@
     "success": "连接成功",
     "successDetail": "模型 {{model}} · 耗时 {{latency}} ms",
     "failed": "连接失败",
-    "testing": "正在测试连接…"
+    "testing": "正在测试连接…",
+    "skipped": "未做真实调用"
   },
   "validation": {
     "title": "保存前验证失败",
@@ -161,6 +162,7 @@
     "cacheHit": "缓存命中",
     "cacheMiss": "未命中",
     "cacheFail": "自检失败",
-    "cacheDetail": "第二次：输入 {{prompt}} · 缓存 {{cached}} · {{ms}} ms"
+    "cacheDetail": "第二次：输入 {{prompt}} · 缓存 {{cached}} · {{ms}} ms",
+    "skipped": "未测试"
   }
 }

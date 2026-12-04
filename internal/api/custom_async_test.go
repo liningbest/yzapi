@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"yzapi/internal/model"
 )
@@ -194,5 +195,67 @@ func TestRAsyncPresetDiscoverProbesActivation(t *testing.T) {
 	probes.Store(0)
 	if _, st := call("custom-json"); st != nil || probes.Load() != 0 {
 		t.Fatalf("unprobed preset: status %v probes %d", st, probes.Load())
+	}
+}
+
+// Testing a mapping of a volcengine-tasks account makes the free empty-content probe:
+// an activated model is ok with a real latency, a model that is not activated fails
+// with the reason. Other custom accounts report skipped instead of a fake success.
+func TestRAsyncAccountModelTestProbes(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if r.URL.Path != "/api/v3/contents/generations/tasks" || len(b["content"].([]any)) != 0 {
+			t.Errorf("unexpected probe %s %v", r.URL.Path, b)
+		}
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		if b["model"] == "m-open" {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":{"code":"MissingParameter","message":"missing content"}}`))
+			return
+		}
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"error":{"code":"ModelNotOpen","message":"Your account has not activated the model"}}`))
+	}))
+	defer up.Close()
+	s := auditServer(t)
+	admin := auditUser(s, "admin")
+	create := func(name, provider, base string) uint {
+		in := map[string]any{"name": name, "provider": provider, "type": model.TypeCustom, "base_url": base, "api_key": "k",
+			"protocols": []string{model.ProtoCustomJSON}, "skip_test": true,
+			"mappings": []map[string]string{{"request_model": "x-" + name, "upstream_model": "m-open"}}}
+		if provider == "custom-json" {
+			in["endpoints"] = []string{"/classify"}
+		}
+		if w := auditCall(s.createAccount, admin, 0, in); w.Code != 200 {
+			t.Fatalf("create %s: %d %s", name, w.Code, w.Body.String())
+		}
+		var a model.Account
+		s.db.Where("name = ?", name).First(&a)
+		return a.ID
+	}
+	type res struct {
+		OK        bool   `json:"ok"`
+		LatencyMs int64  `json:"latency_ms"`
+		Message   string `json:"message"`
+		Skipped   bool   `json:"skipped"`
+	}
+	test := func(id uint, m string) res {
+		w := auditCall(s.testAccountModel, admin, id, map[string]any{"model": m})
+		var r res
+		_ = json.Unmarshal(w.Body.Bytes(), &r)
+		return r
+	}
+	ark := create("ark", "volcengine-tasks", up.URL+"/api/v3")
+	if r := test(ark, "m-open"); !r.OK || r.Skipped || r.LatencyMs < 1 {
+		t.Fatalf("activated: %+v", r)
+	}
+	if r := test(ark, "m-closed"); r.OK || r.Skipped || !strings.Contains(r.Message, "未开通") {
+		t.Fatalf("not activated: %+v", r)
+	}
+	plain := create("plain", "custom-json", up.URL)
+	if r := test(plain, "m-open"); !r.Skipped || r.LatencyMs != 0 {
+		t.Fatalf("plain custom must be skipped: %+v", r)
 	}
 }

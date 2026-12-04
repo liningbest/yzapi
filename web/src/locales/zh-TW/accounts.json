@@ -113,7 +113,8 @@
     "success": "連線成功",
     "successDetail": "模型 {{model}} · 耗時 {{latency}} ms",
     "failed": "連線失敗",
-    "testing": "正在測試連線…"
+    "testing": "正在測試連線…",
+    "skipped": "未做真實呼叫"
   },
   "validation": {
     "title": "儲存前驗證失敗",
@@ -161,6 +162,7 @@
     "cacheHit": "快取命中",
     "cacheMiss": "未命中",
     "cacheFail": "自檢失敗",
-    "cacheDetail": "第二次：輸入 {{prompt}} · 快取 {{cached}} · {{ms}} ms"
+    "cacheDetail": "第二次：輸入 {{prompt}} · 快取 {{cached}} · {{ms}} ms",
+    "skipped": "未測試"
   }
 }

@@ -113,7 +113,8 @@
     "success": "Connection succeeded",
     "successDetail": "Model {{model}} · {{latency}} ms",
     "failed": "Connection failed",
-    "testing": "Testing connection…"
+    "testing": "Testing connection…",
+    "skipped": "No real call made"
   },
   "validation": {
     "title": "Pre-save validation failed",
@@ -161,6 +162,7 @@
     "cacheHit": "Cache hit",
     "cacheMiss": "No hit",
     "cacheFail": "Check failed",
-    "cacheDetail": "2nd: prompt {{prompt}} · cached {{cached}} · {{ms}} ms"
+    "cacheDetail": "2nd: prompt {{prompt}} · cached {{cached}} · {{ms}} ms",
+    "skipped": "Not tested"
   }
 }

@@ -238,6 +238,8 @@ export interface AccountTestResult {
   latency_ms: number;
   message: string;
   model: string;
+  /** No real call was made (image / custom accounts without a free probe): not tested. */
+  skipped?: boolean;
 }
 
 // ---------- Model groups ----------
