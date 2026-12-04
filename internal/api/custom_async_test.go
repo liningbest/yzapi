@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -86,5 +88,43 @@ func TestRAsyncInflightSetting(t *testing.T) {
 	}
 	if n := s.st.Get().Performance.MaxInflightAsyncTasksPerUser; n != 20 {
 		t.Fatalf("stored %d, want 20", n)
+	}
+}
+
+// The volcengine-tasks preset discovers models from Ark's GET /models but keeps only
+// those served by contents/generations (3D / video), not the chat or embedding rows.
+func TestRAsyncPresetDiscoverFiltersByAPI(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/models" || r.Header.Get("Authorization") != "Bearer ark-k" {
+			http.Error(w, "unexpected", 400)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[
+			{"id":"doubao-seed-2-0-pro-260215","domain":"LLM"},
+			{"id":"doubao-seed3d-3-0-261128","domain":"3DGeneration"},
+			{"id":"doubao-seedance-2-0-mini-260615","domain":"VideoGeneration","api_supported":{"contents/generations":true}},
+			{"id":"doubao-seed3d-2-0-260328","domain":"3DGeneration","api_supported":{"contents/generations":true}},
+			{"id":"doubao-embedding-x","api_supported":{"embeddings":true,"contents/generations":false}}]}`))
+	}))
+	defer up.Close()
+	s := auditServer(t)
+	admin := auditUser(s, "admin")
+	discover := func(provider string) []string {
+		w := auditCall(s.discoverModels, admin, 0, map[string]any{"provider": provider, "base_url": up.URL + "/api/v3", "api_key": "ark-k"})
+		if w.Code != 200 {
+			t.Fatalf("%s discover: %d %s", provider, w.Code, w.Body.String())
+		}
+		var out struct {
+			Models []string `json:"models"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Models
+	}
+	if got := strings.Join(discover("volcengine-tasks"), ","); got != "doubao-seedance-2-0-mini-260615,doubao-seed3d-2-0-260328" {
+		t.Fatalf("filtered: %s", got)
+	}
+	// Other presets are unfiltered.
+	if got := discover("custom-json"); len(got) != 5 {
+		t.Fatalf("unfiltered: %v", got)
 	}
 }

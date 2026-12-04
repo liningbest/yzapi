@@ -697,8 +697,9 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	var parsed struct {
 		Data []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID           string          `json:"id"`
+			Name         string          `json:"name"`
+			APISupported map[string]bool `json:"api_supported"`
 		} `json:"data"`
 		Models []struct {
 			Name string `json:"name"`
@@ -708,7 +709,14 @@ func (s *Server) discoverModels(c *gin.Context) {
 	_ = json.Unmarshal(raw, &parsed)
 	var models []string
 	seen := map[string]bool{}
+	discoverAPI := ""
+	if p, ok := provider.Get(in.Provider); ok {
+		discoverAPI = p.DiscoverAPI
+	}
 	for _, d := range parsed.Data {
+		if discoverAPI != "" && !d.APISupported[discoverAPI] {
+			continue
+		}
 		id := d.ID
 		if id == "" {
 			id = d.Name
@@ -719,6 +727,9 @@ func (s *Server) discoverModels(c *gin.Context) {
 		}
 	}
 	for _, d := range parsed.Models {
+		if discoverAPI != "" {
+			break // only "data" rows carry api_supported
+		}
 		id := d.ID
 		if id == "" {
 			id = strings.TrimPrefix(d.Name, "models/") // Gemini lists "models/gemini-2.5-pro"

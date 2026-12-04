@@ -22,8 +22,12 @@ type Provider struct {
 	AccountTypes []AccountType `json:"account_types,omitempty"`
 	AuthHeader   string        `json:"auth_header"` // bearer | x-api-key
 	Discover     bool          `json:"discover"`    // supports GET /models
-	Custom       bool          `json:"custom"`
-	Icon         string        `json:"icon"`
+	// DiscoverAPI, when set, keeps only the listed models whose api_supported object
+	// marks this API true (Ark lists chat, embedding, 3D and video models together; the
+	// asynchronous-task preset wants only those served by contents/generations).
+	DiscoverAPI string `json:"-"`
+	Custom      bool   `json:"custom"`
+	Icon        string `json:"icon"`
 	// Endpoints pre-fills the endpoint paths of a custom (non-chat JSON) account.
 	Endpoints []string `json:"endpoints,omitempty"`
 	// AsyncEndpoints pre-fills the asynchronous task paths of a custom account
@@ -189,12 +193,14 @@ var registry = []Provider{
 		DefaultMappings: []DefaultMapping{{RequestModel: "jev", UpstreamModel: "jev-latest"}}},
 	// Volcengine Ark asynchronous generation (Seed3D 3D models, Seedance video): POST
 	// creates a task, GET / DELETE /contents/generations/tasks/{id} query or cancel it;
-	// the terminal answer carries usage.completion_tokens. Kept apart from "volcengine"
-	// so the chat / image / embedding form of that preset is unaffected.
+	// the terminal answer carries usage.completion_tokens. GET /models lists every model
+	// the key can see (activated or not); discovery keeps those whose api_supported marks
+	// contents/generations. Kept apart from "volcengine" so the chat / image / embedding
+	// form of that preset is unaffected.
 	{Key: "volcengine-tasks", Name: "火山方舟 (异步任务: 3D / 视频)", BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
 		Types:      []string{model.TypeCustom},
 		Protocols:  []string{model.ProtoCustomJSON},
-		AuthHeader: "bearer", Discover: false, Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
+		AuthHeader: "bearer", Discover: true, DiscoverAPI: "contents/generations", Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
 		// Seed3D 3.0 as listed by Ark's GET /models (verified with a real task): its create
 		// body is {"model","geometry_quality":"low"|...,"content":[{"type":"image_url",...}]}
 		// and it bills geometry + texture tokens as completion_tokens. Endpoint ids (ep-...)
