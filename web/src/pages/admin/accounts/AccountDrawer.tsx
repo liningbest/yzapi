@@ -29,7 +29,7 @@ import { accountsApi } from '@/api';
 import { committedResult } from '@/api/client';
 import type { NormalizedError } from '@/api';
 import { FormDrawer, ProviderAvatar } from '@/components';
-import type { AccountInput, AccountTestResult, ModelMapping, ModelType, Protocol, Provider } from '@/types';
+import type { AccountInput, AccountTestResult, ActivationStatus, ModelMapping, ModelType, Protocol, Provider } from '@/types';
 import { MODEL_TYPES, PROTOCOLS_BY_TYPE, PROTOCOL_LABELS } from '@/utils/constants';
 import { PROVIDER_DOCS } from '@/utils/provider';
 import DiscoverModal from './DiscoverModal';
@@ -123,7 +123,11 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
   const [testResult, setTestResult] = useState<{ ok: boolean; title: string; detail?: string } | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [discover, setDiscover] = useState<{ open: boolean; models: string[] }>({ open: false, models: [] });
+  const [discover, setDiscover] = useState<{
+    open: boolean;
+    models: string[];
+    status?: Record<string, ActivationStatus>;
+  }>({ open: false, models: [] });
   const prevDefault = useRef('');
 
   const providerKey = Form.useWatch('provider', form);
@@ -268,7 +272,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
   const discoverMut = useMutation({
     mutationFn: accountsApi.discover,
-    onSuccess: (r) => setDiscover({ open: true, models: r.models ?? [] }),
+    onSuccess: (r) => setDiscover({ open: true, models: r.models ?? [], status: r.status }),
   });
 
   const onSubmit = async () => {
@@ -762,6 +766,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       <DiscoverModal
         open={discover.open}
         models={discover.models}
+        status={discover.status}
         mapped={mappedNames}
         onCancel={() => setDiscover({ open: false, models: [] })}
         onConfirm={onDiscoverConfirm}

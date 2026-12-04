@@ -29,8 +29,13 @@ type Provider struct {
 	// api_supported on some newer models, e.g. Seed3D 3.0).
 	DiscoverAPI     string   `json:"-"`
 	DiscoverDomains []string `json:"-"`
-	Custom          bool     `json:"custom"`
-	Icon            string   `json:"icon"`
+	// DiscoverProbe, when set, is a create path that discovery POSTs {"model":m,
+	// "content":[]} to for every listed model: Ark checks activation before the body,
+	// so 404 ModelNotOpen means not activated, 404 *NotFound unusable, and any other
+	// 4xx activated. The empty content can never create a (billable) task.
+	DiscoverProbe string `json:"-"`
+	Custom        bool   `json:"custom"`
+	Icon          string `json:"icon"`
 	// Endpoints pre-fills the endpoint paths of a custom (non-chat JSON) account.
 	Endpoints []string `json:"endpoints,omitempty"`
 	// AsyncEndpoints pre-fills the asynchronous task paths of a custom account
@@ -204,7 +209,7 @@ var registry = []Provider{
 		Types:      []string{model.TypeCustom},
 		Protocols:  []string{model.ProtoCustomJSON},
 		AuthHeader: "bearer", Discover: true, DiscoverAPI: "contents/generations",
-		DiscoverDomains: []string{"3DGeneration", "VideoGeneration"}, Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
+		DiscoverDomains: []string{"3DGeneration", "VideoGeneration"}, DiscoverProbe: "/contents/generations/tasks", Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
 		// Seed3D 3.0 as listed by Ark's GET /models (verified with a real task): its create
 		// body is {"model","geometry_quality":"low"|...,"content":[{"type":"image_url",...}]}
 		// and it bills geometry + texture tokens as completion_tokens. Endpoint ids (ep-...)

@@ -10,6 +10,7 @@ import (
 	neturl "net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -711,9 +712,9 @@ func (s *Server) discoverModels(c *gin.Context) {
 	_ = json.Unmarshal(raw, &parsed)
 	var models []string
 	seen := map[string]bool{}
-	discoverAPI, discoverDomains := "", []string(nil)
+	discoverAPI, discoverDomains, discoverProbe := "", []string(nil), ""
 	if p, ok := provider.Get(in.Provider); ok {
-		discoverAPI, discoverDomains = p.DiscoverAPI, p.DiscoverDomains
+		discoverAPI, discoverDomains, discoverProbe = p.DiscoverAPI, p.DiscoverDomains, p.DiscoverProbe
 	}
 	for _, d := range parsed.Data {
 		if discoverAPI != "" {
@@ -749,7 +750,72 @@ func (s *Server) discoverModels(c *gin.Context) {
 	if models == nil {
 		models = []string{}
 	}
+	if discoverProbe != "" && len(models) > 0 {
+		pctx, pcancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+		defer pcancel()
+		c.JSON(200, gin.H{"models": models, "status": s.probeActivation(pctx, base+discoverProbe, key, models)})
+		return
+	}
 	c.JSON(200, gin.H{"models": models})
+}
+
+// Activation states reported by discovery for presets with a DiscoverProbe.
+const (
+	activationOpen     = "open"     // the upstream got past its activation check
+	activationNotOpen  = "not_open" // visible to the key but not activated
+	activationNotFound = "not_found"
+	activationUnknown  = "unknown" // auth, rate-limit, server or network failure
+)
+
+// probeActivation POSTs an empty-content create body for each model (at most 8 at a
+// time) and classifies the refusal. The body is invalid for every model, so no task
+// is ever created; only the order of the upstream's checks is used.
+func (s *Server) probeActivation(ctx context.Context, url, key string, models []string) map[string]string {
+	out := make(map[string]string, len(models))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, m := range models {
+		wg.Add(1)
+		go func(m string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			st := activationUnknown
+			resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, "", map[string]any{"model": m, "content": []any{}})
+			if err == nil {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				st = classifyActivation(resp.StatusCode, raw)
+			}
+			mu.Lock()
+			out[m] = st
+			mu.Unlock()
+		}(m)
+	}
+	wg.Wait()
+	return out
+}
+
+func classifyActivation(status int, raw []byte) string {
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	code := e.Error.Code
+	switch {
+	case code == "ModelNotOpen":
+		return activationNotOpen
+	case status == http.StatusNotFound && strings.Contains(code, "NotFound"):
+		return activationNotFound
+	case status == 400 || status == 422:
+		return activationOpen // a parameter error comes after the activation check
+	case status >= 200 && status < 300:
+		return activationOpen
+	}
+	return activationUnknown
 }
 
 // probeAccount performs a minimal upstream call. Returns ok, latency, message.

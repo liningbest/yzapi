@@ -66,7 +66,8 @@ import type {
   ConfigSnapshotDetail,
   CacheCheckResult,
   ModelPriceInput,
-  PricingSettings
+  PricingSettings,
+  ActivationStatus,
 } from '@/types';
 
 const A = '/api/admin';
@@ -89,7 +90,8 @@ export const accountsApi = {
   remove: (id: number) => del<void>(`${A}/accounts/${id}`),
   setEnabled: (id: number, enabled: boolean) => patch<Account>(`${A}/accounts/${id}/enabled`, { enabled }),
   resetHealth: (id: number) => post<Account>(`${A}/accounts/${id}/reset-health`),
-  discover: (body: DiscoverInput) => post<{ models: string[] }>(`${A}/accounts/discover`, body),
+  discover: (body: DiscoverInput) =>
+    post<{ models: string[]; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
   test: (body: AccountInput) => post<AccountTestResult>(`${A}/accounts/test`, body, { skipErrorToast: true }),
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
   testModel: (id: number, model: string) =>

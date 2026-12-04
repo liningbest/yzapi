@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Checkbox, Input, Modal, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, NeutralTag } from '@/components';
+import { EmptyState, NeutralTag, type NeutralTone } from '@/components';
+import type { ActivationStatus } from '@/types';
 
 interface Props {
   open: boolean;
   /** Model names returned by the upstream. */
   models: string[];
+  /** Activation per model, for presets whose discovery probes it (Volcengine Ark tasks). */
+  status?: Record<string, ActivationStatus>;
   /** Names that already exist in the mappings (pre-checked and locked). */
   mapped: string[];
   onCancel: () => void;
@@ -14,7 +17,15 @@ interface Props {
 }
 
 /** Searchable checkbox list of discovered models. */
-export default function DiscoverModal({ open, models, mapped, onCancel, onConfirm }: Props) {
+const STATUS_TONE: Record<ActivationStatus, NeutralTone> = {
+  open: 'success',
+  not_open: 'warning',
+  not_found: 'danger',
+  unknown: 'neutral',
+};
+const STATUS_RANK: Record<ActivationStatus, number> = { open: 0, unknown: 1, not_open: 2, not_found: 3 };
+
+export default function DiscoverModal({ open, models: rawModels, status, mapped, onCancel, onConfirm }: Props) {
   const { t } = useTranslation(['accounts', 'common']);
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -27,11 +38,23 @@ export default function DiscoverModal({ open, models, mapped, onCancel, onConfir
   }, [open]);
 
   const mappedSet = useMemo(() => new Set(mapped), [mapped]);
+  // With activation known, activated models come first (stable within a state).
+  const models = useMemo(
+    () =>
+      status
+        ? [...rawModels].sort((a, b) => STATUS_RANK[status[a] ?? 'unknown'] - STATUS_RANK[status[b] ?? 'unknown'])
+        : rawModels,
+    [rawModels, status],
+  );
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return kw ? models.filter((m) => m.toLowerCase().includes(kw)) : models;
   }, [models, q]);
-  const unmapped = useMemo(() => models.filter((m) => !mappedSet.has(m)), [models, mappedSet]);
+  // "Select all" leaves out models the upstream says are not activated or not usable.
+  const unmapped = useMemo(
+    () => models.filter((m) => !mappedSet.has(m) && !(status && (status[m] === 'not_open' || status[m] === 'not_found'))),
+    [models, mappedSet, status],
+  );
 
   const toggle = (name: string, checked: boolean) => {
     setSelected((prev) => (checked ? Array.from(new Set([...prev, name])) : prev.filter((x) => x !== name)));
@@ -66,6 +89,7 @@ export default function DiscoverModal({ open, models, mapped, onCancel, onConfir
     >
       <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 12 }}>
         {t('accounts:discover.hint')}
+        {status ? ' ' + t('accounts:discover.activationHint') : ''}
       </Typography.Paragraph>
       <Input.Search
         allowClear
@@ -106,9 +130,10 @@ export default function DiscoverModal({ open, models, mapped, onCancel, onConfir
                 <span className="yz-mono" style={{ flex: 1, fontSize: 13, wordBreak: 'break-all' }}>
                   {name}
                 </span>
-                {locked ? (
-                  <NeutralTag>{t('accounts:discover.mapped')}</NeutralTag>
+                {status?.[name] ? (
+                  <NeutralTag tone={STATUS_TONE[status[name]]}>{t(`accounts:discover.activation.${status[name]}`)}</NeutralTag>
                 ) : null}
+                {locked ? <NeutralTag>{t('accounts:discover.mapped')}</NeutralTag> : null}
               </label>
             );
           })}

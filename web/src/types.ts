@@ -221,6 +221,9 @@ export interface AccountListParams extends PageParams {
   q?: string;
 }
 
+/** Activation of a discovered model, for presets whose discovery probes it. */
+export type ActivationStatus = 'open' | 'not_open' | 'not_found' | 'unknown';
+
 export interface DiscoverInput {
   provider: string;
   account_type?: string;

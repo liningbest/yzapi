@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"yzapi/internal/model"
@@ -128,5 +129,70 @@ func TestRAsyncPresetDiscoverFiltersByAPI(t *testing.T) {
 	// Other presets are unfiltered.
 	if got := discover("custom-json"); len(got) != 6 {
 		t.Fatalf("unfiltered: %v", got)
+	}
+}
+
+// Discovery for volcengine-tasks probes each kept model with an empty-content create
+// body and reports activation from the refusal; other presets report no status.
+func TestRAsyncPresetDiscoverProbesActivation(t *testing.T) {
+	var probes atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"m-open","domain":"VideoGeneration"},{"id":"m-closed","domain":"VideoGeneration"},
+				{"id":"m-gone","domain":"3DGeneration"},{"id":"m-flaky","domain":"3DGeneration"},{"id":"chat","domain":"LLM"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v3/contents/generations/tasks":
+			probes.Add(1)
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			if c, ok := b["content"].([]any); !ok || len(c) != 0 {
+				t.Errorf("probe must send empty content, got %v", b)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch b["model"] {
+			case "m-open":
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"code":"InvalidParameter"}}`))
+			case "m-closed":
+				w.WriteHeader(404)
+				_, _ = w.Write([]byte(`{"error":{"code":"ModelNotOpen"}}`))
+			case "m-gone":
+				w.WriteHeader(404)
+				_, _ = w.Write([]byte(`{"error":{"code":"InvalidEndpointOrModel.NotFound"}}`))
+			default:
+				w.WriteHeader(500)
+			}
+		default:
+			http.Error(w, "unexpected", 400)
+		}
+	}))
+	defer up.Close()
+	s := auditServer(t)
+	admin := auditUser(s, "admin")
+	call := func(provider string) (models []string, status map[string]string) {
+		w := auditCall(s.discoverModels, admin, 0, map[string]any{"provider": provider, "base_url": up.URL + "/api/v3", "api_key": "k"})
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", provider, w.Code, w.Body.String())
+		}
+		var out struct {
+			Models []string          `json:"models"`
+			Status map[string]string `json:"status"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Models, out.Status
+	}
+	models, st := call("volcengine-tasks")
+	if len(models) != 4 || probes.Load() != 4 {
+		t.Fatalf("models %v probes %d", models, probes.Load())
+	}
+	want := map[string]string{"m-open": "open", "m-closed": "not_open", "m-gone": "not_found", "m-flaky": "unknown"}
+	for m, w := range want {
+		if st[m] != w {
+			t.Fatalf("%s: %q want %q (all %v)", m, st[m], w, st)
+		}
+	}
+	probes.Store(0)
+	if _, st := call("custom-json"); st != nil || probes.Load() != 0 {
+		t.Fatalf("unprobed preset: status %v probes %d", st, probes.Load())
 	}
 }

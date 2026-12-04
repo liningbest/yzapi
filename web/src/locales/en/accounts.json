@@ -131,7 +131,14 @@
     "clear": "Clear selection",
     "needBaseUrl": "Fill in the base URL first",
     "needKey": "Fill in the API key first",
-    "hint": "Already-mapped models are pre-checked and locked; newly checked models are added as mappings with the same name."
+    "hint": "Already-mapped models are pre-checked and locked; newly checked models are added as mappings with the same name.",
+    "activationHint": "The tag on the right is the activation state reported by the upstream (probed with an empty request that never creates a task); \"Select all\" leaves out models that are not activated or unavailable.",
+    "activation": {
+      "open": "Activated",
+      "not_open": "Not activated",
+      "not_found": "Unavailable",
+      "unknown": "Unknown"
+    }
   },
   "mappings": {
     "title": "Model mappings",
