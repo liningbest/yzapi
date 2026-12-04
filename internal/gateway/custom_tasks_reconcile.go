@@ -51,7 +51,7 @@ func (g *Gateway) reconcileTasks() {
 		case <-g.stop:
 			return
 		case <-t.C:
-			g.ReconcileTasksOnce(context.Background())
+			g.ReconcileTasksOnce(g.stopCtx)
 		}
 	}
 }
@@ -162,6 +162,9 @@ func (g *Gateway) reconcileTask(ctx context.Context, task *model.CustomTask) {
 // waits for a running reconciliation round, so its last settlement is recorded before
 // the call log store closes. Safe to call more than once.
 func (g *Gateway) Close() {
-	g.stopOnce.Do(func() { close(g.stop) })
+	g.stopOnce.Do(func() {
+		close(g.stop)
+		g.stopCancel() // abort upstream queries in flight instead of waiting out their timeout
+	})
 	g.wg.Wait()
 }

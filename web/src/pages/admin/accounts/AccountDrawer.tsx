@@ -129,6 +129,9 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     status?: Record<string, ActivationStatus>;
   }>({ open: false, models: [] });
   const prevDefault = useRef('');
+  // What the last chosen preset filled in, so switching presets replaces untouched
+  // prefills (as base_url does) instead of keeping the previous preset's values.
+  const prevPrefill = useRef<{ sync: string[]; async: string[]; maps: string }>({ sync: [], async: [], maps: '' });
 
   const providerKey = Form.useWatch('provider', form);
   const accountType = Form.useWatch('account_type', form);
@@ -141,6 +144,10 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     queryFn: () => accountsApi.get(id as number),
     enabled: open && isEdit,
   });
+
+  useEffect(() => {
+    if (open) prevPrefill.current = { sync: [], async: [], maps: '' };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !detail.data) return;
@@ -199,16 +206,23 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       }
       applyBaseUrl(p, at);
       form.setFieldValue('protocols', protocolOptions(p, ty, at));
+      const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+      const prev = prevPrefill.current;
       const curSync = (form.getFieldValue('endpoints') as string[] | undefined) ?? [];
       const curAsync = (form.getFieldValue('async_endpoints') as string[] | undefined) ?? [];
-      if (!curSync.length && !curAsync.length) {
-        if (p?.endpoints?.length) form.setFieldValue('endpoints', p.endpoints);
-        if (p?.async_endpoints?.length) form.setFieldValue('async_endpoints', p.async_endpoints);
+      const nextSync = p.endpoints ?? [];
+      const nextAsync = p.async_endpoints ?? [];
+      if ((!curSync.length && !curAsync.length) || (same(curSync, prev.sync) && same(curAsync, prev.async))) {
+        form.setFieldValue('endpoints', nextSync);
+        form.setFieldValue('async_endpoints', nextAsync);
       }
       const curMaps = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
-      if (p?.default_mappings?.length && !curMaps.some((m) => m?.request_model?.trim())) {
-        form.setFieldValue('mappings', p.default_mappings.map((m) => ({ request_model: m.request_model, upstream_model: m.upstream_model })));
+      const nextMaps = (p.default_mappings ?? []).map((m) => ({ request_model: m.request_model, upstream_model: m.upstream_model }));
+      const mapsKey = (ms: ModelMapping[]) => JSON.stringify(ms.map((m) => [m?.request_model ?? '', m?.upstream_model ?? '']));
+      if (!curMaps.some((m) => m?.request_model?.trim()) ? nextMaps.length > 0 : prev.maps !== '' && mapsKey(curMaps) === prev.maps) {
+        form.setFieldValue('mappings', nextMaps);
       }
+      prevPrefill.current = { sync: nextSync, async: nextAsync, maps: nextMaps.length ? mapsKey(nextMaps) : '' };
     } else if ('account_type' in changed) {
       applyBaseUrl(provider, changed.account_type);
       form.setFieldValue('protocols', protocolOptions(provider, form.getFieldValue('type') as ModelType | undefined, changed.account_type));

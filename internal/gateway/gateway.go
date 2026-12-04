@@ -103,6 +103,8 @@ type Gateway struct {
 	// Background loops (quota refresh, async task reconciliation), stopped by Close.
 	stop           chan struct{}
 	stopOnce       sync.Once
+	stopCtx        context.Context // cancelled by Close: aborts background upstream calls
+	stopCancel     context.CancelFunc
 	wg             sync.WaitGroup
 	reconcileEvery time.Duration
 }
@@ -157,6 +159,7 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 
 		reconcileEvery: time.Minute,
 	}
+	g.stopCtx, g.stopCancel = context.WithCancel(context.Background())
 	g.snap = snapshotHolder{db: db, cipher: cipher}
 	if len(cfg.TrustedProxies) > 0 {
 		m, err := config.NewTrustedProxyMatcher(cfg.TrustedProxies)

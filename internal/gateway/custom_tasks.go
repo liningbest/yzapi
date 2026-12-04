@@ -314,19 +314,36 @@ func (g *Gateway) handleAsyncCreate(req *request) {
 
 // rejectCallbackFields refuses a body asking the upstream to call the client back.
 func rejectCallbackFields(raw map[string]json.RawMessage, form *multipartBody) *GatewayError {
-	for _, f := range callbackFields {
-		if form != nil {
-			if strings.TrimSpace(form.field(f)) != "" {
+	// Names are compared case-insensitively (many upstreams decode JSON that way) and
+	// every multipart part counts, file parts and repeated names included, so neither
+	// "Callback_URL" nor an empty first part followed by a real one gets through.
+	if form != nil {
+		for _, p := range form.parts {
+			if isCallbackField(p.name) && len(bytes.TrimSpace(p.data)) > 0 {
 				return ErrCallbackNotAllowed
 			}
+		}
+		return nil
+	}
+	for k, v := range raw {
+		if !isCallbackField(k) {
 			continue
 		}
-		v := bytes.TrimSpace(raw[f])
+		v = bytes.TrimSpace(v)
 		if len(v) > 0 && string(v) != "null" && string(v) != `""` {
 			return ErrCallbackNotAllowed
 		}
 	}
 	return nil
+}
+
+func isCallbackField(name string) bool {
+	for _, f := range callbackFields {
+		if strings.EqualFold(strings.TrimSpace(name), f) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Gateway) maxInflightAsyncTasks() int64 {
@@ -600,7 +617,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 		}
 		w.Header().Set("Content-Type", ct)
 		w.WriteHeader(resp.StatusCode)
-		_, werr := w.Write(raw)
+		var werr error
+		if len(raw) > 0 {
+			_, werr = w.Write(raw)
+		}
 		g.finishTaskCall(req, resp.StatusCode, werr)
 		return
 	}
@@ -691,6 +711,10 @@ func (g *Gateway) finishTaskCall(req *request, status int, writeErr error) {
 	switch {
 	case writeErr != nil && req.r.Context().Err() != nil:
 		req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
+	case writeErr != nil:
+		// The client is still there, so the copy broke on the upstream side (reset,
+		// idle timeout): the answer was cut short and must not read as a success.
+		req.log.Result, req.log.Error = "upstream_error", truncate(writeErr.Error(), 500)
 	case status >= 500:
 		req.log.Result = "upstream_error"
 	case status >= 400:
@@ -862,6 +886,7 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 			g.rates.addTokens("k:"+strconv.FormatUint(uint64(task.APIKeyID), 10), l.TotalTokens)
 			g.Metrics.Tokens.With(metrics.Label("kind", "prompt")).Add(l.PromptTokens)
 			g.Metrics.Tokens.With(metrics.Label("kind", "completion")).Add(l.CompletionTokens)
+			g.Metrics.Tokens.With(metrics.Label("kind", "cached")).Add(l.CachedTokens)
 		}
 		g.logs.Record(l)
 	}

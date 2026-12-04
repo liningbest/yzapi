@@ -824,3 +824,129 @@ func TestAsyncParsersAndMatcher(t *testing.T) {
 		}
 	}
 }
+
+// Callback fields are matched case-insensitively and across every multipart part:
+// upper-case names, file parts and a real value after an empty first part are refused.
+func TestAsyncRejectsCallbackBypasses(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	for _, body := range []string{
+		`{"model":"seed3d","Callback_URL":"https://evil.example/cb"}`,
+		`{"model":"seed3d","WEBHOOK":"https://evil.example/cb"}`,
+		`{"model":"seed3d","Notify_Url":{"url":"https://evil.example/cb"}}`,
+	} {
+		if w := e.do(http.MethodPost, "/v1"+arkPath, e.key, body, ""); w.Code != 400 {
+			t.Fatalf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	forms := map[string]func(mw *multipart.Writer){
+		"upper-case field": func(mw *multipart.Writer) { _ = mw.WriteField("CALLBACK_URL", "https://evil.example/cb") },
+		"file part": func(mw *multipart.Writer) {
+			fw, _ := mw.CreateFormFile("callback_url", "cb.txt")
+			_, _ = fw.Write([]byte("https://evil.example/cb"))
+		},
+		"empty then real": func(mw *multipart.Writer) {
+			_ = mw.WriteField("webhook_url", "")
+			_ = mw.WriteField("webhook_url", "https://evil.example/cb")
+		},
+	}
+	for name, add := range forms {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("model", "seed3d")
+		add(mw)
+		_ = mw.Close()
+		if w := e.do(http.MethodPost, "/v1"+arkPath, e.key, buf.String(), mw.FormDataContentType()); w.Code != 400 {
+			t.Fatalf("multipart %s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	// A sub-action body is screened the same way.
+	id := e.create(t)
+	if w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"Webhook":"https://evil.example/cb"}`, ""); w.Code != 400 {
+		t.Fatalf("sub-action: %d %s", w.Code, w.Body.String())
+	}
+	if n := up.count(); n != 1 {
+		t.Fatalf("upstream calls %d, want only the one creation", n)
+	}
+}
+
+// Close aborts a reconciliation query that is waiting on a hung upstream instead of
+// holding shutdown for the whole request timeout.
+func TestAsyncCloseAbortsReconcile(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	hung := make(chan struct{}, 1)
+	up.extra = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		select {
+		case hung <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done() // never answers
+		return true
+	}
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	perf := e.g.settings.Get().Performance
+	perf.RequestTimeoutSec = 300
+	if err := e.g.settings.SetPerformance(perf); err != nil {
+		t.Fatal(err)
+	}
+	id := e.create(t)
+	e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("next_poll_at", time.Now().Add(-time.Minute))
+	done := make(chan struct{})
+	go func() {
+		e.g.ReconcileTasksOnce(e.g.stopCtx)
+		close(done)
+	}()
+	select {
+	case <-hung:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconciler never queried the upstream")
+	}
+	start := time.Now()
+	e.g.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconciliation still running after Close")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Close took %v", d)
+	}
+	if tk := e.task(t, id); tk.BillingState != model.TaskBillingPending {
+		t.Fatalf("aborted query must leave the task pending: %+v", tk)
+	}
+}
+
+// A download the upstream cuts short while the client is still connected is logged as
+// an upstream error with the cause, not as a success.
+func TestAsyncTruncatedDownloadLogged(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	up.extra = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/content") {
+			return false
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", "100000")
+		w.WriteHeader(200)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 1000))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack() // drop the connection mid-body
+		if err == nil {
+			_ = conn.Close()
+		}
+		return true
+	}
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	id := e.create(t)
+	e.do(http.MethodGet, "/v1"+arkPath+"/"+id+"/content", e.key, "", "")
+	ls := e.waitLogs(t, 2)
+	l := ls[1]
+	if l.Result != "upstream_error" || l.StatusCode != 200 || l.Error == "" {
+		t.Fatalf("truncated download logged as result=%q status=%d error=%q", l.Result, l.StatusCode, l.Error)
+	}
+}
