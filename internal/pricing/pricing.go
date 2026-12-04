@@ -171,6 +171,10 @@ func Builtin() []model.ModelPrice {
 		cny("doubao-seed-1.8", "volcengine", 0.8, 8, 0.16, "≤16K 档；缓存价按比例推算"),
 		cny("doubao-seed-1.6", "volcengine", 0.8, 8, 0.16, old),
 		cny("doubao-seed-1.6-flash", "volcengine", 0.15, 1.5, 0.03, old),
+		// Volcengine Ark Seed3D (asynchronous 3D generation, volcengine-tasks preset): the
+		// console lists 0.08 CNY per 1K tokens for both geometry and texture; the terminal
+		// task answer reports their sum as completion_tokens, so it is priced as output.
+		cny("doubao-seed3d-3-0", "volcengine-tasks", 0, 80, 0, "方舟控制台价 0.08 元/千 tokens（几何与纹理同价，2026-12-04 核对），按输出 token 计"),
 	}
 }
 

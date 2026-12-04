@@ -14,5 +14,6 @@
 | 智谱 | https://docs.bigmodel.cn/cn/guide/start/pricing | 直接抓取 | 人民币，最低档 |
 | 阿里云百炼 | https://help.aliyun.com/zh/model-studio/model-pricing | 直接抓取 | 人民币，中国区标准价、最低档；`qwen3.7-max` / `qwen3.7-plus` 官网当前有促销，表内填牌价并备注 |
 | 火山方舟豆包 | https://ai.volcengine.com/model ；2.0 发布信息 https://news.qq.com/rain/a/20260214A04AJ700 | 官网价格页为前端渲染无法抓取，用 AI Hub 页面与发布稿 | 人民币，≤32K 档；2.1 系列与 Seed-Evolving 的缓存价官网未列，按 2.0 系列 20% 比例推算并备注 |
+| 火山方舟 Seed3D（异步 3D 生成） | 方舟控制台「在线推理定价」（2026-12-04 核对） | 公开文档未列 3.0 价格 | 人民币 0.08 元/千 tokens，几何与纹理同价；任务终态把两者之和报为 `completion_tokens`，故按输出价 80 元/百万 token 计，行的供应商为 `volcengine-tasks` |
 
 复核方法：每家只信官网自己的页面；第三方汇总只用来定位模型名，不用来定价，`gpt-5.3-codex-spark` 是唯一例外并已备注。下次复核时把本文件的日期和 `BuiltinUpdated` 一起更新。

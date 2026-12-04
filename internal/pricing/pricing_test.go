@@ -45,6 +45,7 @@ func TestLookupPrecedence(t *testing.T) {
 		{"anthropic", "claude-sonnet-4-5-20250929", "claude-sonnet-4-5"},
 		{"custom", "anthropic/claude-sonnet-4-5", "claude-sonnet-4-5"}, // provider-agnostic fallback + vendor prefix
 		{"openai", "GPT-4O", "gpt-4o"},
+		{"volcengine-tasks", "doubao-seed3d-3-0-261128", "doubao-seed3d-3-0"}, // async 3D task, dated id
 	} {
 		p, ok := svc.Lookup(tc.prov, tc.name)
 		if !ok || p.Pattern != tc.want {
