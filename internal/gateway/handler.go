@@ -61,6 +61,7 @@ type request struct {
 	// settleTask is an async task whose creation answer was already terminal: its charge
 	// is this request's log, and it is marked billed once that log is durable.
 	settleTask *model.CustomTask
+	priced     bool // the attempts and the bill were priced already (priceCreationCharge)
 }
 
 func (g *Gateway) newRequest(w http.ResponseWriter, r *http.Request, proto string) *request {
@@ -140,8 +141,10 @@ func (g *Gateway) finish(req *request) {
 		g.Metrics.Tokens.With(metrics.Label("kind", "completion")).Add(l.CompletionTokens)
 		g.Metrics.Tokens.With(metrics.Label("kind", "cached")).Add(l.CachedTokens)
 	}
-	g.priceAttempts(req)
-	applyBill(l, req.factor)
+	if !req.priced { // an async task settled at creation was priced with its task row
+		g.priceAttempts(req)
+		applyBill(l, req.factor)
+	}
 	if len(req.attempts) > 0 {
 		b, _ := json.Marshal(req.attempts)
 		l.Attempts = model.JSON(b)
@@ -160,9 +163,6 @@ func (g *Gateway) finish(req *request) {
 	}
 	if l.TotalTokens > 0 && req.principal != nil {
 		g.rates.addTokens("k:"+strconv.FormatUint(uint64(req.principal.KeyID), 10), l.TotalTokens)
-	}
-	if req.settleTask != nil {
-		g.freezeCreationCharge(req.settleTask, l)
 	}
 	if g.logs.RecordDurable(l) && req.settleTask != nil {
 		g.markCreationSettled(req.settleTask)

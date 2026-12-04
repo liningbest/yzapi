@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -287,6 +288,12 @@ func TestCreationTerminalWaitsForDurableLog(t *testing.T) {
 	task := e.task(t, id)
 	if task.BillingState != model.TaskBillingPendingLog || task.BillRequestID == "" {
 		t.Fatalf("billed before the creation log was durable: %+v", task)
+	}
+	// The charge is frozen by the insert of the task row itself, before the log exists
+	// anywhere but in memory.
+	var snap TaskBillSnapshot
+	if err := json.Unmarshal(task.BillSnapshot, &snap); err != nil || snap.BillMicros != 60000 || snap.CostMicros != 60000 || len(snap.Attempts) == 0 {
+		t.Fatalf("charge not frozen with the task row: %s", task.BillSnapshot)
 	}
 	restore()
 	ls := e.waitLogs(t, 1)

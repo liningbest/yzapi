@@ -375,7 +375,9 @@ func (g *Gateway) checkAsyncInflightLimit(userID uint) *GatewayError {
 // state); one that is already terminal is charged on this request's own log. Such a
 // task is stored in pending_log with that log as its settlement, and finish marks it
 // billed only once the log is durable; otherwise the reconciler completes it (and
-// writes the settlement itself if the log was lost with the process).
+// writes the settlement itself if the log was lost with the process). The charge is
+// priced here and frozen in the task row by the same insert, so a settlement written
+// again after a lost log charges exactly what the log did.
 func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 	if len(req.attempts) == 0 {
 		return
@@ -413,6 +415,9 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 		next := time.Now().Add(firstTaskPoll)
 		task.NextPollAt = &next
 	}
+	if req.settleTask != nil {
+		g.priceCreationCharge(req, task)
+	}
 	g.insertTask(task)
 }
 
@@ -426,25 +431,23 @@ type TaskBillSnapshot struct {
 	Attempts   json.RawMessage `json:"attempts,omitempty"`
 }
 
-// freezeCreationCharge stores the priced charge of the creation request's log on a task
-// settled at creation, before that log is recorded. Should the log be lost, the
-// reconciler rewrites the settlement from this snapshot instead of pricing it again.
-func (g *Gateway) freezeCreationCharge(t *model.CustomTask, l *model.CallLog) {
-	if t.ID == 0 {
+// priceCreationCharge prices the request now, while the task row is still unsaved, and
+// freezes the result on it: the row and its charge are stored by one insert. finish then
+// books the log with this pricing (req.priced) instead of pricing it again.
+func (g *Gateway) priceCreationCharge(req *request, t *model.CustomTask) {
+	g.priceAttempts(req)
+	applyBill(req.log, req.factor)
+	req.priced = true
+	l := req.log
+	attempts, err := json.Marshal(req.attempts)
+	if err != nil {
 		return
 	}
 	b, err := json.Marshal(TaskBillSnapshot{CostMicros: l.CostMicros, CostKnown: l.CostKnown, CostLedger: l.CostLedger,
-		BillMicros: l.BillMicros, BillFactor: l.BillFactor, Attempts: json.RawMessage(l.Attempts)})
+		BillMicros: l.BillMicros, BillFactor: l.BillFactor, Attempts: attempts})
 	if err == nil {
-		err = g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state = ?", t.ID, model.TaskBillingPendingLog).
-			Update("bill_snapshot", model.JSON(b)).Error
+		t.BillSnapshot = model.JSON(b)
 	}
-	if err != nil {
-		// Without the snapshot a lost log is priced again by the reconciler.
-		slog.Error("freeze async task charge", "task", t.ID, "err", err)
-		return
-	}
-	t.BillSnapshot = model.JSON(b)
 }
 
 // markCreationSettled marks a task settled on its creation request's log as billed,

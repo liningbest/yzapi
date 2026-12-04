@@ -85,6 +85,9 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	if err := migrateBillBackfill(db); err != nil {
 		return nil, fmt.Errorf("backfill billed amounts: %w", err)
 	}
+	if err := migrateBillRepair(db); err != nil {
+		return nil, fmt.Errorf("repair billed amounts: %w", err)
+	}
 	if err := migrateModelPriceKey(db); err != nil {
 		return nil, fmt.Errorf("migrate model_prices key: %w", err)
 	}
@@ -800,4 +803,79 @@ func backfillRollupBill(tx *gorm.DB) error {
 		ids = ids[n:]
 	}
 	return nil
+}
+
+// billRepairMarker records that migrateBillRepair has committed.
+const billRepairMarker = "migration.bill_backfill_repair"
+
+// migrateBillRepair runs once, after migrateBillBackfill: an early 1.0.59 build ran that
+// backfill comparing stored timestamps in SQL, so on SQLite an hour written with
+// different offsets could keep only the new calls' bill in its rollup while its logs were
+// backfilled in full, and that build's completion marker stops the backfill from running
+// again. The logs are the record: every retained log's bill is summed per rollup key (the
+// answering account, as logstore.Aggregate books it, hours matched as instants) and a
+// rollup row holding less is raised to it. It never lowers a row, since an hour at the
+// edge of the retention window may have lost some of its logs already. On a fresh
+// upgrade (the fixed backfill) it finds nothing to raise.
+func migrateBillRepair(db *gorm.DB) error {
+	var n int64
+	if err := db.Model(&model.Setting{}).Where("key = ?", billRepairMarker).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(7461229)").Error; err != nil { // arbitrary constant: bill repair
+				return err
+			}
+			if err := tx.Model(&model.Setting{}).Where("key = ?", billRepairMarker).Count(&n).Error; err != nil || n > 0 {
+				return err
+			}
+		}
+		want := map[rollupKey]int64{}
+		var logs []model.CallLog
+		if err := tx.Model(&model.CallLog{}).
+			Select("id, created_at, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, bill_micros").
+			Where("bill_micros <> 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)", model.CostLedgerUnverified).
+			FindInBatches(&logs, 1000, func(_ *gorm.DB, _ int) error {
+				for _, l := range logs {
+					want[rollupKey{l.CreatedAt.Truncate(time.Hour).Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.BillMicros
+				}
+				return nil
+			}).Error; err != nil {
+			return err
+		}
+		if len(want) > 0 {
+			type fix struct {
+				id   uint
+				bill int64
+			}
+			var fixes []fix
+			var batch []model.UsageHourly
+			if err := tx.Model(&model.UsageHourly{}).
+				Select("id, hour, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, bill_micros").
+				FindInBatches(&batch, 1000, func(_ *gorm.DB, _ int) error {
+					for _, r := range batch {
+						k := rollupKey{r.Hour.Truncate(time.Hour).Unix(), r.UserID, r.GroupID, r.APIKeyID, r.AccountID, r.Provider, r.RequestModel, r.ModelGroup, r.APIType}
+						if v, ok := want[k]; ok && v > r.BillMicros {
+							fixes = append(fixes, fix{r.ID, v})
+						}
+					}
+					return nil
+				}).Error; err != nil {
+				return err
+			}
+			for _, f := range fixes {
+				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", f.id).Update("bill_micros", f.bill).Error; err != nil {
+					return err
+				}
+			}
+			if len(fixes) > 0 {
+				slog.Warn("bill repair: raised hourly rollup bills to their call logs", "rows", len(fixes))
+			}
+		}
+		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error
+	})
 }

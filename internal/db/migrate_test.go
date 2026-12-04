@@ -267,3 +267,51 @@ func TestMigrateBillBackfillMixedHourOffsets(t *testing.T) {
 		}
 	}
 }
+
+// A database whose first backfill ran on an early 1.0.59 build (marker written, the
+// mixed-offset hour left with only the new bill) is repaired once from its logs; a row
+// holding more than its retained logs (an hour at the retention edge) is not lowered.
+func TestMigrateBillRepairAfterEarlyBackfill(t *testing.T) {
+	cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec("DELETE FROM settings WHERE key = ?", billRepairMarker) // the early build had no repair
+	cst := time.FixedZone("CST", 8*3600)
+	h := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	for _, l := range []model.CallLog{
+		{RequestID: "old", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 700, CostLedger: model.CostLedgerUSD, BillMicros: 700, BillFactor: 1, CreatedAt: h.Add(5 * time.Minute).In(cst)},
+		{RequestID: "new", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 1000, CostLedger: model.CostLedgerUSD, BillMicros: 2000, BillFactor: 2, CreatedAt: h.Add(40 * time.Minute).In(cst)},
+		{RequestID: "edge", UserID: 4, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 100, CostLedger: model.CostLedgerUSD, BillMicros: 100, BillFactor: 1, CreatedAt: h.Add(-48 * time.Hour)},
+	} {
+		if err := db.Create(&l).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []model.UsageHourly{
+		{Hour: h, UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 2, CostMicros: 1700, BillMicros: 2000},
+		{Hour: h.Add(-48 * time.Hour), UserID: 4, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 3, CostMicros: 300, BillMicros: 300},
+	} {
+		if err := db.Create(&r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ := db.DB()
+	s.Close()
+
+	for i := 0; i < 2; i++ {
+		db, err = Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a, e model.UsageHourly
+		db.Where("user_id = 1").First(&a)
+		db.Where("user_id = 4").First(&e)
+		s, _ := db.DB()
+		s.Close()
+		if a.BillMicros != 2700 || e.BillMicros != 300 {
+			t.Fatalf("start %d: rollup bills %d / %d, want 2700 / 300", i+1, a.BillMicros, e.BillMicros)
+		}
+	}
+}
