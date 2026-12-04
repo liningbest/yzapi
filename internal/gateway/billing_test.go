@@ -268,3 +268,72 @@ func TestAsyncSettlementWaitsForDurableLog(t *testing.T) {
 		t.Fatalf("user month %+v", u)
 	}
 }
+
+const createdTerminal = `{"id":"cgt-done","status":"succeeded","usage":{"completion_tokens":30000,"total_tokens":30000}}`
+
+// A creation answer that is already terminal is charged on the creation request's log.
+// The task is marked billed only once that log is durable: with the journal unwritable
+// it stays pending_log and the reconciler completes it after the log is committed; if
+// the log is lost the reconciler writes the settlement under the same request id.
+func TestCreationTerminalWaitsForDurableLog(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	up.createFn = func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, createdTerminal) }
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+
+	restore := e.logs.DetachJournalForTest()
+	id := e.create(t)
+	task := e.task(t, id)
+	if task.BillingState != model.TaskBillingPendingLog || task.BillRequestID == "" {
+		t.Fatalf("billed before the creation log was durable: %+v", task)
+	}
+	restore()
+	ls := e.waitLogs(t, 1)
+	if ls[0].RequestID != task.BillRequestID || ls[0].TotalTokens != 30000 {
+		t.Fatalf("creation log %+v", ls[0])
+	}
+	age := func() {
+		e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("updated_at", time.Now().Add(-time.Hour))
+	}
+	age()
+	e.g.ReconcileTasksOnce(context.Background())
+	if task = e.task(t, id); task.BillingState != model.TaskBillingBilled {
+		t.Fatalf("not billed after the log was committed: %s", task.BillingState)
+	}
+	if n := len(e.waitLogs(t, 1)); n != 1 {
+		t.Fatalf("logs %d", n)
+	}
+	if u := e.g.UserMonth(e.userID(t)); u.Tokens != 30000 || u.BillMicros != 60000 {
+		t.Fatalf("charged %+v, want once", u)
+	}
+
+	// The log lost before it was committed (process exit): the reconciler writes it.
+	e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("billing_state", model.TaskBillingPendingLog)
+	e.db.Where("request_id = ?", task.BillRequestID).Delete(&model.CallLog{})
+	age()
+	e.g.ReconcileTasksOnce(context.Background())
+	var l model.CallLog
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && e.db.Where("request_id = ?", task.BillRequestID).First(&l).Error != nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if l.TotalTokens != 30000 || l.BillMicros != 60000 {
+		t.Fatalf("settlement rewritten: %+v", l)
+	}
+	if task = e.task(t, id); task.BillingState != model.TaskBillingBilled {
+		t.Fatalf("not billed after the rewrite: %s", task.BillingState)
+	}
+}
+
+// With a writable journal the creation-terminal task is billed at once, as before.
+func TestCreationTerminalBilledAtOnce(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	up.createFn = func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, createdTerminal) }
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	id := e.create(t)
+	if task := e.task(t, id); task.BillingState != model.TaskBillingBilled {
+		t.Fatalf("state %s", task.BillingState)
+	}
+}

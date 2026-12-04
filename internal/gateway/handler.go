@@ -58,6 +58,9 @@ type request struct {
 	factor       float64     // price coefficient frozen for this call (set in prepare)
 	limits       quotaLimits // monthly caps applying to the caller
 	skipUnpriced bool        // a candidate account was skipped for lacking a price
+	// settleTask is an async task whose creation answer was already terminal: its charge
+	// is this request's log, and it is marked billed once that log is durable.
+	settleTask *model.CustomTask
 }
 
 func (g *Gateway) newRequest(w http.ResponseWriter, r *http.Request, proto string) *request {
@@ -158,7 +161,9 @@ func (g *Gateway) finish(req *request) {
 	if l.TotalTokens > 0 && req.principal != nil {
 		g.rates.addTokens("k:"+strconv.FormatUint(uint64(req.principal.KeyID), 10), l.TotalTokens)
 	}
-	g.logs.Record(l)
+	if g.logs.RecordDurable(l) && req.settleTask != nil {
+		g.markCreationSettled(req.settleTask)
+	}
 	if g.BodySink != nil && g.BodySink.Enabled() {
 		reqLimit, _ := g.BodySink.Limits()
 		rb, rt := req.body, false

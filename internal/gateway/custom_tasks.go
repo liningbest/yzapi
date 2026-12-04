@@ -372,7 +372,10 @@ func (g *Gateway) checkAsyncInflightLimit(userID uint) *GatewayError {
 // bindAsyncTask runs on a 2xx creation answer before it is written to the client: it
 // records the task binding and books the creation attempt's usage. A creation answer is
 // normally just an ID (usage "none" for this request, the charge comes at the terminal
-// state); one that is already terminal is charged here and stored as billed.
+// state); one that is already terminal is charged on this request's own log. Such a
+// task is stored in pending_log with that log as its settlement, and finish marks it
+// billed only once the log is durable; otherwise the reconciler completes it (and
+// writes the settlement itself if the log was lost with the process).
 func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 	if len(req.attempts) == 0 {
 		return
@@ -394,12 +397,14 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 		if u.PromptTokensDetails != nil {
 			req.log.CachedTokens = int64(u.PromptTokensDetails.CachedTokens)
 		}
-		task.BillingState, task.BillUsageStatus = model.TaskBillingBilled, model.UsageConfirmed
+		task.BillingState, task.BillUsageStatus = model.TaskBillingPendingLog, model.UsageConfirmed
 		task.PromptTokens, task.CompletionTokens, task.CachedTokens = a.PromptTokens, a.CompletionTokens, req.log.CachedTokens
 		task.BillRequestID = req.id
+		req.settleTask = task
 	case answerNoUsage:
 		a.UsageStatus = model.UsageUnknown
-		task.BillingState, task.BillUsageStatus, task.BillRequestID = model.TaskBillingBilled, model.UsageUnknown, req.id
+		task.BillingState, task.BillUsageStatus, task.BillRequestID = model.TaskBillingPendingLog, model.UsageUnknown, req.id
+		req.settleTask = task
 	case answerFailed:
 		a.UsageStatus = model.UsageNone
 		task.BillingState = model.TaskBillingBilled
@@ -409,6 +414,18 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 		task.NextPollAt = &next
 	}
 	g.insertTask(task)
+}
+
+// markCreationSettled marks a task settled on its creation request's log as billed,
+// once that log is durable.
+func (g *Gateway) markCreationSettled(t *model.CustomTask) {
+	if t.ID == 0 {
+		return // the binding was not stored
+	}
+	if err := g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state = ?", t.ID, model.TaskBillingPendingLog).
+		Updates(map[string]any{"billing_state": model.TaskBillingBilled, "updated_at": time.Now()}).Error; err != nil {
+		slog.Error("mark async task billed at creation", "task", t.ID, "err", err) // the reconciler finishes it
+	}
 }
 
 func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.CustomTask {

@@ -683,13 +683,115 @@ func migrateBillBackfill(db *gorm.DB) error {
 				return err
 			}
 		}
+		if err := backfillRollupBill(tx); err != nil {
+			return err
+		}
 		if err := tx.Exec("UPDATE call_logs SET bill_micros = cost_micros, bill_factor = 1 WHERE bill_factor = 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)",
 			model.CostLedgerUnverified).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec("UPDATE usage_hourlies SET bill_micros = COALESCE(cost_micros, 0) WHERE bill_micros = 0").Error; err != nil {
-			return err
-		}
 		return tx.Create(&model.Setting{Key: billBackfillMarker, Value: "done", UpdatedAt: time.Now()}).Error
 	})
+}
+
+// rollupKey is the hourly rollup's dimension key (the same as logstore.Aggregate's).
+type rollupKey struct {
+	hour                      int64
+	user, group, key, account uint
+	provider, model, mg, api  string
+}
+
+// backfillRollupBill gives the hourly rollup the bill of the calls recorded before
+// coefficients existed, without touching what 1.0.59 already booked:
+//   - an hour holding a 1.0.59 log (bill_factor > 0) may mix old and new calls, so each
+//     old log's cost (its bill at coefficient 1) is added to the row it was booked on
+//     (the answering account, as Aggregate books the bill); old logs of such recent
+//     hours are still inside the retention window;
+//   - every other hour only holds old calls (their logs may be purged already), so a
+//     row without a bill gets bill = cost.
+//
+// It runs before call_logs are backfilled, while old logs still carry bill_factor 0.
+func backfillRollupBill(tx *gorm.DB) error {
+	var newTimes []time.Time
+	if err := tx.Model(&model.CallLog{}).Where("bill_factor > 0").Pluck("created_at", &newTimes).Error; err != nil {
+		return err
+	}
+	newHours := make(map[int64]bool, len(newTimes))
+	for _, t := range newTimes {
+		newHours[t.Truncate(time.Hour).Unix()] = true
+	}
+
+	if len(newHours) > 0 {
+		var legacy []struct {
+			CreatedAt                            time.Time
+			UserID, GroupID, APIKeyID, AccountID uint
+			Provider, RequestModel, ModelGroup   string
+			APIType                              string
+			CostMicros                           int64
+		}
+		if err := tx.Model(&model.CallLog{}).
+			Select("created_at, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, cost_micros").
+			Where("bill_factor = 0 AND cost_micros <> 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)", model.CostLedgerUnverified).
+			Scan(&legacy).Error; err != nil {
+			return err
+		}
+		add := map[rollupKey]int64{}
+		var lo, hi time.Time
+		for _, l := range legacy {
+			h := l.CreatedAt.Truncate(time.Hour)
+			if !newHours[h.Unix()] {
+				continue
+			}
+			add[rollupKey{h.Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.CostMicros
+			if lo.IsZero() || h.Before(lo) {
+				lo = h
+			}
+			if h.After(hi) {
+				hi = h
+			}
+		}
+		if len(add) > 0 {
+			var rows []model.UsageHourly
+			if err := tx.Where("hour >= ? AND hour <= ?", lo, hi).Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, r := range rows {
+				k := rollupKey{r.Hour.Truncate(time.Hour).Unix(), r.UserID, r.GroupID, r.APIKeyID, r.AccountID, r.Provider, r.RequestModel, r.ModelGroup, r.APIType}
+				v, ok := add[k]
+				if !ok {
+					continue
+				}
+				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", r.ID).
+					Update("bill_micros", gorm.Expr("COALESCE(bill_micros, 0) + ?", v)).Error; err != nil {
+					return err
+				}
+				delete(add, k)
+			}
+			if len(add) > 0 {
+				slog.Warn("bill backfill: old calls without a matching rollup row; run a usage rebuild for those hours", "rows", len(add))
+			}
+		}
+	}
+
+	var zero []struct {
+		ID   uint
+		Hour time.Time
+	}
+	if err := tx.Model(&model.UsageHourly{}).Select("id, hour").Where("bill_micros = 0 AND cost_micros <> 0").Scan(&zero).Error; err != nil {
+		return err
+	}
+	ids := make([]uint, 0, len(zero))
+	for _, z := range zero {
+		if !newHours[z.Hour.Truncate(time.Hour).Unix()] {
+			ids = append(ids, z.ID)
+		}
+	}
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		if err := tx.Exec("UPDATE usage_hourlies SET bill_micros = cost_micros WHERE id IN ?", ids[:n]).Error; err != nil {
+			return err
+		}
+		ids = ids[n:]
+	}
+	return nil
 }
