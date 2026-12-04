@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -699,6 +700,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 		Data []struct {
 			ID           string          `json:"id"`
 			Name         string          `json:"name"`
+			Domain       string          `json:"domain"`
 			APISupported map[string]bool `json:"api_supported"`
 		} `json:"data"`
 		Models []struct {
@@ -709,13 +711,18 @@ func (s *Server) discoverModels(c *gin.Context) {
 	_ = json.Unmarshal(raw, &parsed)
 	var models []string
 	seen := map[string]bool{}
-	discoverAPI := ""
+	discoverAPI, discoverDomains := "", []string(nil)
 	if p, ok := provider.Get(in.Provider); ok {
-		discoverAPI = p.DiscoverAPI
+		discoverAPI, discoverDomains = p.DiscoverAPI, p.DiscoverDomains
 	}
 	for _, d := range parsed.Data {
-		if discoverAPI != "" && !d.APISupported[discoverAPI] {
-			continue
+		if discoverAPI != "" {
+			if d.APISupported != nil && !d.APISupported[discoverAPI] {
+				continue
+			}
+			if d.APISupported == nil && !slices.Contains(discoverDomains, d.Domain) {
+				continue
+			}
 		}
 		id := d.ID
 		if id == "" {

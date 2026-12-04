@@ -24,10 +24,13 @@ type Provider struct {
 	Discover     bool          `json:"discover"`    // supports GET /models
 	// DiscoverAPI, when set, keeps only the listed models whose api_supported object
 	// marks this API true (Ark lists chat, embedding, 3D and video models together; the
-	// asynchronous-task preset wants only those served by contents/generations).
-	DiscoverAPI string `json:"-"`
-	Custom      bool   `json:"custom"`
-	Icon        string `json:"icon"`
+	// asynchronous-task preset wants only those served by contents/generations). A row
+	// without api_supported is kept when its domain is in DiscoverDomains (Ark omits
+	// api_supported on some newer models, e.g. Seed3D 3.0).
+	DiscoverAPI     string   `json:"-"`
+	DiscoverDomains []string `json:"-"`
+	Custom          bool     `json:"custom"`
+	Icon            string   `json:"icon"`
 	// Endpoints pre-fills the endpoint paths of a custom (non-chat JSON) account.
 	Endpoints []string `json:"endpoints,omitempty"`
 	// AsyncEndpoints pre-fills the asynchronous task paths of a custom account
@@ -200,7 +203,8 @@ var registry = []Provider{
 	{Key: "volcengine-tasks", Name: "火山方舟 (异步任务: 3D / 视频)", BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
 		Types:      []string{model.TypeCustom},
 		Protocols:  []string{model.ProtoCustomJSON},
-		AuthHeader: "bearer", Discover: true, DiscoverAPI: "contents/generations", Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
+		AuthHeader: "bearer", Discover: true, DiscoverAPI: "contents/generations",
+		DiscoverDomains: []string{"3DGeneration", "VideoGeneration"}, Icon: "volcengine", AsyncEndpoints: []string{"/contents/generations/tasks"},
 		// Seed3D 3.0 as listed by Ark's GET /models (verified with a real task): its create
 		// body is {"model","geometry_quality":"low"|...,"content":[{"type":"image_url",...}]}
 		// and it bills geometry + texture tokens as completion_tokens. Endpoint ids (ep-...)

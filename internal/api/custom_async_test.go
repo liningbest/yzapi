@@ -92,7 +92,8 @@ func TestRAsyncInflightSetting(t *testing.T) {
 }
 
 // The volcengine-tasks preset discovers models from Ark's GET /models but keeps only
-// those served by contents/generations (3D / video), not the chat or embedding rows.
+// those served by contents/generations (3D / video), not the chat or embedding rows; a
+// row without api_supported (Seed3D 3.0 as Ark lists it) is kept by its domain.
 func TestRAsyncPresetDiscoverFiltersByAPI(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v3/models" || r.Header.Get("Authorization") != "Bearer ark-k" {
@@ -101,6 +102,7 @@ func TestRAsyncPresetDiscoverFiltersByAPI(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"object":"list","data":[
 			{"id":"doubao-seed-2-0-pro-260215","domain":"LLM"},
+			{"id":"doubao-seedream-x","domain":"ImageGeneration"},
 			{"id":"doubao-seed3d-3-0-261128","domain":"3DGeneration"},
 			{"id":"doubao-seedance-2-0-mini-260615","domain":"VideoGeneration","api_supported":{"contents/generations":true}},
 			{"id":"doubao-seed3d-2-0-260328","domain":"3DGeneration","api_supported":{"contents/generations":true}},
@@ -120,11 +122,11 @@ func TestRAsyncPresetDiscoverFiltersByAPI(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return out.Models
 	}
-	if got := strings.Join(discover("volcengine-tasks"), ","); got != "doubao-seedance-2-0-mini-260615,doubao-seed3d-2-0-260328" {
+	if got := strings.Join(discover("volcengine-tasks"), ","); got != "doubao-seed3d-3-0-261128,doubao-seedance-2-0-mini-260615,doubao-seed3d-2-0-260328" {
 		t.Fatalf("filtered: %s", got)
 	}
 	// Other presets are unfiltered.
-	if got := discover("custom-json"); len(got) != 5 {
+	if got := discover("custom-json"); len(got) != 6 {
 		t.Fatalf("unfiltered: %v", got)
 	}
 }
