@@ -36,5 +36,9 @@
   "tokensPerMinute": "每分鐘 Token 上限",
   "requestsPerMinute": "每分鐘請求上限",
   "billingFactor": "價格係數",
-  "moneyQuota": "金額額度"
+  "moneyQuota": "金額額度",
+  "concurrency": "並發上限",
+  "perKey": "單 Key",
+  "billingFactorShort": "係數",
+  "usageOfQuota": "本月用量 / 額度"
 }

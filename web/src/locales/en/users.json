@@ -42,6 +42,7 @@
     "tokenQuotaExtra": "Per calendar month, empty means unlimited; enforced together with the group quota, whichever is reached first",
     "moneyQuota": "Personal spending limit",
     "moneyQuotaExtra": "Billed amount ({{currency}}) per calendar month, empty means unlimited; while set, models without a price cannot be called",
-    "month": "This month / limit"
+    "month": "This month / limit",
+    "factorShort": "Coefficient"
   }
 }

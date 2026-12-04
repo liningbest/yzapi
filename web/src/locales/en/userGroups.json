@@ -36,5 +36,9 @@
   "tokensPerMinute": "Tokens per minute",
   "requestsPerMinute": "Requests per minute",
   "billingFactor": "Price coefficient",
-  "moneyQuota": "Spending limit"
+  "moneyQuota": "Spending limit",
+  "concurrency": "Concurrency",
+  "perKey": "Per key",
+  "billingFactorShort": "Coef.",
+  "usageOfQuota": "This month / limit"
 }

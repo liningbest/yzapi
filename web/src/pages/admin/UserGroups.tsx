@@ -20,7 +20,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { modelGroupsApi, userGroupsApi } from '@/api';
 import { committedResult } from '@/api/client';
-import { EmptyState, FilterBar, FormDrawer, NeutralTag, PageHeader, ProportionBar, TokenText, TypeTag } from '@/components';
+import { EmptyState, FilterBar, FormDrawer, NeutralTag, PageHeader, ProportionBar, TypeTag } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
 import type { UserGroup, UserGroupInput } from '@/types';
 import { PRIMARY, SEMANTIC } from '@/utils/constants';
@@ -185,6 +185,8 @@ export default function UserGroups() {
     {
       title: t('common:common.name'),
       dataIndex: 'name',
+      width: 170,
+      ellipsis: true,
       render: (v: string, r) => (
         <Space size={8}>
           <Typography.Text strong>{v}</Typography.Text>
@@ -198,56 +200,56 @@ export default function UserGroups() {
       ),
     },
     {
-      title: t('userGroups:maxConcurrency'),
+      title: t('userGroups:concurrency'),
       dataIndex: 'max_concurrency',
       width: 120,
-      align: 'right',
-      render: (v: number) => (v > 0 ? formatNumber(v) : <Typography.Text type="secondary">{unlimited}</Typography.Text>),
+      render: (v: number, r) => (
+        <div style={{ lineHeight: 1.5, whiteSpace: 'nowrap' }}>
+          <div style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {v > 0 ? formatNumber(v) : <Typography.Text type="secondary">{unlimited}</Typography.Text>}
+          </div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {t('userGroups:perKey')}{' '}
+            {r.key_max_concurrency > 0 ? formatNumber(r.key_max_concurrency) : t('userGroups:inheritGroup')}
+          </Typography.Text>
+        </div>
+      ),
     },
     {
-      title: t('userGroups:keyMaxConcurrency'),
-      dataIndex: 'key_max_concurrency',
-      width: 140,
-      align: 'right',
-      render: (v: number) =>
-        v > 0 ? formatNumber(v) : <Typography.Text type="secondary">{t('userGroups:inheritGroup')}</Typography.Text>,
-    },
-    {
-      title: t('userGroups:tokenQuota'),
-      dataIndex: 'token_quota',
-      width: 120,
-      align: 'right',
-      render: (v: number) =>
-        v > 0 ? (
-          <Tooltip title={formatNumber(v)}>
-            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatTokens(v)}</span>
-          </Tooltip>
-        ) : (
-          <Typography.Text type="secondary">{unlimited}</Typography.Text>
-        ),
-    },
-    {
-      title: t('userGroups:billingFactor'),
+      title: t('userGroups:billingFactorShort'),
       dataIndex: 'billing_factor',
-      width: 100,
+      width: 72,
       align: 'right',
       render: (v: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>×{v ?? 1}</span>,
     },
     {
-      title: t('userGroups:moneyQuota'),
-      dataIndex: 'money_quota',
-      width: 120,
-      align: 'right',
-      render: (v: number) =>
-        v > 0 ? (
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v, currency)}</span>
-        ) : (
-          <Typography.Text type="secondary">{unlimited}</Typography.Text>
-        ),
+      title: t('userGroups:usageOfQuota'),
+      key: 'usage',
+      width: 240,
+      render: (_: unknown, r) => {
+        const line = (used: string, quota: string | null, value: number, total: number) => (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap', fontSize: 12, lineHeight: 1.7 }}>
+            <span style={{ fontVariantNumeric: 'tabular-nums', minWidth: 104 }}>
+              {used}
+              <Typography.Text type="secondary"> / {quota ?? unlimited}</Typography.Text>
+            </span>
+            {total > 0 ? <ProportionBar value={value} total={total} color={quotaColor(value, total)} width={48} /> : null}
+          </div>
+        );
+        const used = r.tokens_used_month ?? 0;
+        const money = r.money_used_month ?? 0;
+        return (
+          <div>
+            {line(formatTokens(used), r.token_quota > 0 ? formatTokens(r.token_quota) : null, used, r.token_quota)}
+            {line(formatMoney(money, currency), r.money_quota > 0 ? formatMoney(r.money_quota, currency) : null, money, r.money_quota)}
+          </div>
+        );
+      },
     },
     {
       title: t('userGroups:modelGroups'),
       dataIndex: 'model_groups',
+      minWidth: 120,
       render: (v: UserGroup['model_groups']) =>
         v && v.length ? (
           <Space size={[4, 4]} wrap>
@@ -262,7 +264,7 @@ export default function UserGroups() {
     {
       title: t('userGroups:members'),
       dataIndex: 'members_count',
-      width: 100,
+      width: 72,
       align: 'right',
       render: (v: number) => (
         <Space size={4}>
@@ -272,35 +274,9 @@ export default function UserGroups() {
       ),
     },
     {
-      title: t('userGroups:monthUsage'),
-      dataIndex: 'tokens_used_month',
-      width: 220,
-      render: (v: number, r) => (
-        <div>
-          <TokenText value={v} style={{ fontWeight: 500 }} />
-          {r.token_quota > 0 ? (
-            <div style={{ marginTop: 4 }}>
-              <ProportionBar value={v} total={r.token_quota} color={quotaColor(v, r.token_quota)} width={100} />
-            </div>
-          ) : null}
-          <div style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(r.money_used_month ?? 0, currency)}</div>
-          {r.money_quota > 0 ? (
-            <div style={{ marginTop: 4 }}>
-              <ProportionBar
-                value={r.money_used_month ?? 0}
-                total={r.money_quota}
-                color={quotaColor(r.money_used_month ?? 0, r.money_quota)}
-                width={100}
-              />
-            </div>
-          ) : null}
-        </div>
-      ),
-    },
-    {
       title: t('common:common.status'),
       dataIndex: 'enabled',
-      width: 90,
+      width: 72,
       render: (v: boolean, r) => {
         const node = (
           <Switch
@@ -317,7 +293,7 @@ export default function UserGroups() {
     {
       title: t('common:common.actions'),
       key: 'actions',
-      width: 100,
+      width: 90,
       fixed: 'right',
       render: (_, r) => {
         const deleteDisabled = r.is_default || r.members_count > 0;
@@ -379,7 +355,7 @@ export default function UserGroups() {
           columns={columns}
           dataSource={list.data?.items ?? []}
           loading={list.isLoading}
-          scroll={{ x: 'max-content' }}
+          scroll={{ x: 940 }}
           pagination={pagination(list.data?.total)}
           locale={{
             emptyText: (

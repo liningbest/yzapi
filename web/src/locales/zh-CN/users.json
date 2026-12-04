@@ -42,6 +42,7 @@
     "tokenQuotaExtra": "按自然月统计，留空不限制；与用户组配额同时生效，先到先限",
     "moneyQuota": "个人金额额度",
     "moneyQuotaExtra": "按计费金额（{{currency}}）和自然月统计，留空不限制；设置后未配置价格的模型将无法调用",
-    "month": "本月用量 / 额度"
+    "month": "本月用量 / 额度",
+    "factorShort": "系数"
   }
 }

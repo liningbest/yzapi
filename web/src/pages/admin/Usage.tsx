@@ -269,7 +269,7 @@ export default function Usage() {
 
       <Row gutter={[16, 16]}>
         {dims.map((d, i) => (
-          <Col key={d.key} xs={24} md={12} xl={8}>
+          <Col key={d.key} xs={24} lg={12} xxl={8}>
             <DimTable
               title={d.title}
               icon={d.icon}

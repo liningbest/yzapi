@@ -39,6 +39,7 @@ export default function DimTable({ title, icon, items, currency, loading, provid
       title: t('common:common.name'),
       dataIndex: 'name',
       ellipsis: true,
+      minWidth: 120,
       render: (v: string, r) => {
         const { label, deleted } = splitDeleted(v || String(r.key));
         return (
@@ -57,7 +58,7 @@ export default function DimTable({ title, icon, items, currency, loading, provid
     {
       title: t('common:common.requests'),
       dataIndex: 'requests',
-      width: 90,
+      width: 72,
       align: 'right',
       sorter: (a, b) => a.requests - b.requests,
       render: (v: number, r) => {
@@ -75,53 +76,41 @@ export default function DimTable({ title, icon, items, currency, loading, provid
     {
       title: t('common:common.totalTokens'),
       dataIndex: 'total_tokens',
-      width: 100,
+      width: 116,
       align: 'right',
       sorter: (a, b) => a.total_tokens - b.total_tokens,
       defaultSortOrder: 'descend',
-      render: (v: number) => <TokenText value={v} style={{ fontWeight: 500 }} />,
-    },
-    {
-      title: t('common:common.cachedTokens'),
-      dataIndex: 'cached_tokens',
-      width: 100,
-      align: 'right',
-      sorter: (a, b) => a.cached_tokens - b.cached_tokens,
-      render: (v: number) => <TokenText value={v} />,
-    },
-    {
-      title: t('common:common.cost'),
-      dataIndex: 'cost',
-      width: 100,
-      align: 'right',
-      sorter: (a, b) => (a.cost ?? 0) - (b.cost ?? 0),
-      render: (v: number | undefined) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v ?? 0, currency)}</span>,
+      render: (v: number, r) => (
+        <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.5 }}>
+          <Tooltip title={`${t('common:common.cachedTokens')}: ${formatNumber(r.cached_tokens ?? 0)}`}>
+            <span>
+              <TokenText value={v} style={{ fontWeight: 500 }} />
+            </span>
+          </Tooltip>
+          <ProportionBar value={v} total={totalTokens} color={color} width={40} />
+        </div>
+      ),
     },
     {
       title: t('common:common.bill'),
       dataIndex: 'bill',
-      width: 100,
+      width: 150,
       align: 'right',
       sorter: (a, b) => (a.bill ?? 0) - (b.bill ?? 0),
-      render: (v: number | undefined) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(v ?? 0, currency)}</span>,
-    },
-    {
-      title: t('common:common.margin'),
-      dataIndex: 'margin',
-      width: 100,
-      align: 'right',
-      sorter: (a, b) => (a.margin ?? 0) - (b.margin ?? 0),
-      render: (v: number | undefined) => (
-        <span style={{ fontVariantNumeric: 'tabular-nums', color: (v ?? 0) < 0 ? 'var(--yz-danger, #cf1322)' : undefined }}>
-          {formatMoney(v ?? 0, currency)}
-        </span>
-      ),
-    },
-    {
-      title: t('common:common.proportion'),
-      key: 'ratio',
-      width: 150,
-      render: (_, r) => <ProportionBar value={r.total_tokens} total={totalTokens} color={color} width={70} />,
+      render: (v: number | undefined, r) => {
+        const m = r.margin ?? 0;
+        return (
+          <div style={{ fontVariantNumeric: 'tabular-nums', lineHeight: 1.5, whiteSpace: 'nowrap' }}>
+            <div style={{ fontWeight: 500 }}>{formatMoney(v ?? 0, currency)}</div>
+            <Tooltip title={`${t('common:common.cost')} · ${t('common:common.margin')}`}>
+              <span style={{ fontSize: 12, color: 'var(--yz-text-tertiary)' }}>
+                {formatMoney(r.cost ?? 0, currency)} ·{' '}
+                <span style={{ color: m < 0 ? 'var(--yz-danger, #cf1322)' : undefined }}>{formatMoney(m, currency)}</span>
+              </span>
+            </Tooltip>
+          </div>
+        );
+      },
     },
   ];
 

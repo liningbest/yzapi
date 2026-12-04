@@ -224,58 +224,51 @@ export default function Users() {
   const isLastAdmin = (u: AdminUser) => Boolean(u.is_last_admin);
   const isSelf = (u: AdminUser) => me?.id === u.id;
 
+  const small = { fontSize: 12, lineHeight: 1.5 } as const;
   const columns: ColumnsType<AdminUser> = [
     {
       title: t('common:common.username'),
       dataIndex: 'username',
-      width: 200,
+      width: 190,
       render: (v: string, r) => (
-        <Space size={10} style={{ whiteSpace: 'nowrap' }}>
-          <Avatar size={24} shape="square" style={{ background: avatarColor(v), fontWeight: 600, fontSize: 12, borderRadius: 4 }}>
+        <Space size={10} align="center" style={{ whiteSpace: 'nowrap' }}>
+          <Avatar size={28} shape="square" style={{ background: avatarColor(v), fontWeight: 600, fontSize: 12, borderRadius: 4 }}>
             {v.slice(0, 1).toUpperCase()}
           </Avatar>
-          <span style={{ whiteSpace: 'nowrap' }}>
-            <Typography.Text strong>{v}</Typography.Text>
-            {isSelf(r) ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
-                {t('users:you')}
-              </Typography.Text>
-            ) : null}
-          </span>
+          <div style={{ lineHeight: 1.4 }}>
+            <div>
+              <Typography.Text strong>{v}</Typography.Text>
+              {isSelf(r) ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
+                  {t('users:you')}
+                </Typography.Text>
+              ) : null}
+            </div>
+            <RoleTag role={r.role} />
+          </div>
         </Space>
       ),
     },
     {
-      title: t('common:common.role'),
-      dataIndex: 'role',
-      width: 96,
-      render: (v: Role) => <RoleTag role={v} />,
-    },
-    {
-      title: t('common:common.userGroup'),
+      title: `${t('common:common.userGroup')} / ${t('users:billing.factorShort')}`,
       dataIndex: 'group_name',
-      width: 120,
+      width: 130,
       ellipsis: true,
-      render: (v: string) => v || '-',
-    },
-    {
-      title: t('users:billing.factor'),
-      dataIndex: 'billing_factor',
-      width: 100,
-      align: 'right',
-      render: (v: number) =>
-        v > 0 ? (
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>×{v}</span>
-        ) : (
-          <Typography.Text type="secondary">{t('users:billing.inherit')}</Typography.Text>
-        ),
+      render: (v: string, r) => (
+        <div style={{ lineHeight: 1.5 }}>
+          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{v || '-'}</div>
+          <Typography.Text type="secondary" style={small}>
+            {r.billing_factor > 0 ? `×${r.billing_factor}` : t('users:billing.inherit')}
+          </Typography.Text>
+        </div>
+      ),
     },
     {
       title: t('users:billing.month'),
       key: 'month',
-      width: 170,
+      width: 150,
       render: (_: unknown, r) => (
-        <div style={{ fontVariantNumeric: 'tabular-nums', fontSize: 12, lineHeight: 1.6 }}>
+        <div style={{ fontVariantNumeric: 'tabular-nums', ...small, whiteSpace: 'nowrap' }}>
           <div>
             {formatTokens(r.tokens_used_month ?? 0)}
             {r.token_quota > 0 ? <Typography.Text type="secondary"> / {formatTokens(r.token_quota)}</Typography.Text> : null}
@@ -288,28 +281,20 @@ export default function Users() {
       ),
     },
     {
-      title: t('common:common.enabled'),
-      dataIndex: 'enabled',
-      width: 72,
-      render: (v: boolean, r) => {
-        const locked = isLastAdmin(r) && v;
-        const node = (
+      title: t('common:common.status'),
+      key: 'status',
+      width: 170,
+      render: (_, r) => {
+        const locked = isLastAdmin(r) && r.enabled;
+        const sw = (
           <Switch
             size="small"
-            checked={v}
+            checked={r.enabled}
             disabled={locked}
             loading={enabledMut.isPending && enabledMut.variables?.id === r.id}
             onChange={(checked) => enabledMut.mutate({ id: r.id, enabled: checked })}
           />
         );
-        return locked ? <Tooltip title={t('common:error.last_admin')}>{node}</Tooltip> : node;
-      },
-    },
-    {
-      title: t('common:common.status'),
-      key: 'status',
-      width: 170,
-      render: (_, r) => {
         const tags: React.ReactNode[] = [];
         if (!r.enabled) tags.push(<NeutralTag key="disabled" tone="danger">{t('common:common.disabled')}</NeutralTag>);
         if (r.locked) {
@@ -330,10 +315,10 @@ export default function Users() {
           );
         }
         if (r.must_change_password) tags.push(<NeutralTag key="pw" tone="warning">{t('users:mustChangePassword')}</NeutralTag>);
-        if (tags.length === 0) return <StatusDot tone="success">{t('users:normal')}</StatusDot>;
         return (
-          <Space size={4} wrap>
-            {tags}
+          <Space size={6} wrap>
+            {locked ? <Tooltip title={t('common:error.last_admin')}>{sw}</Tooltip> : sw}
+            {tags.length === 0 ? <StatusDot tone="success">{t('users:normal')}</StatusDot> : tags}
           </Space>
         );
       },
@@ -341,7 +326,7 @@ export default function Users() {
     {
       title: t('common:nav.keys'),
       dataIndex: 'api_keys_count',
-      width: 90,
+      width: 80,
       render: (v: number) => (
         <Space size={4}>
           <KeyOutlined style={{ color: 'var(--yz-text-tertiary)' }} />
@@ -350,21 +335,23 @@ export default function Users() {
       ),
     },
     {
-      title: t('users:lastLogin'),
+      title: `${t('users:lastLogin')} / ${t('common:common.createdAt')}`,
       dataIndex: 'last_login_at',
-      width: 110,
-      render: (v: string | null) => <TimeCell value={v} emptyText={t('common:common.never')} />,
-    },
-    {
-      title: t('common:common.createdAt'),
-      dataIndex: 'created_at',
       width: 150,
-      render: (v: string) => <TimeCell value={v} absolute />,
+      render: (v: string | null, r) => (
+        <div style={{ lineHeight: 1.5 }}>
+          <TimeCell value={v} emptyText={t('common:common.never')} />
+          <div style={{ ...small, color: 'var(--yz-text-tertiary)' }}>
+            <TimeCell value={r.created_at} absolute />
+          </div>
+        </div>
+      ),
     },
     {
       title: t('common:common.note'),
       dataIndex: 'note',
       ellipsis: true,
+      minWidth: 100,
       render: (v: string) =>
         v ? (
           <Typography.Text type="secondary" ellipsis={{ tooltip: v }}>
@@ -377,7 +364,7 @@ export default function Users() {
     {
       title: t('common:common.actions'),
       key: 'actions',
-      width: 120,
+      width: 100,
       align: 'right',
       render: (_, r) => {
         const lastAdmin = isLastAdmin(r);
@@ -479,7 +466,7 @@ export default function Users() {
           columns={columns}
           dataSource={list.data?.items ?? []}
           loading={list.isLoading}
-          scroll={{ x: 1080 }}
+          scroll={{ x: 980 }}
           pagination={pagination(list.data?.total)}
           locale={{
             emptyText: (
