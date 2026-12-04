@@ -161,6 +161,9 @@ func (g *Gateway) finish(req *request) {
 	if l.TotalTokens > 0 && req.principal != nil {
 		g.rates.addTokens("k:"+strconv.FormatUint(uint64(req.principal.KeyID), 10), l.TotalTokens)
 	}
+	if req.settleTask != nil {
+		g.freezeCreationCharge(req.settleTask, l)
+	}
 	if g.logs.RecordDurable(l) && req.settleTask != nil {
 		g.markCreationSettled(req.settleTask)
 	}

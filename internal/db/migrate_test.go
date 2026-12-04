@@ -226,3 +226,44 @@ func TestMigrateBillBackfillMixedHour(t *testing.T) {
 		t.Fatalf("log bills %d, want 3000", sum)
 	}
 }
+
+// The same hour written with different offsets (logs in +08:00, the rollup in UTC) is
+// stored as different text in SQLite; the backfill must still find the rollup row.
+func TestMigrateBillBackfillMixedHourOffsets(t *testing.T) {
+	cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec("DELETE FROM settings WHERE key = ?", billBackfillMarker)
+	cst := time.FixedZone("CST", 8*3600)
+	h := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	for _, l := range []model.CallLog{
+		{RequestID: "old", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 700, CostLedger: model.CostLedgerUSD, CreatedAt: h.Add(5 * time.Minute).In(cst)},
+		{RequestID: "new", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 1000, CostLedger: model.CostLedgerUSD, BillMicros: 2000, BillFactor: 2, CreatedAt: h.Add(40 * time.Minute).In(cst)},
+	} {
+		if err := db.Create(&l).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Exec("UPDATE call_logs SET bill_factor = 0, bill_micros = 0 WHERE request_id = 'old'")
+	if err := db.Create(&model.UsageHourly{Hour: h, UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 2, CostMicros: 1700, BillMicros: 2000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s, _ := db.DB()
+	s.Close()
+
+	for i := 0; i < 2; i++ { // a second start must not add it again
+		db, err = Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r model.UsageHourly
+		db.Where("user_id = 1").First(&r)
+		s, _ := db.DB()
+		s.Close()
+		if r.BillMicros != 2700 {
+			t.Fatalf("start %d: rollup bill %d, want 2700", i+1, r.BillMicros)
+		}
+	}
+}

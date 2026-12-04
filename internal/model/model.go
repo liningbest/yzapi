@@ -538,9 +538,14 @@ type CustomTask struct {
 	// BillFactor is the caller's price coefficient frozen when the task was created.
 	BillFactor float64 `gorm:"not null;default:0" json:"bill_factor"`
 
-	BillingState     string     `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
-	BillRequestID    string     `gorm:"size:40" json:"bill_request_id"`
-	BillUsageStatus  string     `gorm:"size:12" json:"bill_usage_status"` // confirmed | unknown
+	BillingState    string `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
+	BillRequestID   string `gorm:"size:40" json:"bill_request_id"`
+	BillUsageStatus string `gorm:"size:12" json:"bill_usage_status"` // confirmed | unknown
+	// BillSnapshot freezes the priced charge of a task settled on its creation request's
+	// log (cost, bill, ledger and the priced attempts), so a settlement the reconciler
+	// writes again after a lost log charges what the original did, whatever the price
+	// table says by then.
+	BillSnapshot     JSON       `gorm:"type:text" json:"-"`
 	PromptTokens     int64      `gorm:"not null;default:0" json:"prompt_tokens"`
 	CompletionTokens int64      `gorm:"not null;default:0" json:"completion_tokens"`
 	CachedTokens     int64      `gorm:"not null;default:0" json:"cached_tokens"`

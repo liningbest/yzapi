@@ -416,6 +416,37 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 	g.insertTask(task)
 }
 
+// TaskBillSnapshot is the priced charge frozen on a task settled at creation.
+type TaskBillSnapshot struct {
+	CostMicros int64           `json:"cost_micros"`
+	CostKnown  bool            `json:"cost_known"`
+	CostLedger string          `json:"cost_ledger"`
+	BillMicros int64           `json:"bill_micros"`
+	BillFactor float64         `json:"bill_factor"`
+	Attempts   json.RawMessage `json:"attempts,omitempty"`
+}
+
+// freezeCreationCharge stores the priced charge of the creation request's log on a task
+// settled at creation, before that log is recorded. Should the log be lost, the
+// reconciler rewrites the settlement from this snapshot instead of pricing it again.
+func (g *Gateway) freezeCreationCharge(t *model.CustomTask, l *model.CallLog) {
+	if t.ID == 0 {
+		return
+	}
+	b, err := json.Marshal(TaskBillSnapshot{CostMicros: l.CostMicros, CostKnown: l.CostKnown, CostLedger: l.CostLedger,
+		BillMicros: l.BillMicros, BillFactor: l.BillFactor, Attempts: json.RawMessage(l.Attempts)})
+	if err == nil {
+		err = g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state = ?", t.ID, model.TaskBillingPendingLog).
+			Update("bill_snapshot", model.JSON(b)).Error
+	}
+	if err != nil {
+		// Without the snapshot a lost log is priced again by the reconciler.
+		slog.Error("freeze async task charge", "task", t.ID, "err", err)
+		return
+	}
+	t.BillSnapshot = model.JSON(b)
+}
+
 // markCreationSettled marks a task settled on its creation request's log as billed,
 // once that log is durable.
 func (g *Gateway) markCreationSettled(t *model.CustomTask) {
@@ -911,10 +942,18 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 		l.UsageStatus, l.PromptTokens, l.CompletionTokens = usageFromAttempts(r.attempts)
 		l.TotalTokens = l.PromptTokens + l.CompletionTokens
 		l.TokensKnown = l.UsageStatus == model.UsageConfirmed
-		g.priceAttempts(r)
-		applyBill(l, task.BillFactor)
-		if b, err := json.Marshal(r.attempts); err == nil {
-			l.Attempts = model.JSON(b)
+		var snap *TaskBillSnapshot // an empty column reads back as "null": no snapshot
+		if len(task.BillSnapshot) > 0 && json.Unmarshal(task.BillSnapshot, &snap) == nil && snap != nil {
+			// Settled at creation and its log was lost: charge what that log charged.
+			l.CostMicros, l.CostKnown, l.CostLedger = snap.CostMicros, snap.CostKnown, snap.CostLedger
+			l.BillMicros, l.BillFactor = snap.BillMicros, snap.BillFactor
+			l.Attempts = model.JSON(snap.Attempts)
+		} else {
+			g.priceAttempts(r)
+			applyBill(l, task.BillFactor)
+			if b, err := json.Marshal(r.attempts); err == nil {
+				l.Attempts = model.JSON(b)
+			}
 		}
 		g.quota.add(task.GroupID, task.UserID, l.TotalTokens, l.BillMicros)
 		if l.TotalTokens > 0 {

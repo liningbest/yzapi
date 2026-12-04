@@ -736,36 +736,42 @@ func backfillRollupBill(tx *gorm.DB) error {
 			return err
 		}
 		add := map[rollupKey]int64{}
-		var lo, hi time.Time
 		for _, l := range legacy {
 			h := l.CreatedAt.Truncate(time.Hour)
 			if !newHours[h.Unix()] {
 				continue
 			}
 			add[rollupKey{h.Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.CostMicros
-			if lo.IsZero() || h.Before(lo) {
-				lo = h
-			}
-			if h.After(hi) {
-				hi = h
-			}
 		}
 		if len(add) > 0 {
-			var rows []model.UsageHourly
-			if err := tx.Where("hour >= ? AND hour <= ?", lo, hi).Find(&rows).Error; err != nil {
+			// Hours are matched as instants in Go, never by comparing stored values in SQL:
+			// SQLite keeps timestamps as text, and the same hour written with different
+			// offsets (UTC, +08:00) would fall outside a text range.
+			type match struct {
+				id uint
+				v  int64
+			}
+			var hits []match
+			var batch []model.UsageHourly
+			if err := tx.Model(&model.UsageHourly{}).
+				Select("id, hour, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type").
+				FindInBatches(&batch, 1000, func(_ *gorm.DB, _ int) error {
+					for _, r := range batch {
+						k := rollupKey{r.Hour.Truncate(time.Hour).Unix(), r.UserID, r.GroupID, r.APIKeyID, r.AccountID, r.Provider, r.RequestModel, r.ModelGroup, r.APIType}
+						if v, ok := add[k]; ok {
+							hits = append(hits, match{r.ID, v})
+							delete(add, k)
+						}
+					}
+					return nil
+				}).Error; err != nil {
 				return err
 			}
-			for _, r := range rows {
-				k := rollupKey{r.Hour.Truncate(time.Hour).Unix(), r.UserID, r.GroupID, r.APIKeyID, r.AccountID, r.Provider, r.RequestModel, r.ModelGroup, r.APIType}
-				v, ok := add[k]
-				if !ok {
-					continue
-				}
-				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", r.ID).
-					Update("bill_micros", gorm.Expr("COALESCE(bill_micros, 0) + ?", v)).Error; err != nil {
+			for _, m := range hits {
+				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", m.id).
+					Update("bill_micros", gorm.Expr("COALESCE(bill_micros, 0) + ?", m.v)).Error; err != nil {
 					return err
 				}
-				delete(add, k)
 			}
 			if len(add) > 0 {
 				slog.Warn("bill backfill: old calls without a matching rollup row; run a usage rebuild for those hours", "rows", len(add))

@@ -308,21 +308,28 @@ func TestCreationTerminalWaitsForDurableLog(t *testing.T) {
 		t.Fatalf("charged %+v, want once", u)
 	}
 
-	// The log lost before it was committed (process exit): the reconciler writes it.
-	e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("billing_state", model.TaskBillingPendingLog)
-	e.db.Where("request_id = ?", task.BillRequestID).Delete(&model.CallLog{})
-	age()
-	e.g.ReconcileTasksOnce(context.Background())
-	var l model.CallLog
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && e.db.Where("request_id = ?", task.BillRequestID).First(&l).Error != nil {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if l.TotalTokens != 30000 || l.BillMicros != 60000 {
-		t.Fatalf("settlement rewritten: %+v", l)
-	}
-	if task = e.task(t, id); task.BillingState != model.TaskBillingBilled {
-		t.Fatalf("not billed after the rewrite: %s", task.BillingState)
+	// The log lost before it was committed (process exit): the reconciler writes it
+	// again with the charge of the original, even if the price changed or was removed
+	// in the meantime.
+	orig := ls[0]
+	for _, price := range []map[string]float64{{"doubao-seed3d-up": 2}, {"doubao-seed3d-up": 1}, {}} {
+		e.g.SetPricer(testPricer{table: price})
+		e.db.Model(&model.CustomTask{}).Where("task_id = ?", id).Update("billing_state", model.TaskBillingPendingLog)
+		e.db.Where("request_id = ?", task.BillRequestID).Delete(&model.CallLog{})
+		age()
+		e.g.ReconcileTasksOnce(context.Background())
+		var l model.CallLog
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && e.db.Where("request_id = ?", task.BillRequestID).First(&l).Error != nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if l.TotalTokens != 30000 || l.BillMicros != 60000 || l.CostMicros != orig.CostMicros || l.CostKnown != orig.CostKnown ||
+			l.BillFactor != orig.BillFactor || string(l.Attempts) != string(orig.Attempts) {
+			t.Fatalf("price %v: settlement rewritten as %+v, original %+v", price, l, orig)
+		}
+		if task = e.task(t, id); task.BillingState != model.TaskBillingBilled {
+			t.Fatalf("not billed after the rewrite: %s", task.BillingState)
+		}
 	}
 }
 
