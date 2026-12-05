@@ -1519,7 +1519,10 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	if req.asyncCreate {
 		// Asynchronous creation: bind the task (before the client can see its ID) and
 		// book usage by the task contract, never by the synchronous custom-json one.
-		g.bindAsyncTask(req, raw)
+		if e := g.bindAsyncTask(req, raw); e != nil {
+			g.fail(req, e)
+			return
+		}
 	} else {
 		u, ok := usageFromJSON(upProto, raw)
 		setUsage(req, u, ok, true)

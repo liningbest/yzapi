@@ -378,16 +378,21 @@ func (g *Gateway) checkAsyncInflightLimit(userID uint) *GatewayError {
 // writes the settlement itself if the log was lost with the process). The charge is
 // priced here and frozen in the task row by the same insert, so a settlement written
 // again after a lost log charges exactly what the log did.
-func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
+//
+// A binding that cannot be stored fails the request (503) instead of handing out a task
+// ID the gateway could not account for: the client never sees the ID, so neither the
+// result nor a later charge can escape the ledger. The creation attempt's usage is still
+// booked on this request's log, as for any answer that consumed upstream work.
+func (g *Gateway) bindAsyncTask(req *request, raw []byte) *GatewayError {
 	if len(req.attempts) == 0 {
-		return
+		return nil
 	}
 	a := &req.attempts[len(req.attempts)-1]
 	taskID := extractAsyncTaskID(raw)
 	if taskID == "" {
 		// Nothing to bind: the attempt stays "unknown" (the upstream processed it).
 		slog.Warn("async task creation answer carries no task id", "path", req.endpointPath, "account", req.log.AccountName, "request_id", req.id)
-		return
+		return nil
 	}
 	status := extractAsyncTaskStatus(raw)
 	u, ok := usageFromAsyncJSON(raw)
@@ -418,7 +423,11 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) {
 	if req.settleTask != nil {
 		g.priceCreationCharge(req, task)
 	}
-	g.insertTask(task)
+	if !g.insertTask(task) {
+		req.settleTask = nil
+		return ErrTaskStore
+	}
+	return nil
 }
 
 // TaskBillSnapshot is the priced charge frozen on a task settled at creation.
@@ -480,19 +489,25 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 // kept as it is: overwriting it would lose that task's billing context. Failures are
 // logged and the upstream answer still reaches the client, which must not retry an
 // expensive creation because the gateway's bookkeeping failed.
-func (g *Gateway) insertTask(t *model.CustomTask) {
+// insertTask stores a task binding and reports whether the task is bound: stored now,
+// or already bound for this user (the existing binding is kept).
+func (g *Gateway) insertTask(t *model.CustomTask) bool {
 	err := g.db.Create(t).Error
 	if err == nil {
-		return
+		return true
 	}
 	var n int64
 	if cerr := g.db.Model(&model.CustomTask{}).Where("user_id = ? AND endpoint = ? AND task_id = ?", t.UserID, t.Endpoint, t.TaskID).
 		Count(&n).Error; cerr == nil && n > 0 {
 		slog.Error("async task id already bound for this user; keeping the existing binding",
 			"user_id", t.UserID, "endpoint", t.Endpoint, "task_id", t.TaskID, "new_account_id", t.AccountID)
-		return
+		return true
 	}
-	slog.Error("store async task binding", "user_id", t.UserID, "endpoint", t.Endpoint, "task_id", t.TaskID, "err", err)
+	// The upstream task exists but is withheld from the client; its ID is logged for the
+	// operator (the upstream may still charge the account for it).
+	slog.Error("store async task binding; task withheld from the client", "user_id", t.UserID, "endpoint", t.Endpoint,
+		"task_id", t.TaskID, "account", t.AccountName, "err", err)
+	return false
 }
 
 // ---- follow-up calls ----
@@ -671,7 +686,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 					nt.RequestModel, nt.UpstreamModel = task.RequestModel, task.UpstreamModel
 					next := time.Now().Add(firstTaskPoll)
 					nt.NextPollAt = &next
-					g.insertTask(nt)
+					if !g.insertTask(nt) {
+						g.fail(req, ErrTaskStore) // never hand out a task that is not billed
+						return
+					}
 				}
 			}
 		}

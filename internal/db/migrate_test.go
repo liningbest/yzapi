@@ -315,3 +315,55 @@ func TestMigrateBillRepairAfterEarlyBackfill(t *testing.T) {
 		}
 	}
 }
+
+// One rollup key split over two rows (the same hour stored with different offsets) is
+// compared by its sum: a correct split is left alone, a short one is raised once.
+func TestMigrateBillRepairSplitRows(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		a, b, want int64
+	}{{"correct", 700, 2000, 2700}, {"short", 700, 1000, 2700}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+			db, err := Open(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.Exec("DELETE FROM settings WHERE key = ?", billRepairMarker)
+			cst := time.FixedZone("CST", 8*3600)
+			h := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+			for _, l := range []model.CallLog{
+				{RequestID: "a", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 700, CostLedger: model.CostLedgerUSD, BillMicros: 700, BillFactor: 1, CreatedAt: h.Add(5 * time.Minute)},
+				{RequestID: "b", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 1000, CostLedger: model.CostLedgerUSD, BillMicros: 2000, BillFactor: 2, CreatedAt: h.Add(40 * time.Minute).In(cst)},
+			} {
+				if err := db.Create(&l).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, r := range []model.UsageHourly{
+				{Hour: h, UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 1, CostMicros: 700, BillMicros: tc.a},
+				{Hour: h.In(cst), UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 1, CostMicros: 1000, BillMicros: tc.b},
+			} {
+				if err := db.Create(&r).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, _ := db.DB()
+			s.Close()
+			for i := 0; i < 2; i++ {
+				db, err = Open(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rows, sum int64
+				db.Model(&model.UsageHourly{}).Where("user_id = 1").Count(&rows)
+				db.Model(&model.UsageHourly{}).Select("SUM(bill_micros)").Where("user_id = 1").Scan(&sum)
+				s, _ := db.DB()
+				s.Close()
+				if rows != 2 || sum != tc.want {
+					t.Fatalf("start %d: %d rows summing %d, want 2 rows summing %d", i+1, rows, sum, tc.want)
+				}
+			}
+		})
+	}
+}

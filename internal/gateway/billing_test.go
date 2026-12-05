@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"net/http"
 	"strings"
@@ -349,5 +351,48 @@ func TestCreationTerminalBilledAtOnce(t *testing.T) {
 	id := e.create(t)
 	if task := e.task(t, id); task.BillingState != model.TaskBillingBilled {
 		t.Fatalf("state %s", task.BillingState)
+	}
+}
+
+// A task binding that cannot be stored fails the creation: the client never receives a
+// task ID the gateway could not account for, and the creation's usage is still charged
+// on its own log, exactly once.
+func TestTaskBindingStoreFailureWithholdsTask(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		tokens int64
+		bill   int64
+	}{
+		{"terminal", createdTerminal, 30000, 60000},
+		{"running", `{"id":"cgt-run","status":"queued"}`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newFakeTaskAPI()
+			defer up.srv.Close()
+			up.createFn = func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, tc.answer) }
+			e := newE2EAccounts(t, arkSpec(up.srv.URL))
+			e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+			if err := e.db.Callback().Create().Before("gorm:create").Register("test:fail_task_insert", func(tx *gorm.DB) {
+				if tx.Statement.Table == "custom_tasks" {
+					_ = tx.AddError(errors.New("injected task store failure"))
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			w := e.do(http.MethodPost, "/v1"+arkPath, e.key, `{"model":"seed3d","content":[{"type":"image_url","image_url":{"url":"https://x/y.png"}}]}`, "")
+			if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "cgt-") {
+				t.Fatalf("binding failure answered %d %s", w.Code, w.Body.String())
+			}
+			ls := e.waitLogs(t, 1)
+			if ls[0].TotalTokens != tc.tokens || ls[0].BillMicros != tc.bill || ls[0].StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("creation log %+v", ls[0])
+			}
+			var n int64
+			e.db.Model(&model.CustomTask{}).Count(&n)
+			if u := e.g.UserMonth(e.userID(t)); n != 0 || u.Tokens != tc.tokens || u.BillMicros != tc.bill {
+				t.Fatalf("tasks %d, charged %+v", n, u)
+			}
+		})
 	}
 }

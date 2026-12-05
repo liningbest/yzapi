@@ -848,32 +848,46 @@ func migrateBillRepair(db *gorm.DB) error {
 			return err
 		}
 		if len(want) > 0 {
-			type fix struct {
-				id   uint
+			// One key may own several rows (the same hour stored with different offsets is
+			// different text on SQLite): their sum is what the rollup books for it.
+			type held struct {
+				id   uint // the row a shortfall is added to
 				bill int64
 			}
-			var fixes []fix
+			have := map[rollupKey]*held{}
 			var batch []model.UsageHourly
 			if err := tx.Model(&model.UsageHourly{}).
 				Select("id, hour, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, bill_micros").
 				FindInBatches(&batch, 1000, func(_ *gorm.DB, _ int) error {
 					for _, r := range batch {
 						k := rollupKey{r.Hour.Truncate(time.Hour).Unix(), r.UserID, r.GroupID, r.APIKeyID, r.AccountID, r.Provider, r.RequestModel, r.ModelGroup, r.APIType}
-						if v, ok := want[k]; ok && v > r.BillMicros {
-							fixes = append(fixes, fix{r.ID, v})
+						if _, ok := want[k]; !ok {
+							continue
+						}
+						if h := have[k]; h != nil {
+							h.bill += r.BillMicros
+						} else {
+							have[k] = &held{r.ID, r.BillMicros}
 						}
 					}
 					return nil
 				}).Error; err != nil {
 				return err
 			}
-			for _, f := range fixes {
-				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", f.id).Update("bill_micros", f.bill).Error; err != nil {
+			fixes := 0
+			for k, h := range have {
+				short := want[k] - h.bill
+				if short <= 0 {
+					continue
+				}
+				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.id).
+					Update("bill_micros", gorm.Expr("bill_micros + ?", short)).Error; err != nil {
 					return err
 				}
+				fixes++
 			}
-			if len(fixes) > 0 {
-				slog.Warn("bill repair: raised hourly rollup bills to their call logs", "rows", len(fixes))
+			if fixes > 0 {
+				slog.Warn("bill repair: raised hourly rollup bills to their call logs", "rows", fixes)
 			}
 		}
 		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error
