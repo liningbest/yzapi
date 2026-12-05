@@ -66,3 +66,7 @@ export const RESULT_COLORS: Record<string, SemanticKey> = {
 };
 
 export const PAGE_SIZE = 20;
+
+/** The project's source repository and its documentation. */
+export const REPO_URL = 'https://github.com/liningbest/yzapi';
+export const DOCS_URL = `${REPO_URL}#readme`;

@@ -8,9 +8,7 @@ import { BrandMark, NeutralTag, PageHeader, SectionTitle, TimeCell } from '@/com
 import { useThemeStore } from '@/stores/theme';
 import { useSiteStore } from '@/stores/site';
 import { formatDuration } from '@/utils/format';
-
-const REPO_URL = 'https://github.com/yzapi';
-const DOCS_URL = 'https://github.com/yzapi#readme';
+import { DOCS_URL, REPO_URL } from '@/utils/constants';
 
 interface EndpointRow {
   key: string;

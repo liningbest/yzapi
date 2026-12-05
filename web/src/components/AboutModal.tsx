@@ -6,6 +6,7 @@ import { authApi, systemApi } from '@/api';
 import { useAuthStore, isAdmin } from '@/stores/auth';
 import { useThemeStore } from '@/stores/theme';
 import { formatDateTime, formatDuration } from '@/utils/format';
+import { REPO_URL } from '@/utils/constants';
 import BrandMark from './BrandMark';
 
 interface Props {
@@ -50,7 +51,7 @@ export default function AboutModal({ open, onClose }: Props) {
         ) : null}
         <Descriptions.Item label={t('about.links')}>
           <Space>
-            <a href="https://github.com/yzapi" target="_blank" rel="noreferrer">
+            <a href={REPO_URL} target="_blank" rel="noreferrer">
               {t('about.repo')}
             </a>
           </Space>
