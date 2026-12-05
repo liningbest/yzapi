@@ -811,10 +811,6 @@ func backfillRollupBill(tx *gorm.DB) error {
 // on are repaired again.
 const billRepairMarker = "migration.bill_backfill_repair.v2"
 
-// purgedBeforeKey is the setting holding the log purge boundary (logstore.purgedKey):
-// raw logs older than it are gone.
-const purgedBeforeKey = "logs_purged_before"
-
 // migrateBillRepair runs once, after migrateBillBackfill, and makes every rollup key's
 // billed amount agree with its call logs, which are the record:
 //   - an early 1.0.59 build ran the backfill comparing stored timestamps in SQL, so on
@@ -826,10 +822,14 @@ const purgedBeforeKey = "logs_purged_before"
 //     could double such an hour.
 //
 // Logs are summed per rollup key (the answering account, as logstore.Aggregate books the
-// bill; hours matched as instants). In an hour whose logs are complete (after the purge
-// boundary's hour and after the oldest retained log's hour, which may be cut) the key's
-// rows are set to exactly that sum; in an hour that may have lost logs a short key is
-// only raised, never lowered. On a fresh upgrade (the fixed backfill) nothing changes.
+// bill; hours matched as instants) and a key whose rows hold less is raised by the
+// shortfall. A key is never lowered to its logs: whether an hour still holds all of its
+// logs cannot be told reliably (on SQLite the purge compares stored timestamps as text,
+// so with mixed offsets it may already have removed logs of a later hour), and lowering
+// would erase real history. The one exception is the first repair's own signature: a key
+// split over several rows that each hold the full amount of its logs, which no correct
+// booking produces; such a key is set back to that amount once. On a fresh upgrade (the
+// fixed backfill) nothing changes.
 func migrateBillRepair(db *gorm.DB) error {
 	var n int64
 	if err := db.Model(&model.Setting{}).Where("key = ?", billRepairMarker).Count(&n).Error; err != nil {
@@ -847,52 +847,26 @@ func migrateBillRepair(db *gorm.DB) error {
 				return err
 			}
 		}
-		// complete reports whether an hour still holds all of its logs: it lies after edge,
-		// the hour of the recorded purge boundary. Every start of a build that records it
-		// purges and records it at once, and it only advances, so earlier purges cut
-		// before it. Without one (never purged by such a build) the oldest retained log's
-		// hour stands in, as it may have been cut by an older build's purge.
-		var edge time.Time
-		var pb model.Setting
-		if err := tx.Where("key = ?", purgedBeforeKey).Limit(1).Find(&pb).Error; err != nil {
-			return err
-		}
-		if pb.Value != "" {
-			t, err := time.Parse(time.RFC3339, pb.Value)
-			if err != nil {
-				return fmt.Errorf("purge boundary %q is malformed: %w", pb.Value, err)
-			}
-			edge = t.Truncate(time.Hour)
-		}
-		complete := func(hour int64) bool { return hour > edge.Unix() }
-
 		want := map[rollupKey]int64{}
-		var oldest time.Time
 		var logs []model.CallLog
 		if err := tx.Model(&model.CallLog{}).
 			Select("id, created_at, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, bill_micros").
 			Where("bill_micros <> 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)", model.CostLedgerUnverified).
 			FindInBatches(&logs, 1000, func(_ *gorm.DB, _ int) error {
 				for _, l := range logs {
-					h := l.CreatedAt.Truncate(time.Hour)
-					want[rollupKey{h.Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.BillMicros
-					if oldest.IsZero() || h.Before(oldest) {
-						oldest = h
-					}
+					want[rollupKey{l.CreatedAt.Truncate(time.Hour).Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.BillMicros
 				}
 				return nil
 			}).Error; err != nil {
 			return err
 		}
-		if pb.Value == "" {
-			edge = oldest
-		}
 		if len(want) > 0 {
 			// One key may own several rows (the same hour stored with different offsets is
 			// different text on SQLite): their sum is what the rollup books for it.
 			type held struct {
-				ids  []uint // the key's rows; a difference is settled on the first
-				bill int64
+				ids   []uint  // the key's rows; a difference is settled on the first
+				bills []int64 // each row's bill
+				bill  int64   // their sum
 			}
 			have := map[rollupKey]*held{}
 			var batch []model.UsageHourly
@@ -904,12 +878,13 @@ func migrateBillRepair(db *gorm.DB) error {
 						if _, ok := want[k]; !ok {
 							continue
 						}
-						if h := have[k]; h != nil {
-							h.ids = append(h.ids, r.ID)
-							h.bill += r.BillMicros
-						} else {
-							have[k] = &held{[]uint{r.ID}, r.BillMicros}
+						h := have[k]
+						if h == nil {
+							h = &held{}
+							have[k] = h
 						}
+						h.ids, h.bills = append(h.ids, r.ID), append(h.bills, r.BillMicros)
+						h.bill += r.BillMicros
 					}
 					return nil
 				}).Error; err != nil {
@@ -918,7 +893,7 @@ func migrateBillRepair(db *gorm.DB) error {
 			fixes := 0
 			for k, h := range have {
 				diff := want[k] - h.bill
-				if diff == 0 || (diff < 0 && !complete(k.hour)) {
+				if diff == 0 || (diff < 0 && !doubled(h.bills, want[k])) {
 					continue
 				}
 				if diff > 0 {
@@ -927,7 +902,7 @@ func migrateBillRepair(db *gorm.DB) error {
 						return err
 					}
 				} else {
-					// Over-booked in a complete hour: the key's rows hold exactly its logs.
+					// The first repair's double count: the key's rows hold its logs once.
 					if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).Update("bill_micros", want[k]).Error; err != nil {
 						return err
 					}
@@ -945,4 +920,18 @@ func migrateBillRepair(db *gorm.DB) error {
 		}
 		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error
 	})
+}
+
+// doubled reports the first repair's signature: several rows of one key that each hold
+// the key's full amount.
+func doubled(bills []int64, want int64) bool {
+	if len(bills) < 2 {
+		return false
+	}
+	for _, b := range bills {
+		if b != want {
+			return false
+		}
+	}
+	return true
 }

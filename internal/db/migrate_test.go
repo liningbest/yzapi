@@ -380,7 +380,7 @@ func TestMigrateBillRepairUndoesDoubling(t *testing.T) {
 	h := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 	db.Exec("DELETE FROM settings WHERE key = ?", billRepairMarker)
 	db.Create(&model.Setting{Key: "migration.bill_backfill_repair", Value: "done", UpdatedAt: time.Now()}) // the first repair ran
-	db.Create(&model.Setting{Key: purgedBeforeKey, Value: h.Add(-24 * time.Hour).Format(time.RFC3339), UpdatedAt: time.Now()})
+	db.Create(&model.Setting{Key: "logs_purged_before", Value: h.Add(-24 * time.Hour).Format(time.RFC3339), UpdatedAt: time.Now()})
 	for _, l := range []model.CallLog{
 		{RequestID: "a", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 700, CostLedger: model.CostLedgerUSD, BillMicros: 700, BillFactor: 1, CreatedAt: h.Add(5 * time.Minute)},
 		{RequestID: "b", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 1000, CostLedger: model.CostLedgerUSD, BillMicros: 2000, BillFactor: 2, CreatedAt: h.Add(40 * time.Minute).In(cst)},
@@ -410,6 +410,48 @@ func TestMigrateBillRepairUndoesDoubling(t *testing.T) {
 		s.Close()
 		if sum != 2700 {
 			t.Fatalf("start %d: rollup bill %d, want 2700", i+1, sum)
+		}
+	}
+}
+
+// A split hour whose logs were partly purged (SQLite's text comparison with mixed offsets
+// can remove logs after the recorded boundary) keeps its correct rollup: the repair never
+// lowers a key to an incomplete set of logs.
+func TestMigrateBillRepairKeepsPartlyPurgedHour(t *testing.T) {
+	cfg := &config.Config{DBDSN: filepath.Join(t.TempDir(), "y.db")}
+	db, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cst := time.FixedZone("CST", 8*3600)
+	h := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	db.Exec("DELETE FROM settings WHERE key = ?", billRepairMarker)
+	db.Create(&model.Setting{Key: "logs_purged_before", Value: h.Add(-24 * time.Hour).Format(time.RFC3339), UpdatedAt: time.Now()})
+	// The 700 log of this hour is gone; only the 2,000 one remains.
+	if err := db.Create(&model.CallLog{RequestID: "b", UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", CostMicros: 1000, CostLedger: model.CostLedgerUSD, BillMicros: 2000, BillFactor: 2, CreatedAt: h.Add(40 * time.Minute).In(cst)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []model.UsageHourly{
+		{Hour: h, UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 1, CostMicros: 700, BillMicros: 700},
+		{Hour: h.In(cst), UserID: 1, GroupID: 1, AccountID: 2, Provider: "openai", RequestModel: "m", APIType: "text", Requests: 1, CostMicros: 1000, BillMicros: 2000},
+	} {
+		if err := db.Create(&r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ := db.DB()
+	s.Close()
+	for i := 0; i < 2; i++ {
+		db, err = Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum int64
+		db.Model(&model.UsageHourly{}).Select("SUM(bill_micros)").Where("user_id = 1").Scan(&sum)
+		s, _ := db.DB()
+		s.Close()
+		if sum != 2700 {
+			t.Fatalf("start %d: rollup bill %d, want 2700 kept", i+1, sum)
 		}
 	}
 }
