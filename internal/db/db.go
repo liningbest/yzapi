@@ -826,10 +826,11 @@ const billRepairMarker = "migration.bill_backfill_repair.v2"
 // shortfall. A key is never lowered to its logs: whether an hour still holds all of its
 // logs cannot be told reliably (on SQLite the purge compares stored timestamps as text,
 // so with mixed offsets it may already have removed logs of a later hour), and lowering
-// would erase real history. The one exception is the first repair's own signature: a key
-// split over several rows that each hold the full amount of its logs, which no correct
-// booking produces; such a key is set back to that amount once. On a fresh upgrade (the
-// fixed backfill) nothing changes.
+// would erase real history. Not even rows that look doubled are lowered: two rows of one
+// key that each hold the amount of its remaining logs are also what a correct booking
+// leaves after the purge removed one of two equal calls. (The build whose repair could
+// double an hour was never released.) On a fresh upgrade (the fixed backfill) nothing
+// changes.
 func migrateBillRepair(db *gorm.DB) error {
 	var n int64
 	if err := db.Model(&model.Setting{}).Where("key = ?", billRepairMarker).Count(&n).Error; err != nil {
@@ -864,9 +865,8 @@ func migrateBillRepair(db *gorm.DB) error {
 			// One key may own several rows (the same hour stored with different offsets is
 			// different text on SQLite): their sum is what the rollup books for it.
 			type held struct {
-				ids   []uint  // the key's rows; a difference is settled on the first
-				bills []int64 // each row's bill
-				bill  int64   // their sum
+				ids  []uint // the key's rows; a shortfall is added to the first
+				bill int64  // their sum
 			}
 			have := map[rollupKey]*held{}
 			var batch []model.UsageHourly
@@ -883,7 +883,7 @@ func migrateBillRepair(db *gorm.DB) error {
 							h = &held{}
 							have[k] = h
 						}
-						h.ids, h.bills = append(h.ids, r.ID), append(h.bills, r.BillMicros)
+						h.ids = append(h.ids, r.ID)
 						h.bill += r.BillMicros
 					}
 					return nil
@@ -893,45 +893,19 @@ func migrateBillRepair(db *gorm.DB) error {
 			fixes := 0
 			for k, h := range have {
 				diff := want[k] - h.bill
-				if diff == 0 || (diff < 0 && !doubled(h.bills, want[k])) {
+				if diff <= 0 {
 					continue
 				}
-				if diff > 0 {
-					if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).
-						Update("bill_micros", gorm.Expr("bill_micros + ?", diff)).Error; err != nil {
-						return err
-					}
-				} else {
-					// The first repair's double count: the key's rows hold its logs once.
-					if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).Update("bill_micros", want[k]).Error; err != nil {
-						return err
-					}
-					if len(h.ids) > 1 {
-						if err := tx.Model(&model.UsageHourly{}).Where("id IN ?", h.ids[1:]).Update("bill_micros", 0).Error; err != nil {
-							return err
-						}
-					}
+				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).
+					Update("bill_micros", gorm.Expr("bill_micros + ?", diff)).Error; err != nil {
+					return err
 				}
 				fixes++
 			}
 			if fixes > 0 {
-				slog.Warn("bill repair: hourly rollup bills set to their call logs", "keys", fixes)
+				slog.Warn("bill repair: raised hourly rollup bills to their call logs", "keys", fixes)
 			}
 		}
 		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error
 	})
-}
-
-// doubled reports the first repair's signature: several rows of one key that each hold
-// the key's full amount.
-func doubled(bills []int64, want int64) bool {
-	if len(bills) < 2 {
-		return false
-	}
-	for _, b := range bills {
-		if b != want {
-			return false
-		}
-	}
-	return true
 }
