@@ -805,18 +805,31 @@ func backfillRollupBill(tx *gorm.DB) error {
 	return nil
 }
 
-// billRepairMarker records that migrateBillRepair has committed.
-const billRepairMarker = "migration.bill_backfill_repair"
+// billRepairMarker records that migrateBillRepair has committed. It is the second
+// version: the first raised short rows only and, before it summed the rows of one hour,
+// could double an hour split over rows stored with different offsets; databases it ran
+// on are repaired again.
+const billRepairMarker = "migration.bill_backfill_repair.v2"
 
-// migrateBillRepair runs once, after migrateBillBackfill: an early 1.0.59 build ran that
-// backfill comparing stored timestamps in SQL, so on SQLite an hour written with
-// different offsets could keep only the new calls' bill in its rollup while its logs were
-// backfilled in full, and that build's completion marker stops the backfill from running
-// again. The logs are the record: every retained log's bill is summed per rollup key (the
-// answering account, as logstore.Aggregate books it, hours matched as instants) and a
-// rollup row holding less is raised to it. It never lowers a row, since an hour at the
-// edge of the retention window may have lost some of its logs already. On a fresh
-// upgrade (the fixed backfill) it finds nothing to raise.
+// purgedBeforeKey is the setting holding the log purge boundary (logstore.purgedKey):
+// raw logs older than it are gone.
+const purgedBeforeKey = "logs_purged_before"
+
+// migrateBillRepair runs once, after migrateBillBackfill, and makes every rollup key's
+// billed amount agree with its call logs, which are the record:
+//   - an early 1.0.59 build ran the backfill comparing stored timestamps in SQL, so on
+//     SQLite an hour written with different offsets could keep only the new calls' bill
+//     while its logs were backfilled in full, and that build's completion marker stops
+//     the backfill from running again;
+//   - the first version of this repair compared each row rather than the sum of the rows
+//     of one hour (the same hour stored with different offsets is several rows), so it
+//     could double such an hour.
+//
+// Logs are summed per rollup key (the answering account, as logstore.Aggregate books the
+// bill; hours matched as instants). In an hour whose logs are complete (after the purge
+// boundary's hour and after the oldest retained log's hour, which may be cut) the key's
+// rows are set to exactly that sum; in an hour that may have lost logs a short key is
+// only raised, never lowered. On a fresh upgrade (the fixed backfill) nothing changes.
 func migrateBillRepair(db *gorm.DB) error {
 	var n int64
 	if err := db.Model(&model.Setting{}).Where("key = ?", billRepairMarker).Count(&n).Error; err != nil {
@@ -834,24 +847,51 @@ func migrateBillRepair(db *gorm.DB) error {
 				return err
 			}
 		}
+		// complete reports whether an hour still holds all of its logs: it lies after edge,
+		// the hour of the recorded purge boundary. Every start of a build that records it
+		// purges and records it at once, and it only advances, so earlier purges cut
+		// before it. Without one (never purged by such a build) the oldest retained log's
+		// hour stands in, as it may have been cut by an older build's purge.
+		var edge time.Time
+		var pb model.Setting
+		if err := tx.Where("key = ?", purgedBeforeKey).Limit(1).Find(&pb).Error; err != nil {
+			return err
+		}
+		if pb.Value != "" {
+			t, err := time.Parse(time.RFC3339, pb.Value)
+			if err != nil {
+				return fmt.Errorf("purge boundary %q is malformed: %w", pb.Value, err)
+			}
+			edge = t.Truncate(time.Hour)
+		}
+		complete := func(hour int64) bool { return hour > edge.Unix() }
+
 		want := map[rollupKey]int64{}
+		var oldest time.Time
 		var logs []model.CallLog
 		if err := tx.Model(&model.CallLog{}).
 			Select("id, created_at, user_id, group_id, api_key_id, account_id, provider, request_model, model_group, api_type, bill_micros").
 			Where("bill_micros <> 0 AND (cost_ledger IS NULL OR cost_ledger <> ?)", model.CostLedgerUnverified).
 			FindInBatches(&logs, 1000, func(_ *gorm.DB, _ int) error {
 				for _, l := range logs {
-					want[rollupKey{l.CreatedAt.Truncate(time.Hour).Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.BillMicros
+					h := l.CreatedAt.Truncate(time.Hour)
+					want[rollupKey{h.Unix(), l.UserID, l.GroupID, l.APIKeyID, l.AccountID, l.Provider, l.RequestModel, l.ModelGroup, l.APIType}] += l.BillMicros
+					if oldest.IsZero() || h.Before(oldest) {
+						oldest = h
+					}
 				}
 				return nil
 			}).Error; err != nil {
 			return err
 		}
+		if pb.Value == "" {
+			edge = oldest
+		}
 		if len(want) > 0 {
 			// One key may own several rows (the same hour stored with different offsets is
 			// different text on SQLite): their sum is what the rollup books for it.
 			type held struct {
-				id   uint // the row a shortfall is added to
+				ids  []uint // the key's rows; a difference is settled on the first
 				bill int64
 			}
 			have := map[rollupKey]*held{}
@@ -865,9 +905,10 @@ func migrateBillRepair(db *gorm.DB) error {
 							continue
 						}
 						if h := have[k]; h != nil {
+							h.ids = append(h.ids, r.ID)
 							h.bill += r.BillMicros
 						} else {
-							have[k] = &held{r.ID, r.BillMicros}
+							have[k] = &held{[]uint{r.ID}, r.BillMicros}
 						}
 					}
 					return nil
@@ -876,18 +917,30 @@ func migrateBillRepair(db *gorm.DB) error {
 			}
 			fixes := 0
 			for k, h := range have {
-				short := want[k] - h.bill
-				if short <= 0 {
+				diff := want[k] - h.bill
+				if diff == 0 || (diff < 0 && !complete(k.hour)) {
 					continue
 				}
-				if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.id).
-					Update("bill_micros", gorm.Expr("bill_micros + ?", short)).Error; err != nil {
-					return err
+				if diff > 0 {
+					if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).
+						Update("bill_micros", gorm.Expr("bill_micros + ?", diff)).Error; err != nil {
+						return err
+					}
+				} else {
+					// Over-booked in a complete hour: the key's rows hold exactly its logs.
+					if err := tx.Model(&model.UsageHourly{}).Where("id = ?", h.ids[0]).Update("bill_micros", want[k]).Error; err != nil {
+						return err
+					}
+					if len(h.ids) > 1 {
+						if err := tx.Model(&model.UsageHourly{}).Where("id IN ?", h.ids[1:]).Update("bill_micros", 0).Error; err != nil {
+							return err
+						}
+					}
 				}
 				fixes++
 			}
 			if fixes > 0 {
-				slog.Warn("bill repair: raised hourly rollup bills to their call logs", "rows", fixes)
+				slog.Warn("bill repair: hourly rollup bills set to their call logs", "keys", fixes)
 			}
 		}
 		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error

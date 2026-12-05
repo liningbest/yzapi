@@ -357,6 +357,16 @@ func (s *Store) RecordDurable(l *model.CallLog) bool {
 	return err == nil
 }
 
+// Writable reports whether records currently reach the journal: it is open and nothing
+// waits in the in-memory overflow (a failed write leaves the record there until the
+// journal takes it). Callers about to start work whose charge must not be lost check it
+// first; it is a snapshot, so they still use RecordDurable's answer for the record.
+func (s *Store) Writable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f != nil && len(s.overflow) == 0
+}
+
 // HasPending reports whether a record with this request ID is held in the in-memory
 // overflow (journal unwritable), i.e. recorded but neither durable nor committed yet.
 func (s *Store) HasPending(requestID string) bool {

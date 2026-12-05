@@ -49,7 +49,10 @@ var (
 	ErrAsyncTaskLimit     = newErr(429, "async_task_limit_exceeded", "Too many unfinished asynchronous tasks; wait for some to finish (query them through the gateway) before creating more")
 	ErrCallbackNotAllowed = newErr(400, "callback_url_not_supported", "Upstream callbacks are not supported through the gateway; poll the task with GET /v1<path>/{id} instead")
 	ErrTaskStore          = newErr(503, "task_store_unavailable", "The task registry is temporarily unavailable")
-	ErrAccountBusy        = newErr(429, "account_busy", "The upstream account that owns this task is at its concurrency limit")
+	// ErrLedgerUnavailable refuses work that starts an asynchronous task while usage
+	// records cannot be stored durably (journal unwritable): its charge could be lost.
+	ErrLedgerUnavailable = newErr(503, "ledger_unavailable", "Usage records cannot be stored right now; asynchronous tasks are paused")
+	ErrAccountBusy       = newErr(429, "account_busy", "The upstream account that owns this task is at its concurrency limit")
 )
 
 // callbackFields are the request fields that would make an upstream deliver the result
@@ -309,6 +312,10 @@ func (g *Gateway) handleAsyncCreate(req *request) {
 		g.fail(req, e)
 		return
 	}
+	if !g.ledgerWritable() {
+		g.fail(req, ErrLedgerUnavailable)
+		return
+	}
 	g.runSimple(req)
 }
 
@@ -344,6 +351,13 @@ func isCallbackField(name string) bool {
 		}
 	}
 	return false
+}
+
+// ledgerWritable reports whether usage records currently reach the journal. Work that
+// starts an asynchronous task is refused while they do not: if the task binding could
+// not be stored either, a restart would lose the only record of its charge.
+func (g *Gateway) ledgerWritable() bool {
+	return g.logs == nil || g.logs.Writable()
 }
 
 func (g *Gateway) maxInflightAsyncTasks() int64 {
@@ -387,16 +401,28 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) *GatewayError {
 	if len(req.attempts) == 0 {
 		return nil
 	}
-	a := &req.attempts[len(req.attempts)-1]
 	taskID := extractAsyncTaskID(raw)
 	if taskID == "" {
 		// Nothing to bind: the attempt stays "unknown" (the upstream processed it).
 		slog.Warn("async task creation answer carries no task id", "path", req.endpointPath, "account", req.log.AccountName, "request_id", req.id)
 		return nil
 	}
+	return g.bindTask(req, taskID, raw, nil)
+}
+
+// bindTask binds a task started by this request (a creation, or with parent set a
+// derived task such as a remix, which lives on its parent's endpoint and account) and
+// books this request's last attempt by the task contract: an answer that is already
+// terminal is charged here, exactly as a creation's.
+func (g *Gateway) bindTask(req *request, taskID string, raw []byte, parent *model.CustomTask) *GatewayError {
+	a := &req.attempts[len(req.attempts)-1]
 	status := extractAsyncTaskStatus(raw)
 	u, ok := usageFromAsyncJSON(raw)
 	task := g.newTaskRecord(req, taskID, status)
+	if parent != nil {
+		task.Endpoint, task.AccountID, task.AccountName, task.Provider = parent.Endpoint, parent.AccountID, parent.AccountName, parent.Provider
+		task.RequestModel, task.UpstreamModel = parent.RequestModel, parent.UpstreamModel
+	}
 	switch classifyTaskAnswer(status, ok, u.TotalTokens) {
 	case answerUsage:
 		a.UsageStatus = model.UsageConfirmed
@@ -485,12 +511,9 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 	return t
 }
 
-// insertTask stores a new binding. An existing row with the same (user, path, id) is
-// kept as it is: overwriting it would lose that task's billing context. Failures are
-// logged and the upstream answer still reaches the client, which must not retry an
-// expensive creation because the gateway's bookkeeping failed.
 // insertTask stores a task binding and reports whether the task is bound: stored now,
-// or already bound for this user (the existing binding is kept).
+// or already bound for this user (that row is kept as it is: overwriting it would lose
+// that task's billing context). On false the caller withholds the task from the client.
 func (g *Gateway) insertTask(t *model.CustomTask) bool {
 	err := g.db.Create(t).Error
 	if err == nil {
@@ -597,6 +620,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 				g.fail(req, e)
 				return
 			}
+			if !g.ledgerWritable() {
+				g.fail(req, ErrLedgerUnavailable)
+				return
+			}
 		}
 	}
 
@@ -680,14 +707,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 			case req.r.Method == http.MethodPost && subpath != "":
 				// remix-style actions answer with a new task: bind it before the client
 				// can poll it.
+				// An answer that is already terminal is charged on this request's log.
 				if newID := extractAsyncTaskID(raw); newID != "" && newID != task.TaskID {
-					nt := g.newTaskRecord(req, newID, extractAsyncTaskStatus(raw))
-					nt.Endpoint, nt.AccountID, nt.AccountName, nt.Provider = task.Endpoint, task.AccountID, task.AccountName, task.Provider
-					nt.RequestModel, nt.UpstreamModel = task.RequestModel, task.UpstreamModel
-					next := time.Now().Add(firstTaskPoll)
-					nt.NextPollAt = &next
-					if !g.insertTask(nt) {
-						g.fail(req, ErrTaskStore) // never hand out a task that is not billed
+					if e := g.bindTask(req, newID, raw, &task); e != nil {
+						g.fail(req, e) // never hand out a task that is not billed
 						return
 					}
 				}

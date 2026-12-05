@@ -281,11 +281,17 @@ const createdTerminal = `{"id":"cgt-done","status":"succeeded","usage":{"complet
 func TestCreationTerminalWaitsForDurableLog(t *testing.T) {
 	up := newFakeTaskAPI()
 	defer up.srv.Close()
-	up.createFn = func(w http.ResponseWriter, _ int) { _, _ = io.WriteString(w, createdTerminal) }
-	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	// The journal fails while the upstream works (it was writable when the creation was
+	// admitted; an unwritable one refuses the creation up front).
+	var e *e2e
+	var restore func()
+	up.createFn = func(w http.ResponseWriter, _ int) {
+		restore = e.logs.DetachJournalForTest()
+		_, _ = io.WriteString(w, createdTerminal)
+	}
+	e = newE2EAccounts(t, arkSpec(up.srv.URL))
 	e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
 
-	restore := e.logs.DetachJournalForTest()
 	id := e.create(t)
 	task := e.task(t, id)
 	if task.BillingState != model.TaskBillingPendingLog || task.BillRequestID == "" {
@@ -394,5 +400,98 @@ func TestTaskBindingStoreFailureWithholdsTask(t *testing.T) {
 				t.Fatalf("tasks %d, charged %+v", n, u)
 			}
 		})
+	}
+}
+
+const remixTerminal = `{"id":"cgt-remix","status":"succeeded","usage":{"completion_tokens":30000,"total_tokens":30000}}`
+
+// A derived task (remix) whose answer is already terminal is charged on the remix
+// request's own log, like a creation; if its binding cannot be stored the remix fails
+// with 503, the new task is withheld and the charge is still booked once.
+func TestDerivedTerminalChargedOnItsLog(t *testing.T) {
+	for _, bindFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bindFails=%v", bindFails), func(t *testing.T) {
+			up := newFakeTaskAPI()
+			defer up.srv.Close()
+			up.extra = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/remix") {
+					_, _ = io.WriteString(w, remixTerminal)
+					return true
+				}
+				return false
+			}
+			e := newE2EAccounts(t, arkSpec(up.srv.URL))
+			e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+			id := e.create(t)
+			e.waitLogs(t, 1)
+			if bindFails {
+				if err := e.db.Callback().Create().Before("gorm:create").Register("test:fail_task_insert", func(tx *gorm.DB) {
+					if tx.Statement.Table == "custom_tasks" {
+						_ = tx.AddError(errors.New("injected task store failure"))
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"prompt":"x"}`, "")
+			if bindFails && (w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "cgt-remix")) {
+				t.Fatalf("remix with a failed binding answered %d %s", w.Code, w.Body.String())
+			}
+			if !bindFails && w.Code != 200 {
+				t.Fatalf("remix: %d %s", w.Code, w.Body.String())
+			}
+			ls := e.waitLogs(t, 2)
+			var remix *model.CallLog
+			for i := range ls {
+				if strings.HasSuffix(ls[i].RequestModel, "seed3d") && ls[i].TotalTokens > 0 {
+					remix = &ls[i]
+				}
+			}
+			if remix == nil || remix.TotalTokens != 30000 || remix.BillMicros != 60000 {
+				t.Fatalf("remix not charged on its log: %+v", ls)
+			}
+			if u := e.g.UserMonth(e.userID(t)); u.Tokens != 30000 || u.BillMicros != 60000 {
+				t.Fatalf("charged %+v, want once", u)
+			}
+			var n int64
+			e.db.Model(&model.CustomTask{}).Where("task_id = ?", "cgt-remix").Count(&n)
+			if bindFails && n != 0 {
+				t.Fatalf("withheld task stored")
+			}
+			if !bindFails {
+				if nt := e.task(t, "cgt-remix"); nt.BillingState != model.TaskBillingBilled || nt.BillRequestID != remix.RequestID {
+					t.Fatalf("derived task %+v", nt)
+				}
+			}
+		})
+	}
+}
+
+// While usage records cannot reach the journal, work that starts an asynchronous task
+// (creation, remix) is refused before the upstream is called; polling stays open.
+func TestAsyncRefusedWhileLedgerUnwritable(t *testing.T) {
+	up := newFakeTaskAPI()
+	defer up.srv.Close()
+	e := newE2EAccounts(t, arkSpec(up.srv.URL))
+	e.g.SetPricer(testPricer{table: map[string]float64{"doubao-seed3d-up": 2}})
+	id := e.create(t)
+	e.waitLogs(t, 1)
+	restore := e.logs.DetachJournalForTest()
+	defer restore()
+	n := up.count()
+	if w := e.do(http.MethodPost, "/v1"+arkPath, e.key, `{"model":"seed3d","content":[{"type":"image_url","image_url":{"url":"https://x/y.png"}}]}`, ""); w.Code != 503 ||
+		!strings.Contains(w.Body.String(), "ledger_unavailable") {
+		t.Fatalf("creation: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, "/v1"+arkPath+"/"+id+"/remix", e.key, `{"prompt":"x"}`, ""); w.Code != 503 ||
+		!strings.Contains(w.Body.String(), "ledger_unavailable") {
+		t.Fatalf("remix: %d %s", w.Code, w.Body.String())
+	}
+	if up.count() != n {
+		t.Fatalf("upstream called while the ledger is unwritable (%d -> %d)", n, up.count())
+	}
+	up.set(id, `{"id":"`+id+`","status":"running"}`)
+	if w := e.do(http.MethodGet, "/v1"+arkPath+"/"+id, e.key, "", ""); w.Code != 200 {
+		t.Fatalf("poll: %d %s", w.Code, w.Body.String())
 	}
 }
