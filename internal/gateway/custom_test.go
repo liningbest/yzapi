@@ -99,8 +99,18 @@ func TestCustomEndpointPathsAndUnknown(t *testing.T) {
 	if w := e.custom("/v1/", e.key, body); w.Code != 404 {
 		t.Fatalf("bare /v1/: %d", w.Code)
 	}
+	// Client capability probes against undeclared paths (e.g. deepseek-harness POST /v1/files)
+	// and pre-match auth failures must not write call_logs or inflate failure rates.
+	if w := e.custom("/v1/files", e.key, `{}`); w.Code != 404 || !strings.Contains(w.Body.String(), `"not_found"`) {
+		t.Fatalf("undeclared /v1/files: %d %s", w.Code, w.Body.String())
+	}
 	if n := len(up.paths); n != 1 {
 		t.Fatalf("upstream calls %d, want 1", n)
+	}
+	// Only the single matched POST /v1/systemone/ call should appear in call_logs.
+	log, _ := e.lastLog(t, 1)
+	if log.StatusCode != 200 || log.RequestModel != "jev" {
+		t.Fatalf("unexpected call log: %+v", log)
 	}
 	for in, want := range map[string]string{"/v1/systemone": "/systemone", "/v1/systemone/": "/systemone", "/v1/a/b/": "/a/b", "/v1/": "", "/v1": "", "/v2/x": "", "/api/x": ""} {
 		if got := CustomEndpointPath(in); got != want {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -572,30 +573,39 @@ func (g *Gateway) handleImages(w http.ResponseWriter, r *http.Request, path stri
 // /v1/<path>/{id}[/<sub>] and POST /v1/<path>/{id}/<sub> go back to that account only.
 //
 // Every method authenticates first, so callers without a valid key cannot tell which
-// paths or tasks exist; unknown paths then answer 404.
+// paths or tasks exist; unknown paths then answer 404. Requests rejected before matching
+// a declared custom endpoint (reserved paths, pre-match auth failures, or undeclared
+// paths such as client probes like POST /v1/files) return the standard JSON error
+// directly without writing call_logs or inflating failure rates (matching HandleModels,
+// HandleGemini and Gin's default 404); matched endpoints and task routes log normally.
 func (g *Gateway) HandleCustom(w http.ResponseWriter, r *http.Request) {
-	req := g.newRequest(w, r, model.ProtoCustomJSON)
-	defer g.releaseBudget(req)
-	req.endpointPath = CustomEndpointPath(r.URL.Path)
-	if req.endpointPath == "" || IsReservedEndpoint(req.endpointPath) {
+	ep := CustomEndpointPath(r.URL.Path)
+	if ep == "" || IsReservedEndpoint(ep) {
 		// The admin API refuses reserved paths on save; the data plane refuses them
 		// again so a row edited behind the API cannot shadow a built-in route.
-		g.fail(req, ErrEndpointNotFound)
+		writeErrorProto(w, model.ProtoCustomJSON, ErrEndpointNotFound)
 		return
 	}
-	if _, e := g.authenticate(req.r); e != nil {
-		g.fail(req, e)
+	p, e := g.authenticate(r)
+	if e != nil {
+		writeErrorProto(w, model.ProtoCustomJSON, e)
 		return
 	}
 	snap := g.snap.get()
 	switch r.Method {
 	case http.MethodPost:
 		switch {
-		case snap.HasAsyncEndpoint(req.endpointPath):
+		case snap.HasAsyncEndpoint(ep):
+			req := g.newRequest(w, r, model.ProtoCustomJSON)
+			defer g.releaseBudget(req)
+			req.endpointPath = ep
 			req.asyncCreate = true
 			g.handleAsyncCreate(req)
 			return
-		case snap.HasEndpoint(req.endpointPath):
+		case snap.HasEndpoint(ep):
+			req := g.newRequest(w, r, model.ProtoCustomJSON)
+			defer g.releaseBudget(req)
+			req.endpointPath = ep
 			if e := g.prepareCustom(req); e != nil {
 				g.fail(req, e)
 				return
@@ -605,19 +615,26 @@ func (g *Gateway) HandleCustom(w http.ResponseWriter, r *http.Request) {
 		}
 		// POST /v1/<async path>/{id}/<sub>: a task sub-action (cancel, remix ...). A bare
 		// POST /v1/<async path>/{id} is not one: a mistyped endpoint must not become an ID.
-		if ep, id, sub, ok := snap.MatchAsyncTaskPath(req.endpointPath); ok && sub != "" {
-			g.handleCustomTask(req, ep, id, sub)
+		if base, id, sub, ok := snap.MatchAsyncTaskPath(ep); ok && sub != "" {
+			req := g.newRequest(w, r, model.ProtoCustomJSON)
+			defer g.releaseBudget(req)
+			req.endpointPath = ep
+			g.handleCustomTask(req, base, id, sub)
 			return
 		}
 	case http.MethodGet, http.MethodDelete:
 		// The bare endpoint (an upstream task list) is never relayed: tasks of every
 		// tenant sharing the account would leak.
-		if ep, id, sub, ok := snap.MatchAsyncTaskPath(req.endpointPath); ok {
-			g.handleCustomTask(req, ep, id, sub)
+		if base, id, sub, ok := snap.MatchAsyncTaskPath(ep); ok {
+			req := g.newRequest(w, r, model.ProtoCustomJSON)
+			defer g.releaseBudget(req)
+			req.endpointPath = ep
+			g.handleCustomTask(req, base, id, sub)
 			return
 		}
 	}
-	g.fail(req, ErrEndpointNotFound)
+	slog.Debug("unmatched custom endpoint", "method", r.Method, "path", r.URL.Path, "user", p.Username, "client", DetectClient(r.Header))
+	writeErrorProto(w, model.ProtoCustomJSON, ErrEndpointNotFound)
 }
 
 // ReservedEndpointPrefixes are the built-in /v1 routes a custom endpoint may never
