@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, Input, Modal, Space, Typography } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { EmptyState, NeutralTag, type NeutralTone } from '@/components';
 import type { ActivationStatus } from '@/types';
+
+export interface MissingMapping {
+  request_model: string;
+  upstream_model: string;
+  reason: 'missing' | 'not_found';
+}
 
 interface Props {
   open: boolean;
@@ -12,6 +18,9 @@ interface Props {
   status?: Record<string, ActivationStatus>;
   /** Names that already exist in the mappings (pre-checked and locked). */
   mapped: string[];
+  /** Currently configured mappings whose upstream model is absent from the fetched list (or probed not_found). */
+  missing?: MissingMapping[];
+  onRemoveMissing?: (upstreamModels: string[]) => void;
   onCancel: () => void;
   onConfirm: (names: string[]) => void;
 }
@@ -25,7 +34,7 @@ const STATUS_TONE: Record<ActivationStatus, NeutralTone> = {
 };
 const STATUS_RANK: Record<ActivationStatus, number> = { open: 0, unknown: 1, not_open: 2, not_found: 3 };
 
-export default function DiscoverModal({ open, models: rawModels, status, mapped, onCancel, onConfirm }: Props) {
+export default function DiscoverModal({ open, models: rawModels, status, mapped, missing, onRemoveMissing, onCancel, onConfirm }: Props) {
   const { t } = useTranslation(['accounts', 'common']);
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -91,6 +100,50 @@ export default function DiscoverModal({ open, models: rawModels, status, mapped,
         {t('accounts:discover.hint')}
         {status ? ' ' + t('accounts:discover.activationHint') : ''}
       </Typography.Paragraph>
+      {missing && missing.length > 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={t('accounts:discover.missingTitle', { count: missing.length })}
+          description={
+            <div>
+              <div style={{ fontSize: 12, marginBottom: 6 }}>{t('accounts:discover.missingDesc')}</div>
+              <div
+                style={{
+                  maxHeight: 110,
+                  overflow: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  marginBottom: onRemoveMissing ? 8 : 0,
+                }}
+              >
+                {missing.map((m, i) => (
+                  <div
+                    key={`${m.request_model}=>${m.upstream_model}#${i}`}
+                    style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}
+                  >
+                    <span className="yz-mono" style={{ wordBreak: 'break-all' }}>
+                      {m.request_model && m.request_model !== m.upstream_model
+                        ? `${m.request_model} -> ${m.upstream_model}`
+                        : m.upstream_model}
+                    </span>
+                    <NeutralTag tone={m.reason === 'not_found' ? 'danger' : 'warning'}>
+                      {t(m.reason === 'not_found' ? 'accounts:discover.activation.not_found' : 'accounts:discover.missingTag')}
+                    </NeutralTag>
+                  </div>
+                ))}
+              </div>
+              {onRemoveMissing ? (
+                <Button size="small" danger onClick={() => onRemoveMissing(missing.map((m) => m.upstream_model))}>
+                  {t('accounts:discover.removeMissing')}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+      ) : null}
       <Input.Search
         allowClear
         value={q}

@@ -139,7 +139,14 @@
       "not_open": "未開通",
       "not_found": "不可用",
       "unknown": "狀態未知"
-    }
+    },
+    "missingTitle": "以下 {{count}} 個已對應模型未出現在本次探索結果中",
+    "missingDesc": "上游可能已下線或移除這些模型；若為自訂接入點或未公開別名請忽略，點擊「新增所選」不會自動刪除。",
+    "missingTag": "上游未列出",
+    "removeMissing": "從表單移除（儲存後生效）",
+    "removedMissing": "已從表單移除 {{count}} 條對應，點擊儲存後生效",
+    "rowMissing": "本次探索未在上游清單中找到該模型",
+    "rowUnavailable": "上游探測顯示該模型不可用"
   },
   "mappings": {
     "title": "模型映射",

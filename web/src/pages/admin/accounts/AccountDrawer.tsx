@@ -32,7 +32,7 @@ import { FormDrawer, ProviderAvatar } from '@/components';
 import type { AccountInput, AccountTestResult, ActivationStatus, ModelMapping, ModelType, Protocol, Provider } from '@/types';
 import { MODEL_TYPES, PROTOCOLS_BY_TYPE, PROTOCOL_LABELS } from '@/utils/constants';
 import { PROVIDER_DOCS } from '@/utils/provider';
-import DiscoverModal from './DiscoverModal';
+import DiscoverModal, { type MissingMapping } from './DiscoverModal';
 
 interface Props {
   open: boolean;
@@ -128,6 +128,12 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     models: string[];
     status?: Record<string, ActivationStatus>;
   }>({ open: false, models: [] });
+  // Latest non-empty discovered catalog in this drawer session, used to flag mappings
+  // whose upstream model disappeared from the provider's list.
+  const [discovered, setDiscovered] = useState<{
+    models: string[];
+    status?: Record<string, ActivationStatus>;
+  } | null>(null);
   const prevDefault = useRef('');
   // What the last chosen preset filled in, so switching presets replaces untouched
   // prefills (as base_url does) instead of keeping the previous preset's values.
@@ -146,7 +152,10 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   });
 
   useEffect(() => {
-    if (open) prevPrefill.current = { sync: [], async: [], maps: '' };
+    if (open) {
+      prevPrefill.current = { sync: [], async: [], maps: '' };
+      setDiscovered(null);
+    }
   }, [open]);
 
   useEffect(() => {
@@ -186,6 +195,9 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   };
 
   const onValuesChange = (changed: Partial<FormValues>) => {
+    if ('provider' in changed || 'account_type' in changed || 'base_url' in changed) {
+      setDiscovered(null);
+    }
     if ('provider' in changed) {
       const p = providers.find((x) => x.key === changed.provider);
       if (!p) return;
@@ -288,7 +300,11 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
   const discoverMut = useMutation({
     mutationFn: accountsApi.discover,
-    onSuccess: (r) => setDiscover({ open: true, models: r.models ?? [], status: r.status }),
+    onSuccess: (r) => {
+      const models = r.models ?? [];
+      setDiscover({ open: true, models, status: r.status });
+      setDiscovered(models.length > 0 ? { models, status: r.status } : null);
+    },
   });
 
   const onSubmit = async () => {
@@ -341,6 +357,21 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     void form.validateFields(['mappings']).catch(() => undefined);
   };
 
+  const onRemoveMissing = (upstreamList: string[]) => {
+    const drop = new Set(upstreamList.map((x) => x.trim()).filter(Boolean));
+    if (!drop.size) return;
+    const cur = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
+    const next = cur.filter((m) => !drop.has((m?.upstream_model ?? '').trim()));
+    const removed = cur.length - next.length;
+    if (removed <= 0) return;
+    form.setFieldValue('mappings', next);
+    const tm = ((form.getFieldValue('test_model') as string | undefined) ?? '').trim();
+    if (tm && drop.has(tm)) {
+      form.setFieldValue('test_model', undefined);
+    }
+    message.info(t('accounts:discover.removedMissing', { count: removed }));
+  };
+
   // ---------- derived ----------
   const mappedNames = useMemo(
     () =>
@@ -355,6 +386,26 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     () => Array.from(new Set((mappings ?? []).map((m) => m?.upstream_model?.trim()).filter((x): x is string => Boolean(x)))),
     [mappings],
   );
+  const { missingMappings, missingByUpstream } = useMemo(() => {
+    if (!discovered || discovered.models.length === 0) {
+      return { missingMappings: [] as MissingMapping[], missingByUpstream: {} as Record<string, 'missing' | 'not_found'> };
+    }
+    const set = new Set(discovered.models);
+    const list: MissingMapping[] = [];
+    const byUp: Record<string, 'missing' | 'not_found'> = {};
+    for (const m of mappings ?? []) {
+      const up = m?.upstream_model?.trim();
+      if (!up) continue;
+      let reason: 'missing' | 'not_found' | null = null;
+      if (!set.has(up)) reason = 'missing';
+      else if (discovered.status?.[up] === 'not_found') reason = 'not_found';
+      if (reason) {
+        list.push({ request_model: m?.request_model?.trim() ?? '', upstream_model: up, reason });
+        byUp[up] = reason;
+      }
+    }
+    return { missingMappings: list, missingByUpstream: byUp };
+  }, [discovered, mappings]);
   const protoOpts = protocolOptions(provider, type, accountType);
   const typeOptions = (provider?.types ?? MODEL_TYPES).map((x) => ({ label: t(`common:type.${x}`), value: x }));
   const docsUrl = providerKey ? PROVIDER_DOCS[providerKey] : undefined;
@@ -657,6 +708,14 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         <Form.Item
                           name={[f.name, 'upstream_model']}
                           style={{ marginBottom: 8 }}
+                          validateStatus={
+                            missingByUpstream[(mappings?.[f.name]?.upstream_model ?? '').trim()] ? 'warning' : undefined
+                          }
+                          help={(() => {
+                            const r = missingByUpstream[(mappings?.[f.name]?.upstream_model ?? '').trim()];
+                            if (!r) return undefined;
+                            return t(r === 'not_found' ? 'accounts:discover.rowUnavailable' : 'accounts:discover.rowMissing');
+                          })()}
                           rules={[{ ...requiredRule, whitespace: true }]}
                         >
                           <Input className="yz-mono" placeholder={t('accounts:form.upstreamModelPlaceholder')} />
@@ -784,6 +843,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
         models={discover.models}
         status={discover.status}
         mapped={mappedNames}
+        missing={missingMappings}
+        onRemoveMissing={onRemoveMissing}
         onCancel={() => setDiscover({ open: false, models: [] })}
         onConfirm={onDiscoverConfirm}
       />

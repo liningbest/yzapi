@@ -139,7 +139,14 @@
       "not_open": "Not activated",
       "not_found": "Unavailable",
       "unknown": "Unknown"
-    }
+    },
+    "missingTitle": "{{count}} mapped model(s) were not found in the fetched list",
+    "missingDesc": "The upstream may have deprecated or removed them. Ignore if they are custom endpoints or unlisted aliases; clicking \"Add selected\" will not delete them automatically.",
+    "missingTag": "Not listed",
+    "removeMissing": "Remove from form (save to apply)",
+    "removedMissing": "Removed {{count}} mapping(s) from the form; save to apply",
+    "rowMissing": "Not found in the last fetched upstream model list",
+    "rowUnavailable": "Upstream probe reported this model as unavailable"
   },
   "mappings": {
     "title": "Model mappings",
