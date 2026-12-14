@@ -146,6 +146,16 @@ func ChatToAnthropicRequest(in *ChatRequest, upstreamModel string) (*AnthropicRe
 			out.ToolChoice, _ = json.Marshal(tc)
 		}
 	}
+	if len(in.CacheControl) == 0 {
+		// Automatically enable top-level prompt caching when translating OpenAI Chat
+		// requests to Anthropic Messages so coding clients save cost and TTFT.
+		out.CacheControl = json.RawMessage(`{"type":"ephemeral"}`)
+	} else {
+		trimmed := strings.TrimSpace(string(in.CacheControl))
+		if trimmed != "null" && trimmed != "false" && trimmed != "" {
+			out.CacheControl = in.CacheControl
+		}
+	}
 	return out, nil
 }
 
@@ -245,6 +255,10 @@ func AnthropicToChatResponse(in *AnthropicResponse, model string) *ChatResponse 
 		PromptTokens:     in.Usage.InputTokens + in.Usage.CacheReadInputTokens + in.Usage.CacheCreationInputTokens,
 		CompletionTokens: in.Usage.OutputTokens,
 		CacheWriteTokens: in.Usage.CacheCreationInputTokens,
+		ServiceTier:      in.Usage.ServiceTier,
+	}
+	if in.Usage.CacheCreation != nil && in.Usage.CacheCreation.Ephemeral1hInputTokens > 0 {
+		u.CacheWriteLongTokens = in.Usage.CacheCreation.Ephemeral1hInputTokens
 	}
 	u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	if in.Usage.CacheReadInputTokens > 0 {
@@ -338,6 +352,12 @@ func AnthropicStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 				id = chatID(e.Message.ID)
 				usage.PromptTokens = e.Message.Usage.InputTokens + e.Message.Usage.CacheReadInputTokens + e.Message.Usage.CacheCreationInputTokens
 				usage.CacheWriteTokens = e.Message.Usage.CacheCreationInputTokens
+				if e.Message.Usage.CacheCreation != nil && e.Message.Usage.CacheCreation.Ephemeral1hInputTokens > 0 {
+					usage.CacheWriteLongTokens = e.Message.Usage.CacheCreation.Ephemeral1hInputTokens
+				}
+				if e.Message.Usage.ServiceTier != "" {
+					usage.ServiceTier = e.Message.Usage.ServiceTier
+				}
 				if e.Message.Usage.CacheReadInputTokens > 0 {
 					usage.PromptTokensDetails = &struct {
 						CachedTokens int `json:"cached_tokens"`
@@ -387,6 +407,12 @@ func AnthropicStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 				if e.Usage.InputTokens > 0 {
 					usage.PromptTokens = e.Usage.InputTokens + e.Usage.CacheReadInputTokens + e.Usage.CacheCreationInputTokens
 					usage.CacheWriteTokens = e.Usage.CacheCreationInputTokens
+				}
+				if e.Usage.CacheCreation != nil && e.Usage.CacheCreation.Ephemeral1hInputTokens > 0 {
+					usage.CacheWriteLongTokens = e.Usage.CacheCreation.Ephemeral1hInputTokens
+				}
+				if e.Usage.ServiceTier != "" {
+					usage.ServiceTier = e.Usage.ServiceTier
 				}
 			}
 		case "error":

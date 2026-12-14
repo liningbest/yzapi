@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { complianceApi } from '@/api';
 import { EmptyState, FilterBar, FormDrawer, TimeCell } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import type { PolicyGroup, SensitiveWord, SensitiveWordInput, WordListParams } from '@/types';
 import PolicyGroupSelect, { GroupTags } from './PolicyGroupSelect';
 import { POLICY_GROUPS_KEY, WORDS_KEY } from './keys';
@@ -177,6 +178,7 @@ function BatchImportModal({ open, groups, onClose }: { open: boolean; groups: Po
 
 export default function WordsTab({ groups, groupsLoading }: Props) {
   const { t } = useTranslation(['compliance', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
@@ -244,6 +246,7 @@ export default function WordsTab({ groups, groupsLoading }: Props) {
         <Switch
           size="small"
           checked={enabled}
+          disabled={!canWrite}
           loading={toggle.isPending && toggle.variables?.id === r.id}
           onChange={(v) => toggle.mutate({ id: r.id, enabled: v })}
         />
@@ -255,44 +258,50 @@ export default function WordsTab({ groups, groupsLoading }: Props) {
       width: 130,
       render: (v: string) => <TimeCell value={v} />,
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 100,
-      align: 'center',
-      fixed: 'right',
-      render: (_, r) => (
-        <Space size={0}>
-          <Tooltip title={t('common:action.edit')}>
-            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, word: r })} />
-          </Tooltip>
-          <Popconfirm
-            title={t('common:common.confirmDeleteName', { name: r.word })}
-            okText={t('common:action.delete')}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => remove.mutate(r.id)}
-          >
-            <Tooltip title={t('common:action.delete')}>
-              <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-            </Tooltip>
-          </Popconfirm>
-        </Space>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 100,
+            align: 'center' as const,
+            fixed: 'right' as const,
+            render: (_: unknown, r: SensitiveWord) => (
+              <Space size={0}>
+                <Tooltip title={t('common:action.edit')}>
+                  <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, word: r })} />
+                </Tooltip>
+                <Popconfirm
+                  title={t('common:common.confirmDeleteName', { name: r.word })}
+                  okText={t('common:action.delete')}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => remove.mutate(r.id)}
+                >
+                  <Tooltip title={t('common:action.delete')}>
+                    <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  </Tooltip>
+                </Popconfirm>
+              </Space>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
     <div>
       <FilterBar
         extra={
-          <>
-            <Button icon={<ImportOutlined />} onClick={() => setBatchOpen(true)}>
-              {t('common:action.batchImport')}
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, word: null })}>
-              {t('compliance:words.add')}
-            </Button>
-          </>
+          canWrite ? (
+            <>
+              <Button icon={<ImportOutlined />} onClick={() => setBatchOpen(true)}>
+                {t('common:action.batchImport')}
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, word: null })}>
+                {t('compliance:words.add')}
+              </Button>
+            </>
+          ) : null
         }
       >
         <PolicyGroupSelect
@@ -336,8 +345,8 @@ export default function WordsTab({ groups, groupsLoading }: Props) {
             <EmptyState
               title={t('compliance:words.empty')}
               hint={t('compliance:words.emptyHint')}
-              actionText={t('compliance:words.add')}
-              onAction={() => setDrawer({ open: true, word: null })}
+              actionText={canWrite ? t('compliance:words.add') : undefined}
+              onAction={canWrite ? () => setDrawer({ open: true, word: null }) : undefined}
             />
           ),
         }}

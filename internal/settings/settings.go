@@ -37,12 +37,24 @@ type Performance struct {
 	CooldownSec          int `json:"cooldown_sec"`
 	MaxRetries           int `json:"max_retries"`
 	UpstreamConnTimeout  int `json:"upstream_connect_timeout_sec"`
-	MaxBodyMemoryMB      int `json:"max_body_memory_mb"`     // total bytes of request bodies held in memory
+	MaxBodyMemoryMB      int `json:"max_body_memory_mb"`     // total bytes of request bodies held in memory; 0 = auto (cgroup/RAM/GOMEMLIMIT)
 	VectorMaxConcurrency int `json:"vector_max_concurrency"` // concurrent embedding calls
 	VectorTimeoutSec     int `json:"vector_timeout_sec"`     // per embedding call
 	// MaxInflightAsyncTasksPerUser caps a user's unsettled asynchronous custom tasks
 	// (billing state pending); 0 means the default of 20.
 	MaxInflightAsyncTasksPerUser int `json:"max_inflight_async_tasks_per_user"`
+	// SSEKeepaliveSec sends periodic SSE comment heartbeats (": keepalive\n\n") while
+	// an upstream stream is silent so reverse proxies do not drop long-thinking calls; 0 disables.
+	SSEKeepaliveSec int `json:"sse_keepalive_sec"`
+	// DisableUpstreamRetry stops failover retries across accounts when true (global switch).
+	DisableUpstreamRetry bool `json:"disable_upstream_retry"`
+	// RetryBackoffMs is the base wait before retrying another upstream account (0 = immediate).
+	RetryBackoffMs int `json:"retry_backoff_ms"`
+	// UpstreamGzipHosts is a comma-separated list of host patterns (e.g. "api.openai.com,*.example.com"
+	// or "*") for which large JSON request bodies are gzip-compressed before sending upstream.
+	UpstreamGzipHosts string `json:"upstream_gzip_hosts"`
+	// UpstreamGzipMinKB sets the minimum request body size in KiB before gzip compression applies (0 = 16 KiB).
+	UpstreamGzipMinKB int `json:"upstream_gzip_min_kb"`
 }
 
 type Vector struct {
@@ -98,6 +110,29 @@ type Backup struct {
 	KeepCount int  `json:"keep_count"` // newest archives kept; 0 = keep all
 }
 
+// Operation controls external-facing / public mode, prepaid balances, short-window
+// caps, self-registration, and generic OAuth2 / OIDC SSO (all zero-cost when off).
+type Operation struct {
+	PublicMode           bool   `json:"public_mode"`
+	AllowRegistration    bool   `json:"allow_registration"`
+	RequireInviteCode    bool   `json:"require_invite_code"`
+	DefaultGroupID       uint   `json:"default_group_id"`
+	InitialBalanceMicros int64  `json:"initial_balance_micros"`
+	BalanceEnabled       bool   `json:"balance_enabled"`
+	EmailBlacklist       string `json:"email_blacklist"`
+	Window5hMoneyMicros  int64  `json:"window_5h_money_micros"`
+	Window24hMoneyMicros int64  `json:"window_24h_money_micros"`
+	OAuthEnabled         bool   `json:"oauth_enabled"`
+	OAuthProviderName    string `json:"oauth_provider_name"`
+	OAuthClientID        string `json:"oauth_client_id"`
+	OAuthClientSecret    string `json:"oauth_client_secret"`
+	OAuthAuthURL         string `json:"oauth_auth_url"`
+	OAuthTokenURL        string `json:"oauth_token_url"`
+	OAuthUserInfoURL     string `json:"oauth_userinfo_url"`
+	OAuthScopes          string `json:"oauth_scopes"`
+	OAuthRedirectURL     string `json:"oauth_redirect_url"`
+}
+
 type All struct {
 	Backup        Backup        `json:"backup"`
 	Pricing       Pricing       `json:"pricing"`
@@ -107,6 +142,7 @@ type All struct {
 	SmartRoute    SmartRoute    `json:"smart_route"`
 	Compliance    Compliance    `json:"compliance"`
 	Elasticsearch Elasticsearch `json:"elasticsearch"`
+	Operation     Operation     `json:"operation"`
 }
 
 func Defaults() All {
@@ -128,11 +164,13 @@ func Defaults() All {
 			CooldownSec:          60,
 			MaxRetries:           3,
 			UpstreamConnTimeout:  10,
-			MaxBodyMemoryMB:      512,
+			MaxBodyMemoryMB:      0,
 			VectorMaxConcurrency: 16,
 			VectorTimeoutSec:     10,
 
 			MaxInflightAsyncTasksPerUser: 20,
+			SSEKeepaliveSec:              15,
+			UpstreamGzipMinKB:            16,
 		},
 		SmartRoute: SmartRoute{
 			VirtualModel:   "yz-auto",
@@ -283,6 +321,16 @@ func (s *Store) Reload() error {
 			_ = json.Unmarshal([]byte(r.Value), &all.Backup)
 		case "pricing":
 			_ = json.Unmarshal([]byte(r.Value), &all.Pricing)
+		case "operation":
+			_ = json.Unmarshal([]byte(r.Value), &all.Operation)
+			if s.cipher != nil && all.Operation.OAuthClientSecret != "" {
+				if plain, err := s.cipher.Decrypt(all.Operation.OAuthClientSecret); err == nil {
+					all.Operation.OAuthClientSecret = plain
+				} else {
+					slog.Warn("decrypting operation oauth_client_secret failed", "err", err)
+					all.Operation.OAuthClientSecret = ""
+				}
+			}
 		}
 	}
 	s.cur.Store(&all)
@@ -366,3 +414,19 @@ func (s *Store) SetElasticsearch(v Elasticsearch) error {
 }
 func (s *Store) SetPricing(v Pricing) error { return s.save("pricing", v) }
 func (s *Store) SetBackup(v Backup) error   { return s.save("backup", v) }
+func (s *Store) SetOperation(v Operation) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	stored := v
+	if s.cipher != nil && stored.OAuthClientSecret != "" {
+		enc, err := s.cipher.Encrypt(stored.OAuthClientSecret)
+		if err != nil {
+			return err
+		}
+		stored.OAuthClientSecret = enc
+	}
+	if err := SaveIn(s.db, "operation", stored); err != nil {
+		return err
+	}
+	return s.applyLocked()
+}

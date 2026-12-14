@@ -157,8 +157,9 @@ func (g *Gateway) handleGeminiCountTokens(w http.ResponseWriter, r *http.Request
 		writeErrorProto(w, model.ProtoGemini, e)
 		return
 	}
-	n := len(req.raw["contents"]) + len(req.raw["systemInstruction"])
-	if gcr, ok := req.raw["generateContentRequest"]; ok {
+	raw := req.ensureRaw()
+	n := len(raw["contents"]) + len(raw["systemInstruction"])
+	if gcr, ok := raw["generateContentRequest"]; ok {
 		n += len(gcr)
 	}
 	w.Header().Set("Content-Type", "application/json")

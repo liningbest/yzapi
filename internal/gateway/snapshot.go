@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"log/slog"
 	"sort"
 	"strings"
@@ -23,6 +24,10 @@ type Upstream struct {
 	Type           string
 	BaseURL        string
 	APIKey         string
+	APIKeys        []string // primary key followed by any extra pooled keys
+	APIKeyHashes   []string // SHA-256 hex hashes matching APIKeys for index-independent cooldown & task binding
+	keyCursor      *atomic.Uint64
+	ProxyURL       string
 	AuthHeader     string
 	Protocols      map[string]bool
 	Mappings       map[string]string // request model -> upstream model
@@ -37,6 +42,59 @@ type Upstream struct {
 
 func (u *Upstream) HasProtocol(p string) bool { return u.Protocols[p] }
 
+// pickKey selects the next healthy API key for u via round-robin.
+// Fast path: single-key accounts return (u.APIKey, 0, hash, true) with zero locking.
+// For multi-key pools, ok is false when every key is currently cooling down so callers
+// skip the account instead of sending traffic to a rate-limited or revoked key.
+func (u *Upstream) pickKey(h *healthTracker) (string, int, string, bool) {
+	n := len(u.APIKeys)
+	if n <= 1 {
+		hash := ""
+		if len(u.APIKeyHashes) > 0 {
+			hash = u.APIKeyHashes[0]
+		}
+		return u.APIKey, 0, hash, true
+	}
+	start := int(u.keyCursor.Add(1)-1) % n
+	for off := 0; off < n; off++ {
+		idx := (start + off) % n
+		if h == nil || h.availableKey(u.ID, u.APIKeyHashes[idx]) {
+			return u.APIKeys[idx], idx, u.APIKeyHashes[idx], true
+		}
+	}
+	return "", 0, "", false
+}
+
+// resolveTaskKey finds the API key that originally created an async task: first by
+// stable key hash (immune to key list edits), then by stored index, falling back to primary.
+func (u *Upstream) resolveTaskKey(keyHash string, keyIdx int) string {
+	if keyHash != "" {
+		for i, h := range u.APIKeyHashes {
+			if h == keyHash && i < len(u.APIKeys) {
+				return u.APIKeys[i]
+			}
+		}
+	}
+	if keyIdx >= 0 && keyIdx < len(u.APIKeys) {
+		return u.APIKeys[keyIdx]
+	}
+	return u.APIKey
+}
+
+// hasHealthyKey reports whether at least one key in u.APIKeys is not cooling down,
+// without claiming any key's half-open probe slot.
+func (u *Upstream) hasHealthyKey(h *healthTracker) bool {
+	if len(u.APIKeys) <= 1 || h == nil {
+		return false
+	}
+	for _, hash := range u.APIKeyHashes {
+		if h.peekAvailableKey(u.ID, hash) {
+			return true
+		}
+	}
+	return false
+}
+
 // ModelInfo is a client-visible model.
 type ModelInfo struct {
 	Name     string   `json:"name"`
@@ -49,18 +107,20 @@ type ModelInfo struct {
 }
 
 type GroupView struct {
-	ID                uint
-	Name              string
-	Enabled           bool
-	MaxConcurrency    int
-	KeyMaxConcurrency int
-	TokenQuota        int64
-	TokensPerMinute   int64
-	RequestsPerMinute int
-	BillingFactor     float64         // price coefficient (normalized: never 0)
-	MoneyQuota        int64           // monthly billed-amount cap, ledger micros (0 = none)
-	Allowed           map[string]bool // nil = all models allowed
-	ModelGroupNames   map[string]bool
+	ID                    uint
+	Name                  string
+	Enabled               bool
+	MaxConcurrency        int
+	KeyMaxConcurrency     int
+	TokenQuota            int64
+	TokensPerMinute       int64
+	RequestsPerMinute     int
+	BillingFactor         float64         // price coefficient (normalized: never 0)
+	MoneyQuota            int64           // monthly billed-amount cap, ledger micros (0 = none)
+	MaxReasoningEffort    string          // "" = unlimited
+	ReasoningEffortAction string          // "downgrade" (default) | "reject"
+	Allowed               map[string]bool // nil = all models allowed
+	ModelGroupNames       map[string]bool
 }
 
 type ModelGroupView struct {
@@ -391,9 +451,30 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		if auth == "" {
 			auth = "bearer"
 		}
+		keys := []string{}
+		if key != "" {
+			keys = append(keys, key)
+		}
+		if a.APIKeysEnc != "" {
+			if dec, derr := h.cipher.Decrypt(a.APIKeysEnc); derr == nil && dec != "" {
+				var extras []string
+				if json.Unmarshal([]byte(dec), &extras) == nil {
+					for _, ek := range extras {
+						if ek = strings.TrimSpace(ek); ek != "" {
+							keys = append(keys, ek)
+						}
+					}
+				}
+			}
+		}
+		keyHashes := make([]string, len(keys))
+		for ki, kv := range keys {
+			keyHashes[ki] = crypto.HashAPIKey(kv)
+		}
 		u := &Upstream{
 			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type,
-			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, AuthHeader: auth,
+			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, APIKeys: keys, APIKeyHashes: keyHashes, keyCursor: &atomic.Uint64{},
+			ProxyURL: strings.TrimSpace(a.ProxyURL), AuthHeader: auth,
 			Protocols: map[string]bool{}, Mappings: map[string]string{},
 			Priority: a.Priority, Weight: max(a.Weight, 1), MaxConcurrency: a.MaxConcurrency, Passthrough: a.PassthroughModels,
 		}
@@ -481,7 +562,8 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 	for _, g := range groups {
 		gv := &GroupView{ID: g.ID, Name: g.Name, Enabled: g.Enabled, MaxConcurrency: g.MaxConcurrency,
 			KeyMaxConcurrency: g.KeyMaxConcurrency, TokenQuota: g.TokenQuota, TokensPerMinute: g.TokensPerMinute, RequestsPerMinute: g.RequestsPerMinute,
-			BillingFactor: NormalizeFactor(g.BillingFactor), MoneyQuota: g.MoneyQuotaMicros}
+			BillingFactor: NormalizeFactor(g.BillingFactor), MoneyQuota: g.MoneyQuotaMicros,
+			MaxReasoningEffort: g.MaxReasoningEffort, ReasoningEffortAction: g.ReasoningEffortAction}
 		if len(g.ModelGroups) > 0 {
 			gv.Allowed = map[string]bool{}
 			gv.ModelGroupNames = map[string]bool{}

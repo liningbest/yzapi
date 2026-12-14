@@ -10,6 +10,7 @@ import { committedResult } from '@/api/client';
 import { NeutralTag, ProviderAvatar, SectionTitle } from '@/components';
 import type { ModelPrice, ModelPriceInput, PricingSettings } from '@/types';
 import { useSiteStore } from '@/stores/site';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { SaveBar, useSaveSettings, useSyncForm } from './shared';
 
 interface Props {
@@ -20,6 +21,7 @@ const PRICES_KEY = ['prices'] as const;
 
 export default function PricingTab({ data }: Props) {
   const { t } = useTranslation(['settings', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const qc = useQueryClient();
   const [form] = Form.useForm<PricingSettings>();
   useSyncForm(form, data);
@@ -75,7 +77,23 @@ export default function PricingTab({ data }: Props) {
     setEditing(row);
     editForm.setFieldsValue(
       row === 'new'
-        ? { pattern: '', provider: '', input_per_m: 0, output_per_m: 0, cached_input_per_m: 0, cache_write_per_m: 0, currency: 'USD', enabled: true, note: '' }
+        ? {
+            pattern: '',
+            provider: '',
+            input_per_m: 0,
+            output_per_m: 0,
+            cached_input_per_m: 0,
+            cache_write_per_m: 0,
+            cache_write_1h_per_m: 0,
+            long_context_threshold: 0,
+            long_context_multiplier: 0,
+            fast_multiplier: 0,
+            ultrafast_multiplier: 0,
+            flex_multiplier: 0,
+            currency: 'USD',
+            enabled: true,
+            note: '',
+          }
         : { ...row },
     );
   };
@@ -121,20 +139,24 @@ export default function PricingTab({ data }: Props) {
     { title: t('settings:pricing.input'), dataIndex: 'input_per_m', width: 100, align: 'right', render: (v: number, r) => money(v, r.currency) },
     { title: t('settings:pricing.output'), dataIndex: 'output_per_m', width: 100, align: 'right', render: (v: number, r) => money(v, r.currency) },
     { title: t('settings:pricing.cached'), dataIndex: 'cached_input_per_m', width: 100, align: 'right', render: (v: number, r) => money(v, r.currency) },
-    {
-      title: '',
-      key: 'actions',
-      width: 90,
-      align: 'right',
-      render: (_, r) => (
-        <Space size={4}>
-          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-          <Popconfirm title={t('common:common.confirmDelete')} onConfirm={() => remove.mutate(r.id)}>
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        </Space>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            title: '',
+            key: 'actions',
+            width: 90,
+            align: 'right' as const,
+            render: (_: unknown, r: ModelPrice) => (
+              <Space size={4}>
+                <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+                <Popconfirm title={t('common:common.confirmDelete')} onConfirm={() => remove.mutate(r.id)}>
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                </Popconfirm>
+              </Space>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -160,17 +182,21 @@ export default function PricingTab({ data }: Props) {
         extra={
           <Space>
             <Input allowClear size="small" prefix={<SearchOutlined />} placeholder={t('settings:pricing.search')} value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 200 }} />
-            <Popconfirm title={t('settings:pricing.resetConfirm')} onConfirm={() => reset.mutate()}>
-              <Button size="small" icon={<ReloadOutlined />} loading={reset.isPending}>
-                {t('settings:pricing.reset')}
-              </Button>
-            </Popconfirm>
-            <Button size="small" icon={<CloudDownloadOutlined />} onClick={() => setImportOpen(true)}>
-              {t('settings:pricing.import.button')}
-            </Button>
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openEdit('new')}>
-              {t('settings:pricing.add')}
-            </Button>
+            {canWrite ? (
+              <>
+                <Popconfirm title={t('settings:pricing.resetConfirm')} onConfirm={() => reset.mutate()}>
+                  <Button size="small" icon={<ReloadOutlined />} loading={reset.isPending}>
+                    {t('settings:pricing.reset')}
+                  </Button>
+                </Popconfirm>
+                <Button size="small" icon={<CloudDownloadOutlined />} onClick={() => setImportOpen(true)}>
+                  {t('settings:pricing.import.button')}
+                </Button>
+                <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openEdit('new')}>
+                  {t('settings:pricing.add')}
+                </Button>
+              </>
+            ) : null}
           </Space>
         }
       >
@@ -223,6 +249,36 @@ export default function PricingTab({ data }: Props) {
             <Col span={12}>
               <Form.Item name="cache_write_per_m" label={t('settings:pricing.cacheWrite')} extra={t('settings:pricing.cacheWriteExtra')}>
                 <InputNumber min={0} step={0.01} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="cache_write_1h_per_m" label={t('common:adminExt.priceCache1h')}>
+                <InputNumber min={0} step={0.01} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="long_context_threshold" label={t('common:adminExt.priceLongThreshold')}>
+                <InputNumber min={0} step={10000} precision={0} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="long_context_multiplier" label={t('common:adminExt.priceLongMult')}>
+                <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="fast_multiplier" label={t('common:adminExt.priceFastMult')}>
+                <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="ultrafast_multiplier" label={t('common:adminExt.priceUltraMult')}>
+                <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="flex_multiplier" label={t('common:adminExt.priceFlexMult')}>
+                <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
           </Row>

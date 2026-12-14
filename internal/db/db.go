@@ -91,6 +91,10 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	if err := migrateModelPriceKey(db); err != nil {
 		return nil, fmt.Errorf("migrate model_prices key: %w", err)
 	}
+	if err := migrateLegacyCacheWrite1h(db); err != nil {
+		return nil, fmt.Errorf("migrate model_prices cache_write_1h: %w", err)
+	}
+	ensureCanonicalEmailUniqueIndex(db)
 	slog.Info("database ready", "driver", cfg.DBDriver)
 	return db, nil
 }
@@ -908,4 +912,69 @@ func migrateBillRepair(db *gorm.DB) error {
 		}
 		return tx.Create(&model.Setting{Key: billRepairMarker, Value: "done", UpdatedAt: time.Now()}).Error
 	})
+}
+
+const legacyCacheWrite1hMarker = "migration.cache_write_1h_v1"
+
+// migrateLegacyCacheWrite1h copies values from an intermediate development column
+// (cache_write1h_per_m) into cache_write_1h_per_m exactly once, without overwriting
+// any subsequent admin edits.
+func migrateLegacyCacheWrite1h(db *gorm.DB) error {
+	if !db.Migrator().HasColumn(&model.ModelPrice{}, "cache_write1h_per_m") {
+		return nil
+	}
+	var marker model.Setting
+	if err := db.Where("key = ?", legacyCacheWrite1hMarker).First(&marker).Error; err == nil {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE model_prices SET cache_write_1h_per_m = cache_write1h_per_m WHERE cache_write_1h_per_m = 0 AND cache_write1h_per_m > 0").Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.Setting{Key: legacyCacheWrite1hMarker, Value: "done", UpdatedAt: time.Now()}).Error
+	})
+}
+
+// ensureCanonicalEmailUniqueIndex backfills canonical_email for legacy users (leaving
+// any pre-existing duplicate rows blank with a warning so upgrades never break) and then
+// enforces uniqueness of non-empty canonical_email via a partial unique index (supported
+// by both SQLite and PostgreSQL).
+func ensureCanonicalEmailUniqueIndex(db *gorm.DB) {
+	var existing []string
+	if err := db.Model(&model.User{}).Where("canonical_email <> ''").Pluck("canonical_email", &existing).Error; err == nil {
+		seen := make(map[string]struct{}, len(existing))
+		for _, c := range existing {
+			seen[c] = struct{}{}
+		}
+		var legacy []struct {
+			ID    uint
+			Email string
+		}
+		if err := db.Model(&model.User{}).
+			Select("id, email").
+			Where("email <> '' AND canonical_email = ''").
+			Order("id ASC").
+			Find(&legacy).Error; err == nil && len(legacy) > 0 {
+			skipped := 0
+			for _, u := range legacy {
+				canon := model.CanonicalEmail(u.Email)
+				if canon == "" {
+					continue
+				}
+				if _, dup := seen[canon]; dup {
+					skipped++
+					continue
+				}
+				if err := db.Model(&model.User{}).Where("id = ?", u.ID).Update("canonical_email", canon).Error; err == nil {
+					seen[canon] = struct{}{}
+				}
+			}
+			if skipped > 0 {
+				slog.Warn("legacy duplicate emails left without canonical_email during backfill", "skipped", skipped)
+			}
+		}
+	}
+	if err := db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_canonical_email ON users(canonical_email) WHERE canonical_email <> ''").Error; err != nil {
+		slog.Warn("could not create partial unique index uq_users_canonical_email", "err", err)
+	}
 }

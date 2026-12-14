@@ -40,15 +40,21 @@ func (s *Server) listPrices(c *gin.Context) {
 }
 
 type priceIn struct {
-	Pattern         string  `json:"pattern"`
-	Provider        string  `json:"provider"`
-	InputPerM       float64 `json:"input_per_m"`
-	OutputPerM      float64 `json:"output_per_m"`
-	CachedInputPerM float64 `json:"cached_input_per_m"`
-	CacheWritePerM  float64 `json:"cache_write_per_m"`
-	Currency        string  `json:"currency"`
-	Enabled         *bool   `json:"enabled"`
-	Note            string  `json:"note"`
+	Pattern               string  `json:"pattern"`
+	Provider              string  `json:"provider"`
+	InputPerM             float64 `json:"input_per_m"`
+	OutputPerM            float64 `json:"output_per_m"`
+	CachedInputPerM       float64 `json:"cached_input_per_m"`
+	CacheWritePerM        float64 `json:"cache_write_per_m"`
+	CacheWrite1hPerM      float64 `json:"cache_write_1h_per_m"`
+	LongContextThreshold  int64   `json:"long_context_threshold"`
+	LongContextMultiplier float64 `json:"long_context_multiplier"`
+	FastMultiplier        float64 `json:"fast_multiplier"`
+	UltrafastMultiplier   float64 `json:"ultrafast_multiplier"`
+	FlexMultiplier        float64 `json:"flex_multiplier"`
+	Currency              string  `json:"currency"`
+	Enabled               *bool   `json:"enabled"`
+	Note                  string  `json:"note"`
 }
 
 // validatePrice normalises and checks a manual row with the same rule the importer
@@ -57,9 +63,15 @@ type priceIn struct {
 func validatePrice(in *priceIn) string {
 	r := pricing.CatalogRow{Pattern: in.Pattern, Provider: in.Provider, InputPerM: in.InputPerM, OutputPerM: in.OutputPerM,
 		CachedPerM: in.CachedInputPerM, WritePerM: in.CacheWritePerM, Currency: in.Currency, Note: in.Note}
-	msg := pricing.ValidateRow(&r)
+	if msg := pricing.ValidateRow(&r); msg != "" {
+		return msg
+	}
+	if in.CacheWrite1hPerM < 0 || in.LongContextThreshold < 0 || in.LongContextMultiplier < 0 ||
+		in.FastMultiplier < 0 || in.UltrafastMultiplier < 0 || in.FlexMultiplier < 0 {
+		return "扩展计费参数不能为负数"
+	}
 	in.Pattern, in.Provider, in.Currency, in.Note = r.Pattern, r.Provider, r.Currency, r.Note
-	return msg
+	return ""
 }
 
 // createWithEnabled inserts a row and, when it must start disabled, flips enabled to
@@ -119,7 +131,10 @@ func (s *Server) createPrice(c *gin.Context) {
 	}
 	disabled := in.Enabled != nil && !*in.Enabled // decided before Create: gorm writes default:true back into the struct
 	p := model.ModelPrice{Pattern: in.Pattern, Provider: in.Provider, InputPerM: in.InputPerM, OutputPerM: in.OutputPerM,
-		CachedInputPerM: in.CachedInputPerM, CacheWritePerM: in.CacheWritePerM, Currency: in.Currency, Enabled: !disabled, Note: in.Note}
+		CachedInputPerM: in.CachedInputPerM, CacheWritePerM: in.CacheWritePerM, CacheWrite1hPerM: in.CacheWrite1hPerM,
+		LongContextThreshold: in.LongContextThreshold, LongContextMultiplier: in.LongContextMultiplier,
+		FastMultiplier: in.FastMultiplier, UltrafastMultiplier: in.UltrafastMultiplier, FlexMultiplier: in.FlexMultiplier,
+		Currency: in.Currency, Enabled: !disabled, Note: in.Note}
 	if err := createWithEnabled(s.db, &p, disabled); err != nil {
 		if !priceKeyConflict(c, err) {
 			serverError(c, err)
@@ -153,7 +168,10 @@ func (s *Server) updatePrice(c *gin.Context) {
 		return
 	}
 	upd := map[string]any{"pattern": in.Pattern, "provider": in.Provider, "input_per_m": in.InputPerM, "output_per_m": in.OutputPerM,
-		"cached_input_per_m": in.CachedInputPerM, "cache_write_per_m": in.CacheWritePerM, "currency": in.Currency, "note": in.Note, "edited": true}
+		"cached_input_per_m": in.CachedInputPerM, "cache_write_per_m": in.CacheWritePerM, "cache_write_1h_per_m": in.CacheWrite1hPerM,
+		"long_context_threshold": in.LongContextThreshold, "long_context_multiplier": in.LongContextMultiplier,
+		"fast_multiplier": in.FastMultiplier, "ultrafast_multiplier": in.UltrafastMultiplier, "flex_multiplier": in.FlexMultiplier,
+		"currency": in.Currency, "note": in.Note, "edited": true}
 	if in.Enabled != nil {
 		upd["enabled"] = *in.Enabled
 	}

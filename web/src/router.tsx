@@ -19,6 +19,7 @@ const Settings = lazy(() => import('@/pages/admin/Settings'));
 const About = lazy(() => import('@/pages/admin/About'));
 
 const ConsoleModels = lazy(() => import('@/pages/console/Models'));
+const ConsolePlayground = lazy(() => import('@/pages/console/Playground'));
 const ConsoleGuide = lazy(() => import('@/pages/console/Guide'));
 const ConsoleKeys = lazy(() => import('@/pages/console/Keys'));
 const ConsoleUsage = lazy(() => import('@/pages/console/Usage'));
@@ -64,6 +65,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="/console/models" replace /> },
           { path: 'models', element: <ConsoleModels /> },
+          { path: 'playground', element: <ConsolePlayground /> },
           { path: 'guide', element: <ConsoleGuide /> },
           { path: 'keys', element: <ConsoleKeys /> },
           { path: 'usage', element: <ConsoleUsage /> },

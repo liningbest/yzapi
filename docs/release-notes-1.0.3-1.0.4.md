@@ -480,3 +480,12 @@
 
 - **缺失模型警告与清理**：在账号抽屉点击「拉取模型」且上游返回非空列表时，自动比对当前已配置映射的上游模型名（`upstream_model`），若存在未出现在上游列表（或开通探测为 `not_found`）的映射，发现弹窗顶部展示警告并列出受影响条目，支持一键「从表单移除（保存后生效）」（同步清理对应的 `test_model`，且不关闭弹窗便于直接勾选新模型）；关闭弹窗后抽屉内对应映射行持续显示警告提示，修改为有效模型后即时消除。同步中、繁、英三套文案。
 - **升级说明**：纯前端改动，直接替换二进制或镜像，无表结构变更。
+
+## 1.0.62：热路径性能优化、高可用容错、精细化治理与对外运营体系
+
+- **热路径提速与防绕过**：单遍扫描 JSON 请求体并局部字节拼接改写模型名，同协议透传无需完整反序列化/序列化，配合 `Content-Length` 预分配读体与 cgroup 自适应内存预算（本机 Apple M1 Pro 上 `BenchmarkEndToEnd_Passthrough_2MB` 基准约 3.7–4.0ms、2.58MB/op）；同步校验嵌套重复 JSON key 防止计费与白名单走私。
+- **高可用与流式稳定性**：新增按会话前缀哈希的粘性路由（闲置 15 分钟 / 最长 1 小时自动失效）、模型级冷却与多 Key 独立按哈希冷却池、流式首包前完整事件探测与自动 Failover（最长 10 秒提前提交响应头）、SSE 空闲保活心跳、以及按主机配置的上游请求体 gzip 压缩。
+- **精细化计费与推理强度上限**：`ModelPrice` 扩展支持 1 小时缓存写（`cache_write_1h_per_m`）、长上下文门槛与倍率、以及 `fast` / `ultrafast` / `flex` service tier 倍率（跨协议流式与重试均完整保留）；用户组新增 `max_reasoning_effort` 与 `reasoning_effort_action`（`downgrade` / `reject`），覆盖 OpenAI `reasoning_effort` / `reasoning.effort`、Anthropic `output_config.effort` / `thinking.budget_tokens` / `thinking.type:"adaptive"` 与 Gemini `thinkingConfig`。
+- **多 Key、单账号代理与日志增强**：账号支持 `extra_api_keys` 轮询与单账号 `proxy_url`（覆盖数据面、异步任务轮询、模型发现与探测，响应中自动脱敏代理凭据）；调用日志支持按客户端 IP、API Key 与耗时/Token/费用排序筛选，以及管理员（非只读）查看 ES 归档正文。
+- **对外运营与认证安全**：新增公开运营模式、自助注册（邮箱黑名单、Gmail 归一化与数据库部分唯一索引防刷、邀请码、初始余额）、通用 OAuth2 / OIDC SSO、TOTP MFA（防覆盖、防重放、错误锁定及 OAuth 二次校验）、只读管理员角色（`readonly_admin`）、兑换码、系统公告、在线 Playground，以及基于 `calls.jsonl` journal + `balance_debits` 幂等账本的预付费余额与 5h/24h 滑动消费窗口（支持 `SIGKILL` 精确补扣与 7 天已结算账本自动分批清理）。
+- **升级说明**：首次启动自动执行 `AutoMigrate`、老用户 `canonical_email` 回填与部分唯一索引创建，兼容 v1.0.61 平滑升级；建议单实例或按用户粘滞部署以保证预付费余额强一致。当余额账本临时不可读导致无法核实用户余额时，预付费准入按 fail-closed 原则返回 `503 balance_unavailable` 暂停放行，余额查询返回 `503`，待账本恢复后自动恢复核实；已提交的管理员调额/兑换返回 `adjusted:true` / `balance_unavailable:true` 以区分「入账成功」与「余额暂不可查」。

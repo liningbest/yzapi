@@ -132,12 +132,13 @@ func (q *quotaTracker) user(id uint) quotaUse {
 // usage is the group's tokens this month.
 func (q *quotaTracker) usage(groupID uint) int64 { return q.group(groupID).Tokens }
 
-// quotaLimits are the four monthly caps applying to one caller (0 = none).
+// quotaLimits are the monthly caps and operation-mode money guards applying to one caller (0 = none).
 type quotaLimits struct {
 	GroupTokens, GroupMoney, UserTokens, UserMoney int64
+	EnforcesMoney                                  bool // true when prepaid balance or 5h/24h money windows are active
 }
 
-func (l quotaLimits) money() bool { return l.GroupMoney > 0 || l.UserMoney > 0 }
+func (l quotaLimits) money() bool { return l.GroupMoney > 0 || l.UserMoney > 0 || l.EnforcesMoney }
 
 // check returns the error for the first cap the caller has reached, or nil.
 func (q *quotaTracker) check(groupID, userID uint, l quotaLimits) *GatewayError {

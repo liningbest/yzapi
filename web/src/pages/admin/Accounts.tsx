@@ -5,12 +5,14 @@ import {
   Card,
   Checkbox,
   Input,
+  Modal,
   Popconfirm,
   Popover,
   Select,
   Space,
   Switch,
   Table,
+  Tag,
   Tooltip,
   Typography,
 } from 'antd';
@@ -18,16 +20,19 @@ import type { ColumnsType } from 'antd/es/table';
 import {
   DeleteOutlined,
   EditOutlined,
+  HistoryOutlined,
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { accountsApi, providersApi } from '@/api';
+import { accountsApi, operationApi, providersApi } from '@/api';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { EmptyState, FilterBar, HealthTag, PageHeader, ProtocolTag, ProviderAvatar, TimeCell, TypeTag } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
-import type { Account, AccountListParams, Health, ModelType, Protocol } from '@/types';
+import type { Account, AccountErrorEntry, AccountListParams, Health, ModelType, Protocol } from '@/types';
+import { formatDateTime } from '@/utils/format';
 import { MODEL_TYPES, PROTOCOLS, PROTOCOL_LABELS } from '@/utils/constants';
 import AccountDrawer from './accounts/AccountDrawer';
 import MappingsPopover from './accounts/MappingsPopover';
@@ -60,11 +65,18 @@ function saveCols(cols: OptionalCol[]) {
 
 export default function Accounts() {
   const { t } = useTranslation(['accounts', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { filters, setFilters, params, pagination } = useTableQuery<AccountListParams>({});
   const [cols, setCols] = useState<OptionalCol[]>(loadCols);
   const [drawer, setDrawer] = useState<{ key: number; open: boolean; id?: number }>({ key: 0, open: false });
+  const [errModal, setErrModal] = useState<{ id: number; name: string } | null>(null);
+  const errQ = useQuery({
+    queryKey: ['admin', 'account-errors', errModal?.id],
+    queryFn: () => operationApi.accountErrors(errModal!.id),
+    enabled: errModal !== null,
+  });
 
   const providersQ = useQuery({ queryKey: ['admin', 'providers'], queryFn: providersApi.list, staleTime: 5 * 60_000 });
   const listQ = useQuery({
@@ -205,8 +217,13 @@ export default function Accounts() {
     {
       title: t('accounts:columns.health'),
       key: 'health',
-      width: 110,
-      render: (_, a) => <HealthTag health={a.health} cooldownUntil={a.cooldown_until} lastError={a.last_error} />,
+      width: 140,
+      render: (_, a) => (
+        <Space size={4} wrap>
+          <HealthTag health={a.health} cooldownUntil={a.cooldown_until} lastError={a.last_error} />
+          {(a.key_count ?? 1) > 1 ? <Tag color="blue">{a.key_count} Keys</Tag> : null}
+        </Space>
+      ),
     },
     {
       title: t('accounts:columns.enabled'),
@@ -216,6 +233,7 @@ export default function Accounts() {
         <Switch
           size="small"
           checked={a.enabled}
+          disabled={!canWrite}
           loading={enableMut.isPending && enableMut.variables?.id === a.id}
           onChange={(v) => enableMut.mutate({ id: a.id, enabled: v })}
         />
@@ -232,38 +250,47 @@ export default function Accounts() {
       title: t('accounts:columns.actions'),
       key: 'actions',
       fixed: 'right',
-      width: 120,
+      width: 150,
       align: 'center',
       render: (_, a) => (
         <Space size={0}>
-          <Tooltip title={t('common:action.edit')}>
-            <Button type="text" icon={<EditOutlined />} onClick={() => openDrawer(a.id)} />
-          </Tooltip>
-          {a.health === 'available' ? (
-            <Tooltip title={t('accounts:resetHealth.alreadyAvailable')}>
-              <Button type="text" icon={<ReloadOutlined />} disabled />
+          {canWrite ? (
+            <Tooltip title={t('common:action.edit')}>
+              <Button type="text" icon={<EditOutlined />} onClick={() => openDrawer(a.id)} />
             </Tooltip>
-          ) : (
+          ) : null}
+          <Tooltip title={t('common:adminExt.upstreamErrors')}>
+            <Button type="text" icon={<HistoryOutlined />} onClick={() => setErrModal({ id: a.id, name: a.name })} />
+          </Tooltip>
+          {canWrite ? (
+            a.health === 'available' ? (
+              <Tooltip title={t('accounts:resetHealth.alreadyAvailable')}>
+                <Button type="text" icon={<ReloadOutlined />} disabled />
+              </Tooltip>
+            ) : (
+              <Popconfirm
+                title={t('common:action.resetHealth')}
+                description={t('accounts:resetHealth.confirm')}
+                onConfirm={() => resetMut.mutate(a.id)}
+              >
+                <Tooltip title={t('common:action.resetHealth')}>
+                  <Button type="text" icon={<ReloadOutlined />} loading={resetMut.isPending && resetMut.variables === a.id} />
+                </Tooltip>
+              </Popconfirm>
+            )
+          ) : null}
+          {canWrite ? (
             <Popconfirm
-              title={t('common:action.resetHealth')}
-              description={t('accounts:resetHealth.confirm')}
-              onConfirm={() => resetMut.mutate(a.id)}
+              title={t('common:action.delete')}
+              description={t('accounts:delete.confirm', { name: a.name })}
+              okButtonProps={{ danger: true }}
+              onConfirm={() => removeMut.mutate(a.id)}
             >
-              <Tooltip title={t('common:action.resetHealth')}>
-                <Button type="text" icon={<ReloadOutlined />} loading={resetMut.isPending && resetMut.variables === a.id} />
+              <Tooltip title={t('common:action.delete')}>
+                <Button type="text" danger icon={<DeleteOutlined />} />
               </Tooltip>
             </Popconfirm>
-          )}
-          <Popconfirm
-            title={t('common:action.delete')}
-            description={t('accounts:delete.confirm', { name: a.name })}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => removeMut.mutate(a.id)}
-          >
-            <Tooltip title={t('common:action.delete')}>
-              <Button type="text" danger icon={<DeleteOutlined />} />
-            </Tooltip>
-          </Popconfirm>
+          ) : null}
         </Space>
       ),
     },
@@ -275,9 +302,11 @@ export default function Accounts() {
         title={t('accounts:title')}
         subtitle={t('accounts:subtitle')}
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>
-            {t('accounts:add')}
-          </Button>
+          canWrite ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>
+              {t('accounts:add')}
+            </Button>
+          ) : null
         }
       />
       <Card className="yz-card">
@@ -377,7 +406,11 @@ export default function Accounts() {
           pagination={pagination(listQ.data?.total)}
           locale={{
             emptyText: (
-              <EmptyState hint={t('accounts:empty.hint')} actionText={t('accounts:add')} onAction={() => openDrawer()} />
+              <EmptyState
+                hint={t('accounts:empty.hint')}
+                actionText={canWrite ? t('accounts:add') : undefined}
+                onAction={canWrite ? () => openDrawer() : undefined}
+              />
             ),
           }}
         />
@@ -391,6 +424,36 @@ export default function Accounts() {
         onClose={closeDrawer}
         onSaved={closeDrawer}
       />
+
+      <Modal
+        open={errModal !== null}
+        title={errModal ? t('common:adminExt.upstreamErrorsTitle', { name: errModal.name }) : ''}
+        onCancel={() => setErrModal(null)}
+        footer={null}
+        width={760}
+        destroyOnClose
+      >
+        <Table<AccountErrorEntry>
+          rowKey={(r, i) => `${r.at}-${i}`}
+          size="small"
+          loading={errQ.isLoading}
+          pagination={false}
+          dataSource={errQ.data?.items ?? []}
+          locale={{ emptyText: t('common:adminExt.noUpstreamErrors') }}
+          columns={[
+            { title: t('common:adminExt.time'), dataIndex: 'at', width: 160, render: (v: string) => formatDateTime(v) },
+            {
+              title: t('common:adminExt.scope'),
+              dataIndex: 'scope',
+              width: 80,
+              render: (v: string) => <Tag color={v === 'account' ? 'red' : v === 'key' ? 'orange' : 'gold'}>{v}</Tag>,
+            },
+            { title: t('common:adminExt.model'), dataIndex: 'model', width: 150, render: (v?: string) => v || '-' },
+            { title: t('common:adminExt.statusCode'), dataIndex: 'status_code', width: 75, render: (v?: number) => v || '-' },
+            { title: t('common:adminExt.errorMsg'), dataIndex: 'message', ellipsis: true },
+          ]}
+        />
+      </Modal>
     </>
   );
 }

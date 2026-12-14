@@ -12,7 +12,7 @@ export const http = axios.create({
 
 http.interceptors.request.use((config) => {
   const token = useAuthStore.getState().token;
-  if (token) {
+  if (token && !config.headers?.Authorization) {
     config.headers = config.headers ?? {};
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -68,7 +68,7 @@ http.interceptors.response.use(
     }
     const n = extractError(err);
     const url = err.config?.url ?? '';
-    const isLogin = url.includes('/api/auth/login');
+    const isLogin = url.includes('/api/auth/login') || url.includes('/api/auth/oauth/mfa');
     if (n.status === 401 && !isLogin) {
       useAuthStore.getState().clear();
       clearSessionCache();

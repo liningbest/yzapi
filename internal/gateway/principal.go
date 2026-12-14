@@ -14,19 +14,21 @@ import (
 
 // Principal is the authenticated caller of a data-plane request.
 type Principal struct {
-	KeyID       uint
-	KeyName     string
-	UserID      uint
-	Username    string
-	UserRole    string
-	UserEnabled bool
-	KeyEnabled  bool
-	KeyExpired  bool
-	ExpiresAt   *time.Time
-	KeyModels   map[string]bool // nil = inherit the group's models
-	KeyTPM      int64
-	KeyRPM      int
-	GroupID     uint
+	KeyID         uint
+	KeyName       string
+	UserID        uint
+	Username      string
+	UserRole      string
+	UserEnabled   bool
+	UserExpired   bool
+	UserExpiresAt *time.Time
+	KeyEnabled    bool
+	KeyExpired    bool
+	ExpiresAt     *time.Time
+	KeyModels     map[string]bool // nil = inherit the group's models
+	KeyTPM        int64
+	KeyRPM        int
+	GroupID       uint
 	// Per-user billing: coefficient override (0 = the group's) and monthly caps (0 = none).
 	UserFactor     float64
 	UserTokenQuota int64
@@ -84,6 +86,9 @@ func (c *keyCache) lookup(raw string) *Principal {
 		if p.ExpiresAt != nil && time.Now().After(*p.ExpiresAt) {
 			p.KeyExpired = true
 		}
+		if p.UserExpiresAt != nil && time.Now().After(*p.UserExpiresAt) {
+			p.UserExpired = true
+		}
 		return &p
 	}
 	var k model.APIKey
@@ -108,6 +113,10 @@ func (c *keyCache) lookup(raw string) *Principal {
 			// Web login lockout (k.User.Locked) does not disable live data-plane API keys;
 			// explicit admin disable (k.User.Enabled = false) still revokes access immediately.
 			p.UserEnabled = k.User.Enabled
+			p.UserExpiresAt = k.User.ExpiresAt
+			if k.User.ExpiresAt != nil && time.Now().After(*k.User.ExpiresAt) {
+				p.UserExpired = true
+			}
 			p.GroupID = k.User.GroupID
 			p.UserFactor, p.UserTokenQuota, p.UserMoneyQuota = k.User.BillingFactor, k.User.TokenQuota, k.User.MoneyQuotaMicros
 		}

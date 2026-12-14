@@ -23,6 +23,10 @@ interface Filters {
   status_code?: number;
   model?: string;
   client?: string;
+  group_id?: number;
+  api_key_id?: number;
+  client_ip?: string;
+  sort?: string;
   q?: string;
 }
 
@@ -382,8 +386,51 @@ export default function Logs() {
             onChange={(v) => setFilters({ model: v })}
             options={modelOptions}
           />
+          <Select
+            style={{ width: 150 }}
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder={t('common:common.userGroup')}
+            value={filters.group_id}
+            onChange={(v) => setFilters({ group_id: v })}
+            options={(filterOpts.data?.groups ?? []).map((g) => ({ value: g.id, label: g.name }))}
+          />
+          <Select
+            style={{ width: 180 }}
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder={t('common:common.apiKey')}
+            value={filters.api_key_id}
+            onChange={(v) => setFilters({ api_key_id: v })}
+            options={(filterOpts.data?.api_keys ?? []).map((k) => ({
+              value: k.id,
+              label: `${k.name || `#${k.id}`} (${k.prefix}...${k.suffix})`,
+            }))}
+          />
           <Input.Search
-            style={{ width: 280 }}
+            style={{ width: 170 }}
+            allowClear
+            placeholder={t('common:adminExt.clientIp')}
+            onSearch={(v) => setFilters({ client_ip: v.trim() || undefined })}
+          />
+          <Select
+            style={{ width: 150 }}
+            allowClear
+            placeholder={t('common:adminExt.sortBy')}
+            value={filters.sort}
+            onChange={(v) => setFilters({ sort: v })}
+            options={[
+              { value: 'id_desc', label: t('common:adminExt.sortNewest') },
+              { value: 'created_asc', label: t('common:adminExt.sortOldest') },
+              { value: 'latency_desc', label: t('common:adminExt.sortLatency') },
+              { value: 'tokens_desc', label: t('common:adminExt.sortTokens') },
+              { value: 'cost_desc', label: t('common:adminExt.sortCost') },
+            ]}
+          />
+          <Input.Search
+            style={{ width: 260 }}
             allowClear
             placeholder={t('logs:searchPlaceholder')}
             onSearch={(v) => setFilters({ q: v.trim() || undefined })}

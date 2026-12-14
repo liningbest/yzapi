@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { complianceApi } from '@/api';
 import { EmptyState, FilterBar, FormDrawer, TimeCell, VectorizedBadge } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import type { BuildResult, ComplianceSample, ComplianceSampleInput, PolicyGroup } from '@/types';
 import PolicyGroupSelect, { GroupTags } from './PolicyGroupSelect';
 import { POLICY_GROUPS_KEY, SAMPLES_KEY } from './keys';
@@ -118,6 +119,7 @@ function SampleDrawer({
 
 export default function SamplesTab({ groups, groupsLoading }: Props) {
   const { t } = useTranslation(['compliance', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
@@ -208,6 +210,7 @@ export default function SamplesTab({ groups, groupsLoading }: Props) {
         <Switch
           size="small"
           checked={enabled}
+          disabled={!canWrite}
           loading={toggle.isPending && toggle.variables?.sample.id === r.id}
           onChange={(v) => toggle.mutate({ sample: r, enabled: v })}
         />
@@ -232,63 +235,69 @@ export default function SamplesTab({ groups, groupsLoading }: Props) {
       width: 130,
       render: (v: string) => <TimeCell value={v} />,
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 100,
-      align: 'center',
-      fixed: 'right',
-      render: (_, r) => (
-        <Space size={0}>
-          <Tooltip title={t('common:action.edit')}>
-            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, sample: r })} />
-          </Tooltip>
-          <Popconfirm
-            title={t('compliance:samples.confirmDelete')}
-            okText={t('common:action.delete')}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => remove.mutate(r.id)}
-          >
-            <Tooltip title={t('common:action.delete')}>
-              <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-            </Tooltip>
-          </Popconfirm>
-        </Space>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 100,
+            align: 'center' as const,
+            fixed: 'right' as const,
+            render: (_: unknown, r: ComplianceSample) => (
+              <Space size={0}>
+                <Tooltip title={t('common:action.edit')}>
+                  <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, sample: r })} />
+                </Tooltip>
+                <Popconfirm
+                  title={t('compliance:samples.confirmDelete')}
+                  okText={t('common:action.delete')}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => remove.mutate(r.id)}
+                >
+                  <Tooltip title={t('common:action.delete')}>
+                    <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  </Tooltip>
+                </Popconfirm>
+              </Space>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
     <div>
       <FilterBar
         extra={
-          <>
-            {selected.length ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('common:common.selected', { count: selected.length })}
-              </Typography.Text>
-            ) : null}
-            <Button
-              icon={<ThunderboltOutlined />}
-              disabled={!selected.length}
-              loading={build.isPending && !build.variables?.all}
-              onClick={() => build.mutate({ ids: selected })}
-            >
-              {t('common:action.buildSelected')}
-            </Button>
-            <Popconfirm
-              title={t('compliance:samples.confirmBuildAll')}
-              okText={t('common:action.confirm')}
-              onConfirm={() => build.mutate({ all: true })}
-            >
-              <Button icon={<ThunderboltOutlined />} loading={build.isPending && Boolean(build.variables?.all)}>
-                {t('common:action.buildAll')}
+          canWrite ? (
+            <>
+              {selected.length ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {t('common:common.selected', { count: selected.length })}
+                </Typography.Text>
+              ) : null}
+              <Button
+                icon={<ThunderboltOutlined />}
+                disabled={!selected.length}
+                loading={build.isPending && !build.variables?.all}
+                onClick={() => build.mutate({ ids: selected })}
+              >
+                {t('common:action.buildSelected')}
               </Button>
-            </Popconfirm>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, sample: null })}>
-              {t('compliance:samples.add')}
-            </Button>
-          </>
+              <Popconfirm
+                title={t('compliance:samples.confirmBuildAll')}
+                okText={t('common:action.confirm')}
+                onConfirm={() => build.mutate({ all: true })}
+              >
+                <Button icon={<ThunderboltOutlined />} loading={build.isPending && Boolean(build.variables?.all)}>
+                  {t('common:action.buildAll')}
+                </Button>
+              </Popconfirm>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, sample: null })}>
+                {t('compliance:samples.add')}
+              </Button>
+            </>
+          ) : null
         }
       >
         <PolicyGroupSelect
@@ -327,14 +336,14 @@ export default function SamplesTab({ groups, groupsLoading }: Props) {
         dataSource={list.data?.items ?? []}
         pagination={pagination(list.data?.total)}
         scroll={{ x: 'max-content' }}
-        rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) }}
+        rowSelection={canWrite ? { selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) } : undefined}
         locale={{
           emptyText: (
             <EmptyState
               title={t('compliance:samples.empty')}
               hint={t('compliance:samples.emptyHint')}
-              actionText={t('compliance:samples.add')}
-              onAction={() => setDrawer({ open: true, sample: null })}
+              actionText={canWrite ? t('compliance:samples.add') : undefined}
+              onAction={canWrite ? () => setDrawer({ open: true, sample: null }) : undefined}
             />
           ),
         }}

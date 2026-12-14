@@ -40,4 +40,5 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 }));
 
-export const isAdmin = (user: User | null) => user?.role === 'admin';
+export const isAdmin = (user: User | null) => user?.role === 'admin' || user?.role === 'readonly_admin';
+export const isWriteAdmin = (user: User | null) => user?.role === 'admin';

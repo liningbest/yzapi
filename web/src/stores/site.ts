@@ -9,6 +9,12 @@ interface SiteState {
   version: string;
   /** Base currency of cost figures (from Settings → Pricing). */
   currency: string;
+  publicMode: boolean;
+  allowRegistration: boolean;
+  requireInviteCode: boolean;
+  oauthEnabled: boolean;
+  oauthProviderName: string;
+  balanceEnabled: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
 }
@@ -19,6 +25,12 @@ export const useSiteStore = create<SiteState>((set) => ({
   baseUrl: `${window.location.origin}/v1`,
   version: '',
   currency: 'CNY',
+  publicMode: false,
+  allowRegistration: false,
+  requireInviteCode: false,
+  oauthEnabled: false,
+  oauthProviderName: '',
+  balanceEnabled: false,
   loaded: false,
   refresh: async () => {
     try {
@@ -28,6 +40,12 @@ export const useSiteStore = create<SiteState>((set) => ({
         baseUrl: info.base_url || `${window.location.origin}/v1`,
         version: info.version ?? '',
         currency: info.currency || 'CNY',
+        publicMode: Boolean(info.public_mode),
+        allowRegistration: Boolean(info.allow_registration),
+        requireInviteCode: Boolean(info.require_invite_code),
+        oauthEnabled: Boolean(info.oauth_enabled),
+        oauthProviderName: info.oauth_provider_name || '',
+        balanceEnabled: Boolean(info.balance_enabled),
         loaded: true,
       });
     } catch {

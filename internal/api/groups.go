@@ -24,7 +24,9 @@ type userGroupIn struct {
 	// BillingFactor: price coefficient 0.01-100 (omitted = 1 on create, unchanged on update).
 	BillingFactor *float64 `json:"billing_factor"`
 	// MoneyQuota: monthly billed-amount cap in the display currency (omitted = unchanged / none).
-	MoneyQuota *float64 `json:"money_quota"`
+	MoneyQuota            *float64 `json:"money_quota"`
+	MaxReasoningEffort    *string  `json:"max_reasoning_effort"`
+	ReasoningEffortAction *string  `json:"reasoning_effort_action"`
 }
 
 const (
@@ -70,8 +72,9 @@ func (s *Server) userGroupView(g *model.UserGroup, members int64) gin.H {
 		"token_quota": g.TokenQuota, "tokens_per_minute": g.TokensPerMinute, "requests_per_minute": g.RequestsPerMinute,
 		"is_default": g.IsDefault, "enabled": g.Enabled, "note": g.Note,
 		"billing_factor": gateway.NormalizeFactor(g.BillingFactor), "money_quota": s.quotaOut(g.MoneyQuotaMicros),
-		"money_used_month": s.costOut(mu.BillMicros),
-		"model_group_ids":  ids, "model_groups": mgs, "members_count": members, "tokens_used_month": mu.Tokens,
+		"money_used_month":     s.costOut(mu.BillMicros),
+		"max_reasoning_effort": g.MaxReasoningEffort, "reasoning_effort_action": g.ReasoningEffortAction,
+		"model_group_ids": ids, "model_groups": mgs, "members_count": members, "tokens_used_month": mu.Tokens,
 		"created_at": g.CreatedAt, "updated_at": g.UpdatedAt}
 }
 
@@ -140,6 +143,16 @@ func validateUserGroup(in *userGroupIn) string {
 	if msg := checkMoneyQuota(in.MoneyQuota); msg != "" {
 		return msg
 	}
+	if in.MaxReasoningEffort != nil && !gateway.ValidReasoningEffort(*in.MaxReasoningEffort) {
+		return "推理强度上限必须为 low / medium / high / xhigh / max 或留空"
+	}
+	if in.ReasoningEffortAction != nil {
+		a := strings.ToLower(strings.TrimSpace(*in.ReasoningEffortAction))
+		if a != "" && a != "downgrade" && a != "reject" {
+			return "推理强度超限动作必须为 downgrade 或 reject"
+		}
+		*in.ReasoningEffortAction = a
+	}
 	if len(in.ModelGroupIDs) > 100 {
 		return "最多授权 100 个模型组"
 	}
@@ -199,6 +212,12 @@ func (s *Server) createUserGroup(c *gin.Context) {
 	if in.MoneyQuota != nil {
 		g.MoneyQuotaMicros = s.pricer.FromDisplay(*in.MoneyQuota)
 	}
+	if in.MaxReasoningEffort != nil {
+		g.MaxReasoningEffort = strings.ToLower(strings.TrimSpace(*in.MaxReasoningEffort))
+	}
+	if in.ReasoningEffortAction != nil {
+		g.ReasoningEffortAction = *in.ReasoningEffortAction
+	}
 	disabled := !g.Enabled // decided before Create: gorm writes default:true back into the struct
 	if err := createWithEnabled(s.db, &g, disabled); err != nil {
 		conflictOrServerError(c, err, "用户组名称已存在")
@@ -251,6 +270,12 @@ func (s *Server) updateUserGroup(c *gin.Context) {
 		}
 		if in.MoneyQuota != nil {
 			upd["money_quota_micros"] = s.pricer.FromDisplay(*in.MoneyQuota)
+		}
+		if in.MaxReasoningEffort != nil {
+			upd["max_reasoning_effort"] = strings.ToLower(strings.TrimSpace(*in.MaxReasoningEffort))
+		}
+		if in.ReasoningEffortAction != nil {
+			upd["reasoning_effort_action"] = *in.ReasoningEffortAction
 		}
 		if err := tx.Model(&g).Updates(upd).Error; err != nil {
 			return err

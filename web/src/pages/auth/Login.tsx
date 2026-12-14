@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Alert, Button, Dropdown, Form, Input, Typography } from 'antd';
+import { Alert, Button, Divider, Dropdown, Form, Input, Typography } from 'antd';
 import { ApiOutlined, BranchesOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { authApi } from '@/api';
@@ -26,37 +26,98 @@ export default function Login() {
   const dark = useThemeStore((s) => s.mode) === 'dark';
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [needTOTP, setNeedTOTP] = useState(false);
+  const [pendingMfaToken, setPendingMfaToken] = useState<string | null>(null);
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const siteName = useSiteStore((s) => s.name);
   const baseUrl = useSiteStore((s) => s.baseUrl);
+  const allowRegistration = useSiteStore((s) => s.allowRegistration);
+  const requireInviteCode = useSiteStore((s) => s.requireInviteCode);
+  const oauthEnabled = useSiteStore((s) => s.oauthEnabled);
+  const oauthProviderName = useSiteStore((s) => s.oauthProviderName);
+
   useEffect(() => {
     void useSiteStore.getState().refresh();
+    // Handle OAuth2/OIDC callback token passed safely in URL hash fragment.
+    const hash = window.location.hash;
+    if (hash.startsWith('#oauth_token=')) {
+      const tok = decodeURIComponent(hash.slice('#oauth_token='.length));
+      window.history.replaceState(null, '', '/login');
+      if (tok) {
+        setLoading(true);
+        authApi
+          .me(tok)
+          .then((user) => {
+            clearSessionCache();
+            startTransition(() => {
+              setAuth(tok, user);
+              navigate(homeFor(user.role), { replace: true });
+            });
+          })
+          .catch(() => {
+            setError(t('common:loginExt.oauthFailed'));
+          })
+          .finally(() => setLoading(false));
+      }
+    } else if (hash.startsWith('#mfa_token=')) {
+      const mfaTok = decodeURIComponent(hash.slice('#mfa_token='.length));
+      window.history.replaceState(null, '', '/login');
+      if (mfaTok) {
+        setPendingMfaToken(mfaTok);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const onFinish = async (values: { username: string; password: string }) => {
+  const finishAuth = (token: string, user: Awaited<ReturnType<typeof authApi.login>>['user']) => {
+    clearSessionCache();
+    const from = (location.state as { from?: string } | null)?.from;
+    const isAdm = user.role === 'admin' || user.role === 'readonly_admin';
+    const safeFrom =
+      typeof from === 'string' &&
+      from.startsWith('/') &&
+      !from.startsWith('//') &&
+      from !== '/login' &&
+      (isAdm || !from.startsWith('/admin'))
+        ? from
+        : null;
+    startTransition(() => {
+      setAuth(token, user);
+      if (user.must_change_password) navigate('/change-password', { replace: true });
+      else navigate(safeFrom ?? homeFor(user.role), { replace: true });
+    });
+  };
+
+  const onFinish = async (values: { username: string; password: string; totp_code?: string; email?: string; invite_code?: string }) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await authApi.login(values.username.trim(), values.password);
-      clearSessionCache();
-      const from = (location.state as { from?: string } | null)?.from;
-      const safeFrom =
-        typeof from === 'string' &&
-        from.startsWith('/') &&
-        !from.startsWith('//') &&
-        from !== '/login' &&
-        (res.user.role === 'admin' || !from.startsWith('/admin'))
-          ? from
-          : null;
-      startTransition(() => {
-        setAuth(res.token, res.user);
-        if (res.user.must_change_password) navigate('/change-password', { replace: true });
-        else navigate(safeFrom ?? homeFor(res.user.role), { replace: true });
-      });
+      if (pendingMfaToken) {
+        const res = await authApi.oauthVerifyMFA(pendingMfaToken, (values.totp_code ?? '').trim());
+        setPendingMfaToken(null);
+        finishAuth(res.token, res.user);
+        return;
+      }
+      if (mode === 'register') {
+        const res = await authApi.register({
+          username: values.username.trim(),
+          email: values.email?.trim(),
+          password: values.password,
+          invite_code: values.invite_code?.trim(),
+        });
+        finishAuth(res.token, res.user);
+        return;
+      }
+      const res = await authApi.login(values.username.trim(), values.password, values.totp_code?.trim());
+      finishAuth(res.token, res.user);
     } catch (e) {
       const err = e as NormalizedError;
-      if (err.status === 423) setError(t('auth:login.locked'));
-      else if (err.status === 401) setError(t('auth:login.failed'));
-      else if (err.status === 403) setError(t('auth:login.disabled'));
+      if (err.code === 'totp_required') {
+        setNeedTOTP(true);
+        setError(t('common:loginExt.mfaRequired'));
+      } else if (err.status === 423) setError(t('auth:login.locked'));
+      else if (err.status === 401) setError(err.message || t('auth:login.failed'));
+      else if (err.status === 403) setError(err.message || t('auth:login.disabled'));
       else setError(err.message || t('common:error.network'));
     } finally {
       setLoading(false);
@@ -172,24 +233,99 @@ export default function Login() {
           {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
 
           <Form layout="vertical" onFinish={onFinish} requiredMark={false} autoComplete="off">
-            <Form.Item
-              name="username"
-              label={t('auth:login.username')}
-              rules={[{ required: true, message: t('common:common.required') }]}
-            >
-              <Input placeholder={t('auth:login.usernamePlaceholder')} autoFocus />
-            </Form.Item>
-            <Form.Item
-              name="password"
-              label={t('auth:login.password')}
-              rules={[{ required: true, message: t('common:common.required') }]}
-            >
-              <Input.Password placeholder={t('auth:login.passwordPlaceholder')} />
-            </Form.Item>
-            <Button type="primary" htmlType="submit" block loading={loading} style={{ marginTop: 4, height: 36 }}>
-              {t('auth:login.submit')}
-            </Button>
+            {pendingMfaToken ? (
+              <>
+                <Alert type="info" showIcon message={t('common:loginExt.mfaPendingHint')} style={{ marginBottom: 16 }} />
+                <Form.Item
+                  name="totp_code"
+                  label={t('common:loginExt.mfaCodeLabel')}
+                  rules={[{ required: true, message: t('common:loginExt.mfaCodeRequired') }]}
+                >
+                  <Input placeholder={t('common:loginExt.mfaCodePlaceholder')} maxLength={6} autoFocus />
+                </Form.Item>
+                <Button type="primary" htmlType="submit" block loading={loading} style={{ marginTop: 4, height: 36 }}>
+                  {t('common:loginExt.mfaVerifySubmit')}
+                </Button>
+                <div style={{ textAlign: 'center', marginTop: 12 }}>
+                  <Button type="link" size="small" onClick={() => { setPendingMfaToken(null); setError(null); }}>
+                    {t('common:loginExt.backToLogin')}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <Form.Item
+                  name="username"
+                  label={t('auth:login.username')}
+                  rules={[{ required: true, message: t('common:common.required') }]}
+                >
+                  <Input placeholder={t('auth:login.usernamePlaceholder')} autoFocus />
+                </Form.Item>
+                <Form.Item
+                  name="password"
+                  label={t('auth:login.password')}
+                  rules={[{ required: true, message: t('common:common.required') }]}
+                >
+                  <Input.Password placeholder={t('auth:login.passwordPlaceholder')} />
+                </Form.Item>
+                {mode === 'register' ? (
+                  <>
+                    <Form.Item name="email" label={t('common:loginExt.emailOptional')}>
+                      <Input placeholder="you@example.com" />
+                    </Form.Item>
+                    {requireInviteCode ? (
+                      <Form.Item
+                        name="invite_code"
+                        label={t('common:loginExt.inviteCode')}
+                        rules={[{ required: true, message: t('common:loginExt.inviteCodeRequired') }]}
+                      >
+                        <Input placeholder="INV-XXXXXXXX" />
+                      </Form.Item>
+                    ) : null}
+                  </>
+                ) : null}
+                {mode === 'login' && needTOTP ? (
+                  <Form.Item
+                    name="totp_code"
+                    label={t('common:loginExt.mfaCodeLabel')}
+                    rules={[{ required: true, message: t('common:loginExt.mfaCodeRequired') }]}
+                  >
+                    <Input placeholder={t('common:loginExt.mfaCodePlaceholder')} maxLength={6} autoFocus />
+                  </Form.Item>
+                ) : null}
+                <Button type="primary" htmlType="submit" block loading={loading} style={{ marginTop: 4, height: 36 }}>
+                  {mode === 'register' ? t('common:loginExt.registerSubmit') : t('auth:login.submit')}
+                </Button>
+              </>
+            )}
           </Form>
+
+          {!pendingMfaToken && oauthEnabled ? (
+            <>
+              <Divider plain style={{ margin: '16px 0' }}>
+                {t('common:loginExt.or')}
+              </Divider>
+              <Button block style={{ height: 36 }} onClick={() => { window.location.href = '/api/auth/oauth/start'; }}>
+                {t('common:loginExt.ssoButton', { provider: oauthProviderName || 'SSO' })}
+              </Button>
+            </>
+          ) : null}
+
+          {!pendingMfaToken && allowRegistration ? (
+            <div style={{ textAlign: 'center', marginTop: 12 }}>
+              <Button
+                type="link"
+                size="small"
+                onClick={() => {
+                  setMode(mode === 'login' ? 'register' : 'login');
+                  setError(null);
+                  setNeedTOTP(false);
+                }}
+              >
+                {mode === 'login' ? t('common:loginExt.noAccount') : t('common:loginExt.hasAccount')}
+              </Button>
+            </div>
+          ) : null}
 
           <Typography.Text type="secondary" className="yz-login-hint">
             {t('auth:login.hint')}

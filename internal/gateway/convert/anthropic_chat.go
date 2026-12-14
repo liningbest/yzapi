@@ -332,6 +332,7 @@ func ChatStreamToAnthropic(r io.Reader, w io.Writer, flush func(), model string)
 		toolArgs    = map[int]*strings.Builder{}
 		stopReason  = "end_turn"
 		usage       *Usage
+		serviceTier string
 		msgID       = anthropicID("")
 		inputTokens int
 		done        bool
@@ -402,8 +403,9 @@ func ChatStreamToAnthropic(r io.Reader, w io.Writer, flush func(), model string)
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *Usage `json:"usage"`
-			Error *struct {
+			Usage       *Usage `json:"usage"`
+			ServiceTier string `json:"service_tier"`
+			Error       *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -415,8 +417,17 @@ func ChatStreamToAnthropic(r io.Reader, w io.Writer, flush func(), model string)
 			_ = emit("error", map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": chunk.Error.Message}})
 			return usage, fmt.Errorf("upstream error: %s", chunk.Error.Message)
 		}
+		if chunk.ServiceTier != "" {
+			serviceTier = chunk.ServiceTier
+			if usage != nil {
+				usage.ServiceTier = serviceTier
+			}
+		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
+			if serviceTier != "" && usage.ServiceTier == "" {
+				usage.ServiceTier = serviceTier
+			}
 		}
 		if err := start(chunk.Usage); err != nil {
 			return usage, err

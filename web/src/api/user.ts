@@ -1,5 +1,6 @@
 import { del, get, patch, post, put } from './client';
 import type {
+  AnnouncementItem,
   ApiKey,
   CallLog,
   CreateKeyResponse,
@@ -24,4 +25,8 @@ export const userApi = {
   usage: (params: UserUsageParams) => get<UsageResponse>(`${U}/usage`, params),
   logs: (params: UserLogParams) => get<ListResponse<CallLog>>(`${U}/logs`, params),
   group: () => get<MyGroup>(`${U}/group`),
+  balance: () => get<{ balance_enabled: boolean; balance: number; balance_micros: number; currency: string }>(`${U}/balance`),
+  redeem: (code: string) =>
+    post<{ credited: number; balance?: number; currency: string; balance_unavailable?: boolean }>(`${U}/redeem`, { code }),
+  announcements: () => get<ListResponse<AnnouncementItem>>(`${U}/announcements`),
 };

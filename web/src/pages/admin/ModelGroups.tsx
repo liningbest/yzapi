@@ -6,6 +6,7 @@ import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { modelGroupsApi } from '@/api';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { EmptyState, FilterBar, NeutralTag, PageHeader, TimeCell, TypeTag } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
 import type { ModelGroup, ModelType } from '@/types';
@@ -21,6 +22,7 @@ const ALL = 'all';
 
 export default function ModelGroups() {
   const { t } = useTranslation(['modelGroups', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
@@ -131,48 +133,52 @@ export default function ModelGroups() {
       width: 120,
       render: (v: string) => <TimeCell value={v} />,
     },
-    {
-      title: t('modelGroups:columns.actions'),
-      key: 'actions',
-      width: 90,
-      align: 'center',
-      fixed: 'right',
-      render: (_, g) => (
-        <Space size={0}>
-          <Tooltip title={t('common:action.edit')}>
-            <Button type="text" icon={<EditOutlined />} onClick={() => openDrawer(g)} />
-          </Tooltip>
-          {g.in_use_by_route ? (
-            <Tooltip
-              title={
-                <span>
-                  {t('modelGroups:deleteDisabledDetail', {
-                    roles: (g.route_roles ?? []).map((r) => t(`modelGroups:routeRole.${r}`)).join(' / '),
-                  })}
-                  <br />
-                  <Link to="/admin/settings?tab=smart_route" style={{ color: '#93c5fd' }}>
-                    {t('modelGroups:goToRouteSettings')}
-                  </Link>
-                </span>
-              }
-            >
-              <Button type="text" danger icon={<DeleteOutlined />} disabled />
-            </Tooltip>
-          ) : (
-            <Popconfirm
-              title={t('common:action.delete')}
-              description={t('modelGroups:delete.confirm', { name: g.name })}
-              okButtonProps={{ danger: true }}
-              onConfirm={() => removeMut.mutate(g.id)}
-            >
-              <Tooltip title={t('common:action.delete')}>
-                <Button type="text" danger icon={<DeleteOutlined />} />
-              </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('modelGroups:columns.actions'),
+            key: 'actions',
+            width: 90,
+            align: 'center' as const,
+            fixed: 'right' as const,
+            render: (_: unknown, g: ModelGroup) => (
+              <Space size={0}>
+                <Tooltip title={t('common:action.edit')}>
+                  <Button type="text" icon={<EditOutlined />} onClick={() => openDrawer(g)} />
+                </Tooltip>
+                {g.in_use_by_route ? (
+                  <Tooltip
+                    title={
+                      <span>
+                        {t('modelGroups:deleteDisabledDetail', {
+                          roles: (g.route_roles ?? []).map((r) => t(`modelGroups:routeRole.${r}`)).join(' / '),
+                        })}
+                        <br />
+                        <Link to="/admin/settings?tab=smart_route" style={{ color: '#93c5fd' }}>
+                          {t('modelGroups:goToRouteSettings')}
+                        </Link>
+                      </span>
+                    }
+                  >
+                    <Button type="text" danger icon={<DeleteOutlined />} disabled />
+                  </Tooltip>
+                ) : (
+                  <Popconfirm
+                    title={t('common:action.delete')}
+                    description={t('modelGroups:delete.confirm', { name: g.name })}
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => removeMut.mutate(g.id)}
+                  >
+                    <Tooltip title={t('common:action.delete')}>
+                      <Button type="text" danger icon={<DeleteOutlined />} />
+                    </Tooltip>
+                  </Popconfirm>
+                )}
+              </Space>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -181,9 +187,11 @@ export default function ModelGroups() {
         title={t('modelGroups:title')}
         subtitle={t('modelGroups:subtitle')}
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer(null)}>
-            {t('modelGroups:add')}
-          </Button>
+          canWrite ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer(null)}>
+              {t('modelGroups:add')}
+            </Button>
+          ) : null
         }
       />
       <Card className="yz-card">

@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Breadcrumb, Button, Drawer, Dropdown, Layout, Menu, Spin, Tooltip, Typography, message } from 'antd';
+import { Breadcrumb, Button, Drawer, Dropdown, Layout, Menu, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   GlobalOutlined,
@@ -10,6 +10,7 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   MoonOutlined,
+  SafetyCertificateOutlined,
   SunOutlined,
   SwapOutlined,
   UserOutlined,
@@ -18,13 +19,14 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useSiteName } from '@/stores/site';
 import { authApi } from '@/api';
-import { useAuthStore, isAdmin } from '@/stores/auth';
+import { useAuthStore, isAdmin, isWriteAdmin } from '@/stores/auth';
 import { clearSessionCache } from '@/queryClient';
 import { useThemeStore } from '@/stores/theme';
 import { LOCALES, useLocaleStore } from '@/stores/locale';
 import { useIsCompact, useIsMobile } from '@/hooks/useMediaQuery';
 import BrandMark from '@/components/BrandMark';
 import AboutModal from '@/components/AboutModal';
+import MfaModal from '@/components/MfaModal';
 import { ADMIN_NAV, CONSOLE_NAV, findNav, type NavItem } from './routes';
 
 const { Sider, Header, Content } = Layout;
@@ -50,13 +52,14 @@ export default function AppLayout({ area }: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [mfaOpen, setMfaOpen] = useState(false);
 
   // auto-collapse under 1200px
   useEffect(() => setCollapsed(compact), [compact]);
   useEffect(() => setMobileOpen(false), [location.pathname]);
 
   // keep user fresh (also validates the token)
-  const me = useQuery({ queryKey: ['auth', 'me'], queryFn: authApi.me, staleTime: 60_000 });
+  const me = useQuery({ queryKey: ['auth', 'me'], queryFn: () => authApi.me(), staleTime: 60_000 });
   useEffect(() => {
     if (me.data) setUser(me.data);
   }, [me.data, setUser]);
@@ -110,6 +113,7 @@ export default function AppLayout({ area }: Props) {
         ]
       : []),
     { key: 'pwd', icon: <KeyOutlined />, label: t('header.changePassword'), onClick: () => navigate('/change-password') },
+    { key: 'mfa', icon: <SafetyCertificateOutlined />, label: t('mfa.menuLabel'), onClick: () => setMfaOpen(true) },
     { key: 'about', icon: <InfoCircleOutlined />, label: t('header.about'), onClick: () => setAboutOpen(true) },
     { type: 'divider' as const },
     { key: 'logout', icon: <LogoutOutlined />, label: t('header.logout'), danger: true, onClick: onLogout },
@@ -201,6 +205,11 @@ export default function AppLayout({ area }: Props) {
             )}
           </div>
           <div className="yz-header-right">
+            {area === 'admin' && user && !isWriteAdmin(user) ? (
+              <Tag color="gold" style={{ marginRight: 4 }}>
+                {t('adminExt.readOnlyBadge')}
+              </Tag>
+            ) : null}
             <Dropdown menu={{ items: langMenu, selectedKeys: [locale] }} placement="bottomRight">
               <Button type="text" className="yz-header-btn" icon={<GlobalOutlined />} aria-label={t('header.language')} />
             </Dropdown>
@@ -244,6 +253,7 @@ export default function AppLayout({ area }: Props) {
         </Content>
       </Layout>
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <MfaModal open={mfaOpen} onClose={() => setMfaOpen(false)} />
     </Layout>
   );
 }

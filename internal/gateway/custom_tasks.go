@@ -304,7 +304,7 @@ func (g *Gateway) handleAsyncCreate(req *request) {
 		g.fail(req, e)
 		return
 	}
-	if e := rejectCallbackFields(req.raw, req.form); e != nil {
+	if e := rejectCallbackFields(req.ensureRaw(), req.form); e != nil {
 		g.fail(req, e)
 		return
 	}
@@ -421,6 +421,7 @@ func (g *Gateway) bindTask(req *request, taskID string, raw []byte, parent *mode
 	task := g.newTaskRecord(req, taskID, status)
 	if parent != nil {
 		task.Endpoint, task.AccountID, task.AccountName, task.Provider = parent.Endpoint, parent.AccountID, parent.AccountName, parent.Provider
+		task.APIKeyIndex, task.APIKeyHash = parent.APIKeyIndex, parent.APIKeyHash
 		task.RequestModel, task.UpstreamModel = parent.RequestModel, parent.UpstreamModel
 	}
 	switch classifyTaskAnswer(status, ok, u.TotalTokens) {
@@ -501,7 +502,7 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 	t := &model.CustomTask{
 		UserID: req.principal.UserID, Username: req.principal.Username, APIKeyID: req.principal.KeyID, APIKeyName: req.principal.KeyName,
 		Endpoint: req.endpointPath, TaskID: taskID,
-		AccountID: req.log.AccountID, AccountName: req.log.AccountName, Provider: req.log.Provider,
+		AccountID: req.log.AccountID, AccountName: req.log.AccountName, APIKeyIndex: req.usedKeyIdx, APIKeyHash: req.usedKeyHash, Provider: req.log.Provider,
 		RequestModel: req.model, UpstreamModel: req.log.UpstreamModel,
 		BillingState: model.TaskBillingPending, Status: status, BillFactor: req.factor,
 	}
@@ -554,7 +555,11 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	// A derived task (remix and similar) is billed at the caller's coefficient now, like
 	// a creation; polls, downloads and cancels charge nothing.
 	req.factor = EffectiveFactor(p.UserFactor, grp.BillingFactor)
-	req.limits = quotaLimits{GroupTokens: grp.TokenQuota, GroupMoney: grp.MoneyQuota, UserTokens: p.UserTokenQuota, UserMoney: p.UserMoneyQuota}
+	op := g.settings.Get().Operation
+	req.limits = quotaLimits{
+		GroupTokens: grp.TokenQuota, GroupMoney: grp.MoneyQuota, UserTokens: p.UserTokenQuota, UserMoney: p.UserMoneyQuota,
+		EnforcesMoney: op.BalanceEnabled || op.Window5hMoneyMicros > 0 || op.Window24hMoneyMicros > 0,
+	}
 	g.activeUsers.touch(p.UserID)
 	g.keys.touch(p.KeyID)
 
@@ -607,10 +612,22 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 		}
 		if !isCancelSubpath(subpath) {
 			// remix and similar actions start new upstream work: the same monthly caps,
-			// price requirement and in-flight cap as a creation.
+			// balance/window guards, price requirement and in-flight cap as a creation.
 			if e := g.quota.check(grp.ID, p.UserID, req.limits); e != nil {
 				g.fail(req, e)
 				return
+			}
+			if op.BalanceEnabled {
+				if e := g.balance.check(p.UserID); e != nil {
+					g.fail(req, e)
+					return
+				}
+			}
+			if op.Window5hMoneyMicros > 0 || op.Window24hMoneyMicros > 0 {
+				if e := g.windows.check(p.UserID, op.Window5hMoneyMicros, op.Window24hMoneyMicros); e != nil {
+					g.fail(req, e)
+					return
+				}
 			}
 			if req.limits.money() && !g.priced(task.Provider, task.UpstreamModel) {
 				g.fail(req, ErrUnpricedModel)
@@ -860,11 +877,12 @@ func (g *Gateway) taskRequest(ctx context.Context, up *Upstream, task *model.Cus
 		}
 		r.Header.Set("Content-Type", contentType)
 	}
+	apiKey := up.resolveTaskKey(task.APIKeyHash, task.APIKeyIndex)
 	r.Header.Set("User-Agent", "yzapi-gateway/1.0")
 	if up.AuthHeader == "x-api-key" {
-		r.Header.Set("x-api-key", up.APIKey)
+		r.Header.Set("x-api-key", apiKey)
 	}
-	r.Header.Set("Authorization", "Bearer "+up.APIKey)
+	r.Header.Set("Authorization", "Bearer "+apiKey)
 	accept := "*/*"
 	if client != nil {
 		if a := client.Get("Accept"); a != "" {
@@ -875,7 +893,7 @@ func (g *Gateway) taskRequest(ctx context.Context, up *Upstream, task *model.Cus
 		}
 	}
 	r.Header.Set("Accept", accept)
-	return g.client.Load().Do(r)
+	return g.clientForProxy(up.ProxyURL).Do(r)
 }
 
 // ---- exactly-once settlement ----
@@ -1000,6 +1018,16 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 			}
 		}
 		g.quota.add(task.GroupID, task.UserID, l.TotalTokens, l.BillMicros)
+		if l.BillMicros > 0 && task.UserID > 0 {
+			op := g.settings.Get().Operation
+			if op.BalanceEnabled {
+				l.PrepaidDebit = true
+				g.balance.debit(task.UserID, l.RequestID, l.BillMicros)
+			}
+			if op.PublicMode || op.BalanceEnabled || op.Window5hMoneyMicros > 0 || op.Window24hMoneyMicros > 0 {
+				g.windows.add(task.UserID, l.BillMicros)
+			}
+		}
 		if l.TotalTokens > 0 {
 			g.rates.addTokens("g:"+strconv.FormatUint(uint64(task.GroupID), 10), l.TotalTokens)
 			g.rates.addTokens("k:"+strconv.FormatUint(uint64(task.APIKeyID), 10), l.TotalTokens)

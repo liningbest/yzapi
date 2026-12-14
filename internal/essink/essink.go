@@ -188,6 +188,53 @@ func (s *Sink) Test(ctx context.Context, cfg settings.Elasticsearch) (string, er
 	return info.Version.Number, nil
 }
 
+// FetchBody retrieves the archived request/response body for one request_id from ES.
+func (s *Sink) FetchBody(ctx context.Context, requestID string, createdAt time.Time) (*Record, error) {
+	cfg := s.st.Get().Elasticsearch
+	if !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {
+		return nil, errors.New("elasticsearch not enabled")
+	}
+	base := strings.TrimRight(cfg.URL, "/")
+	idx := s.indexName(cfg, createdAt)
+	q, _ := json.Marshal(map[string]any{
+		"size":  1,
+		"query": map[string]any{"term": map[string]any{"request_id.keyword": requestID}},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/"+idx+"/_search", bytes.NewReader(q))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	authHeader(req, cfg)
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == 404 {
+		return nil, nil
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var res struct {
+		Hits struct {
+			Hits []struct {
+				Source Record `json:"_source"`
+			} `json:"hits"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	if len(res.Hits.Hits) == 0 {
+		return nil, nil
+	}
+	rec := res.Hits.Hits[0].Source
+	return &rec, nil
+}
+
 func (s *Sink) loop() {
 	defer s.wg.Done()
 	batch := make([]*Record, 0, 200)

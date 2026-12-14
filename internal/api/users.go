@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -20,7 +21,10 @@ func (s *Server) adminCount(tx *gorm.DB) int64 {
 	return n
 }
 
-var errLastAdmin = errors.New("last admin")
+var (
+	errLastAdmin   = errors.New("last admin")
+	errEmailExists = errors.New("email exists")
+)
 
 // guardedAdminWrite runs fn in a transaction while holding adminMu. fn re-checks the
 // admin count on the transaction and returns errLastAdmin to refuse. Single-process
@@ -31,6 +35,10 @@ func (s *Server) guardedAdminWrite(c *gin.Context, fn func(tx *gorm.DB) error) b
 	err := s.db.Transaction(fn)
 	if errors.Is(err, errLastAdmin) {
 		fail(c, 409, "last_admin", "系统至少需要保留一名管理员")
+		return false
+	}
+	if errors.Is(err, errEmailExists) || uniqueViolation(err) {
+		fail(c, 409, "email_exists", "该邮箱已被其他用户使用")
 		return false
 	}
 	if err != nil {
@@ -141,11 +149,13 @@ func (s *Server) resolveGroup(id uint) (uint, string) {
 
 func (s *Server) createUser(c *gin.Context) {
 	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		GroupID  uint   `json:"group_id"`
-		Role     string `json:"role"`
-		Note     string `json:"note"`
+		Username  string     `json:"username"`
+		Email     string     `json:"email"`
+		Password  string     `json:"password"`
+		GroupID   uint       `json:"group_id"`
+		Role      string     `json:"role"`
+		Note      string     `json:"note"`
+		ExpiresAt *time.Time `json:"expires_at"`
 		userBillingIn
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -164,7 +174,7 @@ func (s *Server) createUser(c *gin.Context) {
 	if in.Role == "" {
 		in.Role = model.RoleUser
 	}
-	if in.Role != model.RoleUser && in.Role != model.RoleAdmin {
+	if in.Role != model.RoleUser && in.Role != model.RoleAdmin && in.Role != model.RoleReadOnlyAdmin {
 		badRequest(c, "角色无效")
 		return
 	}
@@ -182,7 +192,18 @@ func (s *Server) createUser(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	u := model.User{Username: in.Username, PasswordHash: h, Role: in.Role, GroupID: gid, Enabled: true, MustChangePassword: true, Note: in.Note}
+	rawEmail := strings.TrimSpace(in.Email)
+	canon := canonicalEmail(rawEmail)
+	if canon != "" {
+		if taken, err := s.isCanonicalEmailTaken(s.db, canon, 0); err != nil {
+			serverError(c, err)
+			return
+		} else if taken {
+			fail(c, 409, "email_exists", "该邮箱已被其他用户使用")
+			return
+		}
+	}
+	u := model.User{Username: in.Username, Email: rawEmail, CanonicalEmail: canon, PasswordHash: h, Role: in.Role, GroupID: gid, Enabled: true, MustChangePassword: true, Note: in.Note, ExpiresAt: in.ExpiresAt}
 	in.apply(s, func(col string, v any) {
 		switch col {
 		case "billing_factor":
@@ -194,7 +215,11 @@ func (s *Server) createUser(c *gin.Context) {
 		}
 	})
 	if err := s.db.Create(&u).Error; err != nil {
-		conflictOrServerError(c, err, "用户名已存在")
+		if uniqueViolation(err) {
+			s.respondUserUniqueConflict(c, canon, 0, "该邮箱已被其他用户使用")
+			return
+		}
+		serverError(c, err)
 		return
 	}
 	s.db.Preload("Group").First(&u, u.ID)
@@ -212,9 +237,12 @@ func (s *Server) updateUser(c *gin.Context) {
 		return
 	}
 	var in struct {
-		GroupID *uint   `json:"group_id"`
-		Role    *string `json:"role"`
-		Note    *string `json:"note"`
+		Email        *string    `json:"email"`
+		GroupID      *uint      `json:"group_id"`
+		Role         *string    `json:"role"`
+		Note         *string    `json:"note"`
+		ExpiresAt    *time.Time `json:"expires_at"`
+		ClearExpires bool       `json:"clear_expires_at"`
 		userBillingIn
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -236,11 +264,21 @@ func (s *Server) updateUser(c *gin.Context) {
 		upd["group_id"] = gid
 	}
 	if in.Role != nil {
-		if *in.Role != model.RoleUser && *in.Role != model.RoleAdmin {
+		if *in.Role != model.RoleUser && *in.Role != model.RoleAdmin && *in.Role != model.RoleReadOnlyAdmin {
 			badRequest(c, "角色无效")
 			return
 		}
 		upd["role"] = *in.Role
+	}
+	if in.Email != nil {
+		rawEmail := strings.TrimSpace(*in.Email)
+		upd["email"] = rawEmail
+		upd["canonical_email"] = canonicalEmail(rawEmail)
+	}
+	if in.ClearExpires {
+		upd["expires_at"] = nil
+	} else if in.ExpiresAt != nil {
+		upd["expires_at"] = *in.ExpiresAt
 	}
 	if in.Note != nil {
 		upd["note"] = *in.Note
@@ -254,6 +292,17 @@ func (s *Server) updateUser(c *gin.Context) {
 			}
 			if demote && s.wouldRemoveLastAdmin(tx, cur) {
 				return errLastAdmin
+			}
+			if in.Email != nil {
+				if canon, _ := upd["canonical_email"].(string); canon != "" {
+					taken, err := s.isCanonicalEmailTaken(tx, canon, cur.ID)
+					if err != nil {
+						return err
+					}
+					if taken {
+						return errEmailExists
+					}
+				}
 			}
 			if in.Role != nil && *in.Role != cur.Role {
 				upd["session_version"] = gorm.Expr("session_version + 1")
@@ -446,5 +495,11 @@ func (s *Server) adminUserView(u *model.User) gin.H {
 	v["money_quota"] = s.quotaOut(u.MoneyQuotaMicros)
 	v["tokens_used_month"] = mu.Tokens
 	v["money_used_month"] = s.costOut(mu.BillMicros)
+	if balMicros, ok := s.gw.LookupUserBalanceMicros(u.ID); ok {
+		v["balance"] = s.costOut(balMicros)
+		v["balance_micros"] = balMicros
+	} else {
+		v["balance_unavailable"] = true
+	}
 	return v
 }

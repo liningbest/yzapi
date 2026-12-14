@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { settingsApi } from '@/api';
 import { PageHeader } from '@/components';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import BasicTab from './settings/BasicTab';
 import ComplianceTab from './settings/ComplianceTab';
 import ElasticsearchTab from './settings/ElasticsearchTab';
@@ -24,11 +25,15 @@ import VectorTab from './settings/VectorTab';
 import PricingTab from './settings/PricingTab';
 import ConfigTab from './settings/ConfigTab';
 import BackupTab from './settings/BackupTab';
+import OperationTab from './settings/OperationTab';
 
 export default function Settings() {
   const { t } = useTranslation(['settings', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [params, setParams] = useSearchParams();
-  const VALID = ['basic', 'performance', 'vector', 'smart_route', 'compliance', 'pricing', 'config', 'backup', 'elasticsearch'];
+  const VALID = canWrite
+    ? ['basic', 'performance', 'operation', 'vector', 'smart_route', 'compliance', 'pricing', 'config', 'backup', 'elasticsearch']
+    : ['basic', 'performance', 'operation', 'vector', 'smart_route', 'compliance', 'pricing', 'config', 'elasticsearch'];
   const initial = params.get('tab');
   const [tab, setTabState] = useState(initial && VALID.includes(initial) ? initial : 'basic');
   const setTab = (k: string) => {
@@ -55,6 +60,12 @@ export default function Settings() {
       label: t('settings:tabs.performance'),
       icon: <DashboardOutlined />,
       children: <PerformanceTab data={data?.performance} />,
+    },
+    {
+      key: 'operation',
+      label: t('common:operation.tabLabel'),
+      icon: <SafetyCertificateOutlined />,
+      children: <OperationTab data={data?.operation} />,
     },
     {
       key: 'vector',
@@ -86,12 +97,16 @@ export default function Settings() {
       icon: <HistoryOutlined />,
       children: <ConfigTab />,
     },
-    {
-      key: 'backup',
-      label: t('settings:tabs.backup'),
-      icon: <HistoryOutlined />,
-      children: <BackupTab data={data?.backup} />,
-    },
+    ...(canWrite
+      ? [
+          {
+            key: 'backup',
+            label: t('settings:tabs.backup'),
+            icon: <HistoryOutlined />,
+            children: <BackupTab data={data?.backup} />,
+          },
+        ]
+      : []),
     {
       key: 'elasticsearch',
       label: t('settings:tabs.elasticsearch'),

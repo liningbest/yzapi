@@ -2,7 +2,7 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuthStore, isAdmin } from '@/stores/auth';
 
 export function homeFor(role: string | undefined): string {
-  return role === 'admin' ? '/admin/overview' : '/console/models';
+  return role === 'admin' || role === 'readonly_admin' ? '/admin/overview' : '/console/models';
 }
 
 /** Requires a token; enforces forced password change. */

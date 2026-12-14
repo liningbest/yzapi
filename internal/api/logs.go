@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yzapi/internal/essink"
 	"yzapi/internal/model"
 )
 
@@ -52,11 +55,29 @@ func applyLogFiltersWindow(c *gin.Context, q *gorm.DB, scopedUser uint) *gorm.DB
 	if v := c.Query("client"); v != "" {
 		q = q.Where("client = ?", v)
 	}
+	if v := strings.TrimSpace(c.Query("client_ip")); v != "" {
+		q = q.Where("client_ip LIKE ? ESCAPE '\\'", likeEscape(v))
+	}
 	if v := strings.TrimSpace(c.Query("q")); v != "" {
 		l := likeEscape(v)
-		q = q.Where("request_id LIKE ? ESCAPE '\\' OR request_model LIKE ? ESCAPE '\\' OR upstream_model LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\'", l, l, l, l)
+		q = q.Where("request_id LIKE ? ESCAPE '\\' OR request_model LIKE ? ESCAPE '\\' OR upstream_model LIKE ? ESCAPE '\\' OR client_ip LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\'", l, l, l, l, l)
 	}
 	return q
+}
+
+func logSortOrder(c *gin.Context) string {
+	switch c.Query("sort") {
+	case "created_asc":
+		return "id ASC"
+	case "latency_desc":
+		return "latency_ms DESC, id DESC"
+	case "tokens_desc":
+		return "total_tokens DESC, id DESC"
+	case "cost_desc":
+		return "bill_micros DESC, id DESC"
+	default:
+		return "id DESC"
+	}
 }
 
 func (s *Server) listLogs(c *gin.Context) {
@@ -65,7 +86,7 @@ func (s *Server) listLogs(c *gin.Context) {
 	var total int64
 	q.Count(&total)
 	var rows []model.CallLog
-	if err := q.Order("id DESC").Offset(pg.Offset).Limit(pg.Size).Find(&rows).Error; err != nil {
+	if err := q.Order(logSortOrder(c)).Offset(pg.Offset).Limit(pg.Size).Find(&rows).Error; err != nil {
 		serverError(c, err)
 		return
 	}
@@ -92,6 +113,43 @@ func (s *Server) getLog(c *gin.Context) {
 	c.JSON(200, l)
 }
 
+type esBodyFetcher interface {
+	FetchBody(ctx context.Context, requestID string, createdAt time.Time) (*essink.Record, error)
+}
+
+func (s *Server) getLogBody(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		return
+	}
+	var l model.CallLog
+	if err := s.db.First(&l, id).Error; err != nil {
+		notFound(c)
+		return
+	}
+	fetcher, ok := s.eng.ES.(esBodyFetcher)
+	if !ok || fetcher == nil {
+		c.JSON(200, gin.H{"available": false})
+		return
+	}
+	rec, err := fetcher.FetchBody(c.Request.Context(), l.RequestID, l.CreatedAt)
+	if err != nil {
+		c.JSON(200, gin.H{"available": false, "error": err.Error()})
+		return
+	}
+	if rec == nil {
+		c.JSON(200, gin.H{"available": false})
+		return
+	}
+	c.JSON(200, gin.H{
+		"available":          true,
+		"request_body":       rec.Request,
+		"response_body":      rec.Response,
+		"request_truncated":  rec.RequestTruncated,
+		"response_truncated": rec.ResponseTruncated,
+	})
+}
+
 func (s *Server) logFilters(c *gin.Context) {
 	var users []struct {
 		ID       uint   `json:"id"`
@@ -109,6 +167,23 @@ func (s *Server) logFilters(c *gin.Context) {
 		Name string `json:"name"`
 	}
 	s.db.Model(&model.UserGroup{}).Select("id, name").Order("name").Scan(&groups)
+	var apiKeys []struct {
+		ID     uint   `json:"id"`
+		UserID uint   `json:"user_id"`
+		Name   string `json:"name"`
+		Prefix string `json:"prefix"`
+		Suffix string `json:"suffix"`
+	}
+	s.db.Model(&model.APIKey{}).Select("id, user_id, name, prefix, suffix").Order("id DESC").Limit(500).Scan(&apiKeys)
+	if apiKeys == nil {
+		apiKeys = []struct {
+			ID     uint   `json:"id"`
+			UserID uint   `json:"user_id"`
+			Name   string `json:"name"`
+			Prefix string `json:"prefix"`
+			Suffix string `json:"suffix"`
+		}{}
+	}
 	var providers []string
 	s.db.Model(&model.Account{}).Distinct("provider").Order("provider").Pluck("provider", &providers)
 	var models []string
@@ -124,7 +199,7 @@ func (s *Server) logFilters(c *gin.Context) {
 			Username string `json:"username"`
 		}{}
 	}
-	c.JSON(200, gin.H{"users": users, "accounts": accounts, "groups": groups, "providers": orEmpty(providers), "models": orEmpty(models), "clients": orEmpty(clients)})
+	c.JSON(200, gin.H{"users": users, "accounts": accounts, "groups": groups, "api_keys": apiKeys, "providers": orEmpty(providers), "models": orEmpty(models), "clients": orEmpty(clients)})
 }
 
 func orEmpty(s []string) []string {

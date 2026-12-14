@@ -279,18 +279,19 @@ func ChatStreamToResponses(r io.Reader, w io.Writer, flush func(), model string)
 	}
 
 	var (
-		usage      *Usage
-		outIndex   = -1
-		msgOpen    bool
-		msgID      string
-		text       strings.Builder
-		reasoning  strings.Builder
-		reasonOpen bool
-		reasonIdx  int
-		tools      = map[int]*toolState{}
-		outputs    []any
-		finish     string
-		done       bool
+		usage       *Usage
+		serviceTier string
+		outIndex    = -1
+		msgOpen     bool
+		msgID       string
+		text        strings.Builder
+		reasoning   strings.Builder
+		reasonOpen  bool
+		reasonIdx   int
+		tools       = map[int]*toolState{}
+		outputs     []any
+		finish      string
+		done        bool
 	)
 	closeMsg := func() error {
 		if !msgOpen {
@@ -353,8 +354,9 @@ func ChatStreamToResponses(r io.Reader, w io.Writer, flush func(), model string)
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *Usage `json:"usage"`
-			Error *struct {
+			Usage       *Usage `json:"usage"`
+			ServiceTier string `json:"service_tier"`
+			Error       *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -365,8 +367,17 @@ func ChatStreamToResponses(r io.Reader, w io.Writer, flush func(), model string)
 			_ = emit("error", map[string]any{"code": "upstream_error", "message": chunk.Error.Message})
 			return usage, fmt.Errorf("upstream error: %s", chunk.Error.Message)
 		}
+		if chunk.ServiceTier != "" {
+			serviceTier = chunk.ServiceTier
+			if usage != nil {
+				usage.ServiceTier = serviceTier
+			}
+		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
+			if serviceTier != "" && usage.ServiceTier == "" {
+				usage.ServiceTier = serviceTier
+			}
 		}
 		for _, ch := range chunk.Choices {
 			if ch.Delta.Reasoning != "" {
@@ -589,6 +600,7 @@ func ResponsesToChatResponse(raw []byte, model string) (*ChatResponse, error) {
 			} `json:"summary"`
 		} `json:"output"`
 		Usage             *respUsage `json:"usage"`
+		ServiceTier       string     `json:"service_tier"`
 		IncompleteDetails *struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
@@ -630,7 +642,7 @@ func ResponsesToChatResponse(raw []byte, model string) (*ChatResponse, error) {
 	out := &ChatResponse{ID: chatID(strings.TrimPrefix(in.ID, "resp_")), Object: "chat.completion", Created: time.Now().Unix(), Model: model,
 		Choices: []ChatChoice{{Index: 0, Message: msg, FinishReason: &fr}}}
 	if in.Usage != nil {
-		out.Usage = &Usage{PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.TotalTokens}
+		out.Usage = &Usage{PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.TotalTokens, ServiceTier: in.ServiceTier}
 		if in.Usage.InputTokensDetails.CachedTokens > 0 {
 			out.Usage.PromptTokensDetails = &struct {
 				CachedTokens int `json:"cached_tokens"`
@@ -647,6 +659,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 	created := time.Now().Unix()
 	sentRole := false
 	var usage *Usage
+	var serviceTier string
 	toolIdx := map[string]int{}
 	emitChunk := func(delta map[string]any, finish *string) error {
 		if !sentRole {
@@ -684,6 +697,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			ItemID   string `json:"item_id"`
 			Response *struct {
 				Status            string     `json:"status"`
+				ServiceTier       string     `json:"service_tier"`
 				Usage             *respUsage `json:"usage"`
 				IncompleteDetails *struct {
 					Reason string `json:"reason"`
@@ -696,6 +710,9 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 		}
 		if json.Unmarshal([]byte(ev.Data), &e) != nil {
 			continue
+		}
+		if e.Response != nil && e.Response.ServiceTier != "" {
+			serviceTier = e.Response.ServiceTier
 		}
 		switch e.Type {
 		case "response.output_text.delta":
@@ -737,7 +754,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 					finish = "length"
 				}
 				if e.Response.Usage != nil {
-					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens}
+					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {
 							CachedTokens int `json:"cached_tokens"`
@@ -763,7 +780,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			msg := e.Message
 			if e.Response != nil {
 				if e.Response.Usage != nil {
-					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens}
+					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {
 							CachedTokens int `json:"cached_tokens"`

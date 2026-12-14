@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +44,10 @@ type authService struct {
 	loginMu  sync.Mutex
 	loginHit map[string][]time.Time
 	argonSem chan struct{}
+
+	// TOTP anti-replay: tracks the highest accepted 30s time step per user.
+	totpMu   sync.Mutex
+	totpStep map[uint]int64
 }
 
 type cachedUser struct {
@@ -52,9 +57,10 @@ type cachedUser struct {
 }
 
 type claims struct {
-	UID  uint   `json:"uid"`
-	Ver  int    `json:"ver"`
-	Role string `json:"role"`
+	UID     uint   `json:"uid"`
+	Ver     int    `json:"ver"`
+	Role    string `json:"role"`
+	Purpose string `json:"purpose,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -99,7 +105,7 @@ func newAuthService(cfg *config.Config, db *gorm.DB) (*authService, error) {
 	if semSize > 8 {
 		semSize = 8
 	}
-	return &authService{db: db, secret: secret, loginHit: map[string][]time.Time{}, argonSem: make(chan struct{}, semSize)}, nil
+	return &authService{db: db, secret: secret, loginHit: map[string][]time.Time{}, argonSem: make(chan struct{}, semSize), totpStep: map[uint]int64{}}, nil
 }
 
 func (a *authService) allowLoginIP(ip string) bool {
@@ -135,7 +141,18 @@ func (a *authService) issue(u *model.User) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, cl).SignedString(a.secret)
 }
 
+func (a *authService) issueMFAPending(u *model.User) (string, error) {
+	now := time.Now()
+	cl := claims{UID: u.ID, Ver: u.SessionVersion, Role: u.Role, Purpose: "mfa_pending",
+		RegisteredClaims: jwt.RegisteredClaims{IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute))}}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, cl).SignedString(a.secret)
+}
+
 func (a *authService) parse(tok string) (*claims, error) {
+	return a.parseWithPurpose(tok, "")
+}
+
+func (a *authService) parseWithPurpose(tok, wantPurpose string) (*claims, error) {
 	cl := &claims{}
 	t, err := jwt.ParseWithClaims(tok, cl, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
@@ -143,10 +160,21 @@ func (a *authService) parse(tok string) (*claims, error) {
 		}
 		return a.secret, nil
 	})
-	if err != nil || !t.Valid {
+	if err != nil || !t.Valid || cl.Purpose != wantPurpose {
 		return nil, errors.New("invalid token")
 	}
 	return cl, nil
+}
+
+// consumeTOTPStep records step as used for uid, rejecting replays of the same or older step.
+func (a *authService) consumeTOTPStep(uid uint, step int64) bool {
+	a.totpMu.Lock()
+	defer a.totpMu.Unlock()
+	if prev, ok := a.totpStep[uid]; ok && step <= prev {
+		return false
+	}
+	a.totpStep[uid] = step
+	return true
 }
 
 // user loads the user (cached briefly) and validates the session version.
@@ -156,7 +184,7 @@ func (a *authService) user(cl *claims) (*model.User, error) {
 		// An entry written under an older generation may have been filled by a read that
 		// overlapped an invalidation (the check-then-store window); never trust it.
 		if cu.gen == a.gen.Load() && time.Now().Before(cu.exp) {
-			if cu.u.SessionVersion != cl.Ver || !cu.u.Enabled {
+			if cu.u.SessionVersion != cl.Ver || !cu.u.Enabled || (cu.u.ExpiresAt != nil && time.Now().After(*cu.u.ExpiresAt)) {
 				return nil, errors.New("session expired")
 			}
 			u := cu.u
@@ -176,7 +204,7 @@ func (a *authService) user(cl *claims) (*model.User, error) {
 		// in after an invalidation is rejected on the next lookup.
 		a.cache.Store(cl.UID, cachedUser{u: u, exp: time.Now().Add(15 * time.Second), gen: gen})
 	}
-	if u.SessionVersion != cl.Ver || !u.Enabled {
+	if u.SessionVersion != cl.Ver || !u.Enabled || (u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt)) {
 		return nil, errors.New("session expired")
 	}
 	return &u, nil
@@ -215,11 +243,37 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 
 func (s *Server) requireAdmin() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if cur(c).Role != model.RoleAdmin {
-			fail(c, 403, "forbidden", "administrator privileges required")
+		role := cur(c).Role
+		if role == model.RoleAdmin {
+			c.Next()
 			return
 		}
-		c.Next()
+		if role == model.RoleReadOnlyAdmin {
+			if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+				c.Next()
+				return
+			}
+			fail(c, 403, "read_only_admin", "只读管理员无权执行修改操作")
+			return
+		}
+		fail(c, 403, "forbidden", "administrator privileges required")
+	}
+}
+
+// requireWriteAdmin restricts sensitive endpoints (such as DB backups and raw log bodies)
+// to full administrators even for GET requests.
+func (s *Server) requireWriteAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		role := cur(c).Role
+		if role == model.RoleAdmin {
+			c.Next()
+			return
+		}
+		if role == model.RoleReadOnlyAdmin {
+			fail(c, 403, "read_only_admin", "只读管理员无权访问该敏感接口")
+			return
+		}
+		fail(c, 403, "forbidden", "administrator privileges required")
 	}
 }
 
@@ -244,8 +298,9 @@ func userView(u *model.User) gin.H {
 		gn = u.Group.Name
 	}
 	return gin.H{
-		"id": u.ID, "username": u.Username, "role": u.Role, "group_id": u.GroupID, "group_name": gn,
+		"id": u.ID, "username": u.Username, "email": u.Email, "role": u.Role, "group_id": u.GroupID, "group_name": gn,
 		"enabled": u.Enabled, "locked": u.Locked, "must_change_password": u.MustChangePassword,
+		"totp_enabled": u.TOTPEnabled, "oauth_provider": u.OAuthProvider, "expires_at": u.ExpiresAt,
 		"note": u.Note, "last_login_at": u.LastLoginAt, "created_at": u.CreatedAt,
 	}
 }
@@ -254,6 +309,7 @@ func (s *Server) login(c *gin.Context) {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TOTPCode string `json:"totp_code"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil || in.Username == "" || in.Password == "" {
 		badRequest(c, "username and password are required")
@@ -291,25 +347,32 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, 403, "disabled", "账号已被禁用")
 		return
 	}
+	if u.ExpiresAt != nil && time.Now().After(*u.ExpiresAt) {
+		fail(c, 403, "user_expired", "账号已过期")
+		return
+	}
 	ok, ran := verify(in.Password, u.PasswordHash)
 	if !ran {
 		fail(c, 429, "rate_limited", "请求已取消")
 		return
 	}
 	if !ok {
-		// Count in the database, not from the value read above: concurrent failures
-		// would otherwise overwrite each other and never reach the lock threshold.
-		err := s.db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(&model.User{}).Where("id = ?", u.ID).Update("failed_logins", gorm.Expr("failed_logins + 1")).Error; err != nil {
-				return err
-			}
-			return tx.Model(&model.User{}).Where("id = ? AND failed_logins >= ?", u.ID, maxFailedLogin).Update("locked", true).Error
-		})
-		if err != nil {
-			slog.Error("recording failed login", "user", u.Username, "err", err)
-		}
+		s.recordFailedLogin(&u)
 		fail(c, 401, "invalid_credentials", "用户名或密码错误")
 		return
+	}
+	if u.TOTPEnabled {
+		if strings.TrimSpace(in.TOTPCode) == "" {
+			fail(c, 401, "totp_required", "请输入双因素认证（MFA）6 位动态验证码")
+			return
+		}
+		secret, derr := s.cipher.Decrypt(u.TOTPSecretEnc)
+		step, vok := verifyTOTPStep(secret, in.TOTPCode, time.Now())
+		if derr != nil || !vok || !s.auth.consumeTOTPStep(u.ID, step) {
+			s.recordFailedLogin(&u)
+			fail(c, 401, "invalid_totp", "动态验证码无效或已过期")
+			return
+		}
 	}
 	now := time.Now()
 	s.db.Model(&u).Updates(map[string]any{"failed_logins": 0, "last_login_at": now})
@@ -393,6 +456,20 @@ func (s *Server) changePassword(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"token": tok})
+}
+
+func (s *Server) recordFailedLogin(u *model.User) {
+	// Count in the database, not from the value read above: concurrent failures
+	// would otherwise overwrite each other and never reach the lock threshold.
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.User{}).Where("id = ?", u.ID).Update("failed_logins", gorm.Expr("failed_logins + 1")).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.User{}).Where("id = ? AND failed_logins >= ?", u.ID, maxFailedLogin).Update("locked", true).Error
+	})
+	if err != nil {
+		slog.Error("recording failed login", "user", u.Username, "err", err)
+	}
 }
 
 func goVersion() string { return runtime.Version() }

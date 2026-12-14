@@ -68,6 +68,12 @@ import type {
   ModelPriceInput,
   PricingSettings,
   ActivationStatus,
+  AccountErrorEntry,
+  LogBodyResponse,
+  OperationSettings,
+  RedemptionCodeItem,
+  InviteCodeItem,
+  AnnouncementItem,
 } from '@/types';
 
 const A = '/api/admin';
@@ -175,6 +181,7 @@ export const complianceApi = {
 export const logsApi = {
   list: (params: LogListParams) => get<ListResponse<CallLog>>(`${A}/logs`, params),
   get: (id: number) => get<CallLog>(`${A}/logs/${id}`),
+  body: (id: number) => get<LogBodyResponse>(`${A}/logs/${id}/body`, undefined, { skipErrorToast: true }),
   filters: () => get<LogFilters>(`${A}/logs/filters`),
 };
 
@@ -249,9 +256,35 @@ export const settingsApi = {
   saveCompliance: (body: ComplianceSettings) => put<ComplianceSettings>(`${A}/settings/compliance`, body),
   saveElasticsearch: (body: ElasticsearchSettings) =>
     put<ElasticsearchSettings>(`${A}/settings/elasticsearch`, body),
+  saveOperation: (body: OperationSettings) =>
+    put<OperationSettings>(`${A}/settings/operation`, body),
   testElasticsearch: (body: ElasticsearchSettings) =>
     post<EsTestResult>(`${A}/settings/elasticsearch/test`, body, { skipErrorToast: true }),
   esStatus: () => get<EsStatus>(`${A}/settings/elasticsearch/status`, undefined, { skipErrorToast: true }),
+};
+
+export const operationApi = {
+  accountErrors: (id: number) => get<{ items: AccountErrorEntry[] }>(`${A}/accounts/${id}/errors`),
+  adjustUserBalance: (id: number, amount: number) =>
+    post<{
+      user_id: number;
+      adjusted?: boolean;
+      balance?: number;
+      balance_micros?: number;
+      balance_unavailable?: boolean;
+    }>(`${A}/users/${id}/balance`, { amount }),
+  redemptionCodes: () => get<ListResponse<RedemptionCodeItem>>(`${A}/redemption-codes`),
+  createRedemptionCodes: (body: { count: number; amount: number; max_uses?: number; note?: string }) =>
+    post<{ codes: string[]; amount: number; count: number }>(`${A}/redemption-codes`, body),
+  deleteRedemptionCode: (id: number) => del<void>(`${A}/redemption-codes/${id}`),
+  inviteCodes: () => get<ListResponse<InviteCodeItem>>(`${A}/invite-codes`),
+  createInviteCode: (body: { code?: string; max_uses?: number; note?: string }) =>
+    post<InviteCodeItem>(`${A}/invite-codes`, body),
+  deleteInviteCode: (id: number) => del<void>(`${A}/invite-codes/${id}`),
+  announcements: () => get<ListResponse<AnnouncementItem>>(`${A}/announcements`),
+  createAnnouncement: (body: { title: string; content: string; level?: string; group_id?: number; pinned?: boolean }) =>
+    post<AnnouncementItem>(`${A}/announcements`, body),
+  deleteAnnouncement: (id: number) => del<void>(`${A}/announcements/${id}`),
 };
 
 export const systemApi = {

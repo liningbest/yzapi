@@ -28,13 +28,14 @@ import {
   PlusOutlined,
   ReloadOutlined,
   UnlockOutlined,
+  WalletOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { userGroupsApi, usersApi } from '@/api';
+import { operationApi, userGroupsApi, usersApi } from '@/api';
 import { EmptyState, FilterBar, FormDrawer, NeutralTag, PageHeader, RoleTag, StatusDot, TimeCell } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
-import { useAuthStore } from '@/stores/auth';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { useSiteStore } from '@/stores/site';
 import type { AdminUser, Role, UserBillingInput, UserCreateInput, UserUpdateInput } from '@/types';
 import { CHART_PALETTE } from '@/utils/constants';
@@ -112,11 +113,14 @@ export default function Users() {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const me = useAuthStore((s) => s.user);
+  const canWrite = isWriteAdmin(me);
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
   const currency = useSiteStore((s) => s.currency);
 
   const [drawer, setDrawer] = useState<{ open: boolean; record?: AdminUser }>({ open: false });
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [balanceTarget, setBalanceTarget] = useState<AdminUser | null>(null);
+  const [balanceDelta, setBalanceDelta] = useState<number>(10);
   const [createForm] = Form.useForm<CreateFormValues>();
   const [editForm] = Form.useForm<UserUpdateInput>();
   const [resetForm] = Form.useForm<ResetFormValues>();
@@ -194,21 +198,59 @@ export default function Users() {
     },
     onError: handleError,
   });
+  const balanceMut = useMutation({
+    mutationFn: ({ id, amount }: { id: number; amount: number }) => operationApi.adjustUserBalance(id, amount),
+    onSuccess: (res) => {
+      if (res.balance_unavailable || typeof res.balance !== 'number') {
+        message.success(t('common:adminExt.balanceUpdatedUnavailable'));
+      } else {
+        message.success(t('common:adminExt.balanceUpdated', { amount: formatMoney(res.balance, currency) }));
+      }
+      setBalanceTarget(null);
+      invalidate();
+    },
+    onError: handleError,
+  });
 
   const openCreate = () => setDrawer({ open: true });
   const openEdit = (record: AdminUser) => setDrawer({ open: true, record });
 
+  const toISOOrNull = (v?: string | null) => {
+    if (!v || !v.trim()) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+
+  const toLocalInput = (v?: string | null) => {
+    if (!v) return '';
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
   const submitDrawer = async () => {
     if (drawer.record) {
       const values = await editForm.validateFields();
-      updateMut.mutate({ id: drawer.record.id, body: { ...values, ...billingBody(values) } });
+      const iso = toISOOrNull(values.expires_at);
+      updateMut.mutate({
+        id: drawer.record.id,
+        body: {
+          ...values,
+          expires_at: iso,
+          clear_expires_at: !iso && Boolean(drawer.record.expires_at),
+          ...billingBody(values),
+        },
+      });
     } else {
       const values = await createForm.validateFields();
       createMut.mutate({
         username: values.username.trim(),
+        email: values.email?.trim() || undefined,
         password: values.password,
         group_id: values.group_id,
         role: values.role,
+        expires_at: toISOOrNull(values.expires_at),
         note: values.note,
         ...billingBody(values),
       });
@@ -277,6 +319,13 @@ export default function Users() {
             {formatMoney(r.money_used_month ?? 0, currency)}
             {r.money_quota > 0 ? <Typography.Text type="secondary"> / {formatMoney(r.money_quota, currency)}</Typography.Text> : null}
           </div>
+          {r.balance_unavailable ? (
+            <Typography.Text type="warning">{t('common:adminExt.balanceUnavailable')}</Typography.Text>
+          ) : typeof r.balance === 'number' && r.balance !== 0 ? (
+            <Typography.Text type="secondary">
+              {t('common:adminExt.balanceLabel', { amount: formatMoney(r.balance, currency) })}
+            </Typography.Text>
+          ) : null}
         </div>
       ),
     },
@@ -290,7 +339,7 @@ export default function Users() {
           <Switch
             size="small"
             checked={r.enabled}
-            disabled={locked}
+            disabled={locked || !canWrite}
             loading={enabledMut.isPending && enabledMut.variables?.id === r.id}
             onChange={(checked) => enabledMut.mutate({ id: r.id, enabled: checked })}
           />
@@ -301,20 +350,30 @@ export default function Users() {
           tags.push(
             <Space key="locked" size={4}>
               <NeutralTag tone="danger">{t('common:common.locked')}</NeutralTag>
-              <Button
-                size="small"
-                type="link"
-                icon={<UnlockOutlined />}
-                loading={unlockMut.isPending && unlockMut.variables === r.id}
-                onClick={() => unlockMut.mutate(r.id)}
-                style={{ padding: 0, height: 'auto' }}
-              >
-                {t('common:action.unlock')}
-              </Button>
+              {canWrite ? (
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<UnlockOutlined />}
+                  loading={unlockMut.isPending && unlockMut.variables === r.id}
+                  onClick={() => unlockMut.mutate(r.id)}
+                  style={{ padding: 0, height: 'auto' }}
+                >
+                  {t('common:action.unlock')}
+                </Button>
+              ) : null}
             </Space>,
           );
         }
         if (r.must_change_password) tags.push(<NeutralTag key="pw" tone="warning">{t('users:mustChangePassword')}</NeutralTag>);
+        if (r.expires_at) {
+          const expired = new Date(r.expires_at).getTime() < Date.now();
+          tags.push(
+            <NeutralTag key="exp" tone={expired ? 'danger' : 'warning'}>
+              {expired ? t('common:adminExt.expired') : t('common:adminExt.validUntil', { date: r.expires_at.slice(0, 10) })}
+            </NeutralTag>,
+          );
+        }
         return (
           <Space size={6} wrap>
             {locked ? <Tooltip title={t('common:error.last_admin')}>{sw}</Tooltip> : sw}
@@ -361,46 +420,53 @@ export default function Users() {
           <span style={{ color: 'var(--yz-text-tertiary)' }}>-</span>
         ),
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 100,
-      align: 'right',
-      render: (_, r) => {
-        const lastAdmin = isLastAdmin(r);
-        const self = isSelf(r);
-        const deleteDisabled = lastAdmin || self;
-        const deleteTip = lastAdmin ? t('common:error.last_admin') : self ? t('users:cannotDeleteSelf') : t('common:action.delete');
-        return (
-          <Space size={0}>
-            <Tooltip title={t('common:action.edit')}>
-              <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-            </Tooltip>
-            <Tooltip title={t('common:action.resetPassword')}>
-              <Button
-                type="text"
-                size="small"
-                icon={<ReloadOutlined />}
-                onClick={() => setResetTarget(r)}
-              />
-            </Tooltip>
-            <Tooltip title={deleteTip}>
-              {deleteDisabled ? (
-                <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled />
-              ) : (
-                <Popconfirm
-                  title={t('common:common.confirmDeleteName', { name: r.username })}
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => removeMut.mutate(r.id)}
-                >
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                </Popconfirm>
-              )}
-            </Tooltip>
-          </Space>
-        );
-      },
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 130,
+            align: 'right' as const,
+            render: (_: unknown, r: AdminUser) => {
+              const lastAdmin = isLastAdmin(r);
+              const self = isSelf(r);
+              const deleteDisabled = lastAdmin || self;
+              const deleteTip = lastAdmin ? t('common:error.last_admin') : self ? t('users:cannotDeleteSelf') : t('common:action.delete');
+              return (
+                <Space size={0}>
+                  <Tooltip title={t('common:action.edit')}>
+                    <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+                  </Tooltip>
+                  <Tooltip title={t('common:adminExt.adjustBalance')}>
+                    <Button type="text" size="small" icon={<WalletOutlined />} onClick={() => { setBalanceDelta(10); setBalanceTarget(r); }} />
+                  </Tooltip>
+                  <Tooltip title={t('common:action.resetPassword')}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<ReloadOutlined />}
+                      onClick={() => setResetTarget(r)}
+                    />
+                  </Tooltip>
+                  <Tooltip title={deleteTip}>
+                    {deleteDisabled ? (
+                      <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled />
+                    ) : (
+                      <Popconfirm
+                        title={t('common:common.confirmDeleteName', { name: r.username })}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => removeMut.mutate(r.id)}
+                      >
+                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    )}
+                  </Tooltip>
+                </Space>
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   const editing = drawer.record;
@@ -412,9 +478,11 @@ export default function Users() {
         title={t('users:title')}
         subtitle={t('users:subtitle')}
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            {t('users:add')}
-          </Button>
+          canWrite ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              {t('users:add')}
+            </Button>
+          ) : null
         }
       />
       <Card className="yz-card">
@@ -427,6 +495,7 @@ export default function Users() {
             onChange={(v) => setFilters({ role: v })}
             options={[
               { value: 'admin', label: t('common:role.admin') },
+              { value: 'readonly_admin', label: t('common:role.readonly_admin') },
               { value: 'user', label: t('common:role.user') },
             ]}
           />
@@ -491,8 +560,10 @@ export default function Users() {
             layout="vertical"
             autoComplete="off"
             initialValues={{
+              email: editing.email || '',
               group_id: editing.group_id,
               role: editing.role,
+              expires_at: toLocalInput(editing.expires_at),
               note: editing.note,
               billing_factor: editing.billing_factor || undefined,
               token_quota: editing.token_quota || undefined,
@@ -501,6 +572,9 @@ export default function Users() {
           >
             <Form.Item label={t('common:common.username')}>
               <Input value={editing.username} readOnly disabled />
+            </Form.Item>
+            <Form.Item name="email" label={t('common:adminExt.emailOptional')}>
+              <Input placeholder="user@example.com" />
             </Form.Item>
             <Form.Item
               name="role"
@@ -513,9 +587,13 @@ export default function Users() {
                 buttonStyle="solid"
                 options={[
                   { value: 'user', label: t('common:role.user'), disabled: editRoleLocked },
+                  { value: 'readonly_admin', label: t('common:role.readonly_admin'), disabled: editRoleLocked },
                   { value: 'admin', label: t('common:role.admin') },
                 ]}
               />
+            </Form.Item>
+            <Form.Item name="expires_at" label={t('common:adminExt.expiresAt')} extra={t('common:adminExt.expiresAtExtra')}>
+              <Input type="datetime-local" />
             </Form.Item>
             <Form.Item
               name="group_id"
@@ -550,6 +628,9 @@ export default function Users() {
             >
               <Input placeholder={t('users:form.usernamePlaceholder')} autoFocus />
             </Form.Item>
+            <Form.Item name="email" label={t('common:adminExt.emailOptional')}>
+              <Input placeholder="user@example.com" />
+            </Form.Item>
             <Form.Item
               name="role"
               label={t('common:common.role')}
@@ -561,9 +642,13 @@ export default function Users() {
                 buttonStyle="solid"
                 options={[
                   { value: 'user', label: t('common:role.user') },
+                  { value: 'readonly_admin', label: t('common:role.readonly_admin') },
                   { value: 'admin', label: t('common:role.admin') },
                 ]}
               />
+            </Form.Item>
+            <Form.Item name="expires_at" label={t('common:adminExt.expiresAt')} extra={t('common:adminExt.expiresAtShortExtra')}>
+              <Input type="datetime-local" />
             </Form.Item>
             <Form.Item
               name="group_id"
@@ -653,6 +738,30 @@ export default function Users() {
             <Input.Password prefix={<LockOutlined />} placeholder={t('users:form.confirmPlaceholder')} />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        open={Boolean(balanceTarget)}
+        title={balanceTarget ? t('common:adminExt.adjustBalanceTitle', { name: balanceTarget.username }) : ''}
+        onCancel={() => setBalanceTarget(null)}
+        onOk={() => balanceTarget && balanceMut.mutate({ id: balanceTarget.id, amount: balanceDelta })}
+        confirmLoading={balanceMut.isPending}
+        destroyOnHidden
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Typography.Text type={balanceTarget?.balance_unavailable ? 'warning' : 'secondary'}>
+            {balanceTarget?.balance_unavailable || typeof balanceTarget?.balance !== 'number'
+              ? t('common:adminExt.currentBalanceUnavailableHint')
+              : t('common:adminExt.currentBalanceHint', { amount: formatMoney(balanceTarget.balance, currency) })}
+          </Typography.Text>
+          <InputNumber
+            style={{ width: '100%' }}
+            step={10}
+            value={balanceDelta}
+            onChange={(v) => setBalanceDelta(v ?? 0)}
+            addonBefore={currency === 'USD' ? '$' : '¥'}
+          />
+        </Space>
       </Modal>
     </div>
   );

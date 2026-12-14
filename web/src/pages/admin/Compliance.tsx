@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { complianceApi, settingsApi } from '@/api';
 import { PageHeader } from '@/components';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import WordsTab from './compliance/WordsTab';
 import SamplesTab from './compliance/SamplesTab';
 import PolicyGroupsTab from './compliance/PolicyGroupsTab';
@@ -18,6 +19,7 @@ type TabKey = (typeof TABS)[number];
 
 export default function Compliance() {
   const { t } = useTranslation(['compliance', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab');
   const tab: TabKey = TABS.includes(rawTab as TabKey) ? (rawTab as TabKey) : 'words';
@@ -44,9 +46,11 @@ export default function Compliance() {
         title={t('compliance:title')}
         subtitle={t('compliance:subtitle')}
         extra={
-          <Button icon={<ExperimentOutlined />} onClick={() => setTestOpen(true)}>
-            {t('compliance:test')}
-          </Button>
+          canWrite ? (
+            <Button icon={<ExperimentOutlined />} onClick={() => setTestOpen(true)}>
+              {t('compliance:test')}
+            </Button>
+          ) : null
         }
       />
       {disabled ? (
@@ -92,7 +96,7 @@ export default function Compliance() {
           ]}
         />
       </Card>
-      <TestModal open={testOpen} onClose={() => setTestOpen(false)} />
+      {canWrite ? <TestModal open={testOpen} onClose={() => setTestOpen(false)} /> : null}
     </div>
   );
 }

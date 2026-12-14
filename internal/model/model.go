@@ -105,8 +105,9 @@ const (
 )
 
 const (
-	RoleAdmin = "admin"
-	RoleUser  = "user"
+	RoleAdmin         = "admin"
+	RoleReadOnlyAdmin = "readonly_admin"
+	RoleUser          = "user"
 )
 
 const (
@@ -118,8 +119,10 @@ const (
 type User struct {
 	ID                 uint       `gorm:"primaryKey" json:"id"`
 	Username           string     `gorm:"size:64;uniqueIndex" json:"username"`
+	Email              string     `gorm:"size:128;index" json:"email"`
+	CanonicalEmail     string     `gorm:"column:canonical_email;size:128;index" json:"-"`
 	PasswordHash       string     `gorm:"size:255" json:"-"`
-	Role               string     `gorm:"size:16;index" json:"role"`
+	Role               string     `gorm:"size:20;index" json:"role"`
 	GroupID            uint       `gorm:"index" json:"group_id"`
 	Group              *UserGroup `json:"group,omitempty"`
 	Enabled            bool       `gorm:"default:true" json:"enabled"`
@@ -128,6 +131,14 @@ type User struct {
 	MustChangePassword bool       `json:"must_change_password"`
 	SessionVersion     int        `json:"-"`
 	Note               string     `gorm:"size:255" json:"note"`
+	ExpiresAt          *time.Time `json:"expires_at"`
+	// BalanceMicros is the user's prepaid credit in ledger USD micros (used when Operation.BalanceEnabled).
+	BalanceMicros        int64  `gorm:"not null;default:0" json:"balance_micros"`
+	TOTPSecretEnc        string `gorm:"column:totp_secret_enc;size:255" json:"-"`
+	TOTPPendingSecretEnc string `gorm:"column:totp_pending_secret_enc;size:255" json:"-"`
+	TOTPEnabled          bool   `gorm:"column:totp_enabled;not null;default:false" json:"totp_enabled"`
+	OAuthProvider        string `gorm:"column:oauth_provider;size:64;index" json:"oauth_provider"`
+	OAuthSubject         string `gorm:"column:oauth_subject;size:128;index" json:"oauth_subject"`
 	// BillingFactor overrides the group's price coefficient for this user (0 = inherit).
 	BillingFactor float64 `gorm:"not null;default:0" json:"billing_factor"`
 	// Monthly per-user limits on top of the group's (0 = none). MoneyQuotaMicros is in
@@ -154,13 +165,18 @@ type UserGroup struct {
 	BillingFactor float64 `gorm:"not null;default:1" json:"billing_factor"`
 	// MoneyQuotaMicros caps the group's billed amount per calendar month, in the ledger
 	// currency (USD micros); 0 = none.
-	MoneyQuotaMicros int64        `gorm:"not null;default:0" json:"money_quota_micros"`
-	IsDefault        bool         `gorm:"index" json:"is_default"`
-	Enabled          bool         `gorm:"default:true" json:"enabled"`
-	Note             string       `gorm:"size:255" json:"note"`
-	ModelGroups      []ModelGroup `gorm:"many2many:user_group_model_groups" json:"model_groups,omitempty"`
-	CreatedAt        time.Time    `json:"created_at"`
-	UpdatedAt        time.Time    `json:"updated_at"`
+	MoneyQuotaMicros int64 `gorm:"not null;default:0" json:"money_quota_micros"`
+	// MaxReasoningEffort caps client reasoning_effort / reasoning.effort for members of
+	// this group ("" = unlimited, or low|medium|high|xhigh|max). ReasoningEffortAction
+	// controls whether requests exceeding the cap are "downgrade"d (default) or "reject"ed.
+	MaxReasoningEffort    string       `gorm:"size:16;not null;default:''" json:"max_reasoning_effort"`
+	ReasoningEffortAction string       `gorm:"size:16;not null;default:''" json:"reasoning_effort_action"`
+	IsDefault             bool         `gorm:"index" json:"is_default"`
+	Enabled               bool         `gorm:"default:true" json:"enabled"`
+	Note                  string       `gorm:"size:255" json:"note"`
+	ModelGroups           []ModelGroup `gorm:"many2many:user_group_model_groups" json:"model_groups,omitempty"`
+	CreatedAt             time.Time    `json:"created_at"`
+	UpdatedAt             time.Time    `json:"updated_at"`
 }
 
 type ModelGroup struct {
@@ -175,17 +191,21 @@ type ModelGroup struct {
 
 // Account is an upstream provider account (账号池).
 type Account struct {
-	ID          uint           `gorm:"primaryKey" json:"id"`
-	Name        string         `gorm:"size:64;uniqueIndex:uq_accounts_name" json:"name"` // the create idempotency key
-	Provider    string         `gorm:"size:32;index" json:"provider"`
-	AccountType string         `gorm:"size:32" json:"account_type"`
-	Type        string         `gorm:"size:16;index" json:"type"`
-	BaseURL     string         `gorm:"size:512" json:"base_url"`
-	APIKeyEnc   string         `gorm:"size:1024" json:"-"`
-	Protocols   StringList     `gorm:"type:text" json:"protocols"`
-	Mappings    []ModelMapping `gorm:"constraint:OnDelete:CASCADE" json:"mappings"`
-	TestModel   string         `gorm:"size:128" json:"test_model"`
-	Priority    int            `gorm:"index" json:"priority"`
+	ID          uint   `gorm:"primaryKey" json:"id"`
+	Name        string `gorm:"size:64;uniqueIndex:uq_accounts_name" json:"name"` // the create idempotency key
+	Provider    string `gorm:"size:32;index" json:"provider"`
+	AccountType string `gorm:"size:32" json:"account_type"`
+	Type        string `gorm:"size:16;index" json:"type"`
+	BaseURL     string `gorm:"size:512" json:"base_url"`
+	APIKeyEnc   string `gorm:"size:1024" json:"-"`
+	// APIKeysEnc stores an optional encrypted JSON []string of additional API keys for
+	// round-robin pooling and per-key cooldown within one account.
+	APIKeysEnc string         `gorm:"type:text" json:"-"`
+	ProxyURL   string         `gorm:"size:512;not null;default:''" json:"proxy_url"`
+	Protocols  StringList     `gorm:"type:text" json:"protocols"`
+	Mappings   []ModelMapping `gorm:"constraint:OnDelete:CASCADE" json:"mappings"`
+	TestModel  string         `gorm:"size:128" json:"test_model"`
+	Priority   int            `gorm:"index" json:"priority"`
 	// Weight orders accounts that share a priority: they are tried in weighted-random
 	// order, so a weight of 5 next to a weight of 95 is a 5% canary. Default 1.
 	Weight         int `gorm:"not null;default:1" json:"weight"`
@@ -309,6 +329,10 @@ type CallLog struct {
 	// frozen at record time (same ledger as CostMicros; meaningful when CostKnown).
 	BillMicros int64   `gorm:"not null;default:0" json:"bill_micros"`
 	BillFactor float64 `gorm:"not null;default:0" json:"bill_factor"`
+	// PrepaidDebit marks a call billed under Operation.BalanceEnabled whose balance
+	// deduction has not yet been settled. Persisted in the call_logs journal + DB row
+	// so SIGKILL and transient DB write failures recover idempotently via balance_debits.
+	PrepaidDebit bool `gorm:"not null;default:false;index" json:"prepaid_debit,omitempty"`
 	// Cost is CostMicros in the display currency, filled by the API (not stored).
 	Cost           float64   `gorm:"-" json:"cost"`
 	Bill           float64   `gorm:"-" json:"bill"`            // BillMicros in the display currency, filled by the API
@@ -375,10 +399,21 @@ type ModelPrice struct {
 	OutputPerM      float64 `json:"output_per_m"`
 	CachedInputPerM float64 `json:"cached_input_per_m"`
 	CacheWritePerM  float64 `json:"cache_write_per_m"`
-	Currency        string  `gorm:"size:8" json:"currency"`
-	Builtin         bool    `gorm:"not null;default:false" json:"builtin"`
-	Enabled         bool    `gorm:"not null;default:true" json:"enabled"`
-	Note            string  `gorm:"size:255" json:"note"`
+	// CacheWrite1hPerM is the long-TTL cache write price (Anthropic 1h / OpenAI 12h);
+	// 0 falls back to CacheWritePerM (or InputPerM).
+	CacheWrite1hPerM float64 `gorm:"column:cache_write_1h_per_m;not null;default:0" json:"cache_write_1h_per_m"`
+	// LongContextThreshold / LongContextMultiplier apply a tiered multiplier when
+	// prompt tokens exceed the threshold (e.g. 200000 tokens -> 2.0x); 0 disables.
+	LongContextThreshold  int64   `gorm:"not null;default:0" json:"long_context_threshold"`
+	LongContextMultiplier float64 `gorm:"not null;default:0" json:"long_context_multiplier"`
+	// Service-tier multipliers applied when the response reports fast / ultrafast / flex.
+	FastMultiplier      float64 `gorm:"not null;default:0" json:"fast_multiplier"`
+	UltrafastMultiplier float64 `gorm:"not null;default:0" json:"ultrafast_multiplier"`
+	FlexMultiplier      float64 `gorm:"not null;default:0" json:"flex_multiplier"`
+	Currency            string  `gorm:"size:8" json:"currency"`
+	Builtin             bool    `gorm:"not null;default:false" json:"builtin"`
+	Enabled             bool    `gorm:"not null;default:true" json:"enabled"`
+	Note                string  `gorm:"size:255" json:"note"`
 	// Source names where the row's numbers came from: "" for rows an administrator typed
 	// in (or the built-in table), otherwise the import source ("litellm", "easycpa",
 	// or a host name). SourceDate is the source's own date when it publishes one.
@@ -501,8 +536,69 @@ func All() []any {
 		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &APIKey{},
 		&CallLog{}, &UsageHourly{}, &RouteSample{}, &RouteDecision{},
 		&PolicyGroup{}, &SensitiveWord{}, &AuditSample{}, &AuditLog{}, &Setting{}, &ModelPrice{}, &ConfigSnapshot{},
-		&CustomTask{},
+		&CustomTask{}, &RedemptionCode{}, &RedemptionUse{}, &InviteCode{}, &Announcement{}, &BalanceDebit{},
 	}
+}
+
+// BalanceDebit is an idempotent ledger row for a prepaid balance debit tied to a
+// request_id. Settled == false means the debit has been durably recorded but not yet
+// applied to users.balance_micros (so a restart retries and settles it exactly once).
+type BalanceDebit struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	RequestID  string    `gorm:"size:40;uniqueIndex:uq_balance_debits_request_id" json:"request_id"`
+	UserID     uint      `gorm:"not null;index" json:"user_id"`
+	BillMicros int64     `gorm:"not null;default:0" json:"bill_micros"`
+	Settled    bool      `gorm:"not null;default:false;index" json:"settled"`
+	CreatedAt  time.Time `gorm:"index" json:"created_at"`
+}
+
+// RedemptionCode is a prepaid credit voucher redeemed by users to top up BalanceMicros.
+type RedemptionCode struct {
+	ID           uint       `gorm:"primaryKey" json:"id"`
+	CodeHash     string     `gorm:"size:64;uniqueIndex" json:"-"`
+	Prefix       string     `gorm:"size:12" json:"prefix"`
+	AmountMicros int64      `gorm:"not null;default:0" json:"amount_micros"`
+	MaxUses      int        `gorm:"not null;default:1" json:"max_uses"`
+	UsedCount    int        `gorm:"not null;default:0" json:"used_count"`
+	ExpiresAt    *time.Time `json:"expires_at"`
+	Enabled      bool       `gorm:"not null;default:true" json:"enabled"`
+	Note         string     `gorm:"size:255" json:"note"`
+	CreatedBy    string     `gorm:"size:64" json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// RedemptionUse enforces one redemption per (code, user) and keeps an audit trail.
+type RedemptionUse struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	CodeID       uint      `gorm:"not null;uniqueIndex:uq_redemption_code_user" json:"code_id"`
+	UserID       uint      `gorm:"not null;uniqueIndex:uq_redemption_code_user;index" json:"user_id"`
+	AmountMicros int64     `gorm:"not null;default:0" json:"amount_micros"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// InviteCode gates self-service registration when Operation.RequireInviteCode is enabled.
+type InviteCode struct {
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	Code      string     `gorm:"size:64;uniqueIndex" json:"code"`
+	MaxUses   int        `gorm:"not null;default:1" json:"max_uses"`
+	UsedCount int        `gorm:"not null;default:0" json:"used_count"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	Enabled   bool       `gorm:"not null;default:true" json:"enabled"`
+	Note      string     `gorm:"size:255" json:"note"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// Announcement is a notice displayed in the user console (global or scoped to one group).
+type Announcement struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	Title     string    `gorm:"size:128;not null" json:"title"`
+	Content   string    `gorm:"type:text;not null" json:"content"`
+	Level     string    `gorm:"size:16;not null;default:info" json:"level"` // info | success | warning
+	GroupID   uint      `gorm:"not null;default:0;index" json:"group_id"`   // 0 = all users
+	Enabled   bool      `gorm:"not null;default:true;index" json:"enabled"`
+	Pinned    bool      `gorm:"not null;default:false" json:"pinned"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Billing states of an asynchronous custom task.
@@ -527,6 +623,8 @@ type CustomTask struct {
 	TaskID        string `gorm:"size:191;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"task_id"`
 	AccountID     uint   `gorm:"not null;index" json:"account_id"`
 	AccountName   string `gorm:"size:64" json:"account_name"`
+	APIKeyIndex   int    `gorm:"not null;default:0" json:"-"`
+	APIKeyHash    string `gorm:"size:64;not null;default:''" json:"-"`
 	Provider      string `gorm:"size:32" json:"provider"`
 	RequestModel  string `gorm:"size:128" json:"request_model"`
 	UpstreamModel string `gorm:"size:128" json:"upstream_model"`
@@ -573,4 +671,25 @@ func NewBuildToken() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// CanonicalEmail normalises emails for anti-abuse blacklist & uniqueness checks:
+// lower-cases and strips dots and "+tag" suffixes on Gmail/Googlemail accounts.
+func CanonicalEmail(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	at := strings.LastIndexByte(s, '@')
+	if at <= 0 || at >= len(s)-1 {
+		return s
+	}
+	local, domain := s[:at], s[at+1:]
+	if domain == "googlemail.com" {
+		domain = "gmail.com"
+	}
+	if domain == "gmail.com" {
+		if plus := strings.IndexByte(local, '+'); plus >= 0 {
+			local = local[:plus]
+		}
+		local = strings.ReplaceAll(local, ".", "")
+	}
+	return local + "@" + domain
 }

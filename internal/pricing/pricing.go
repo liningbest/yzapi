@@ -320,6 +320,12 @@ const Ledger = model.CostLedgerUSD
 // cache (cheaper) and written into it (Anthropic bills a premium; a row without a
 // cache-write price falls back to the ordinary input price).
 func (s *Service) Cost(provider, modelName string, prompt, completion, cached, cacheWrite int64) (int64, bool) {
+	return s.CostDetailed(provider, modelName, prompt, completion, cached, cacheWrite, 0, "")
+}
+
+// CostDetailed extends Cost with long-TTL cache write pricing (1h/12h),
+// long-context tiered surcharges, and service_tier multipliers (fast/ultrafast/flex).
+func (s *Service) CostDetailed(provider, modelName string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier string) (int64, bool) {
 	p, ok := s.Lookup(provider, modelName)
 	if !ok {
 		return 0, false
@@ -336,18 +342,54 @@ func (s *Service) Cost(provider, modelName string, prompt, completion, cached, c
 	if cacheWrite < 0 {
 		cacheWrite = 0
 	}
+	if cacheWriteLong < 0 {
+		cacheWriteLong = 0
+	}
 	if cached > prompt {
 		cached = prompt
 	}
 	if cacheWrite > prompt-cached {
 		cacheWrite = prompt - cached
 	}
+	if cacheWriteLong > cacheWrite {
+		cacheWriteLong = cacheWrite
+	}
+	write5m := cacheWrite - cacheWriteLong
 	writePrice := p.CacheWritePerM
 	if writePrice <= 0 {
 		writePrice = p.InputPerM
 	}
+	writeLongPrice := p.CacheWrite1hPerM
+	if writeLongPrice <= 0 {
+		writeLongPrice = writePrice
+	}
 	plain := prompt - cached - cacheWrite
-	amount := (float64(plain)*p.InputPerM + float64(cached)*p.CachedInputPerM + float64(cacheWrite)*writePrice + float64(completion)*p.OutputPerM) / 1e6
+	amount := (float64(plain)*p.InputPerM +
+		float64(cached)*p.CachedInputPerM +
+		float64(write5m)*writePrice +
+		float64(cacheWriteLong)*writeLongPrice +
+		float64(completion)*p.OutputPerM) / 1e6
+
+	// Long-context tiered surcharge when prompt exceeds configured threshold.
+	if p.LongContextThreshold > 0 && prompt > p.LongContextThreshold && p.LongContextMultiplier > 1 {
+		amount *= p.LongContextMultiplier
+	}
+	// Service-tier multiplier (fast / priority / ultrafast / flex).
+	switch strings.ToLower(strings.TrimSpace(serviceTier)) {
+	case "fast", "priority":
+		if p.FastMultiplier > 0 {
+			amount *= p.FastMultiplier
+		}
+	case "ultrafast":
+		if p.UltrafastMultiplier > 0 {
+			amount *= p.UltrafastMultiplier
+		}
+	case "flex":
+		if p.FlexMultiplier > 0 {
+			amount *= p.FlexMultiplier
+		}
+	}
+
 	micros := math.Round(s.toLedger(amount, p.Currency) * 1e6)
 	if math.IsNaN(micros) || micros < 0 {
 		return 0, true

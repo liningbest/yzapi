@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { routeApi } from '@/api';
 import { EmptyState, FilterBar, LabelTag, TimeCell, VectorizedBadge } from '@/components';
 import { useTableQuery } from '@/hooks/useTableQuery';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import type { BuildResult, RouteLabel, RouteSample, RouteSampleListParams } from '@/types';
 import SampleDrawer from './SampleDrawer';
 import BatchAddModal from './BatchAddModal';
@@ -23,6 +24,7 @@ type Filters = Omit<RouteSampleListParams, 'page' | 'page_size'>;
 
 export default function SamplesTab() {
   const { t } = useTranslation(['route', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { filters, setFilters, params, pagination } = useTableQuery<Filters>({});
@@ -119,69 +121,75 @@ export default function SamplesTab() {
       width: 130,
       render: (v: string) => <TimeCell value={v} />,
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 100,
-      align: 'center',
-      fixed: 'right',
-      render: (_, r) => (
-        <Space size={0}>
-          <Tooltip title={t('common:action.edit')}>
-            <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, sample: r })} />
-          </Tooltip>
-          <Popconfirm
-            title={t('route:samples.confirmDelete')}
-            okText={t('common:action.delete')}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => remove.mutate(r.id)}
-          >
-            <Tooltip title={t('common:action.delete')}>
-              <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-            </Tooltip>
-          </Popconfirm>
-        </Space>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 100,
+            align: 'center' as const,
+            fixed: 'right' as const,
+            render: (_: unknown, r: RouteSample) => (
+              <Space size={0}>
+                <Tooltip title={t('common:action.edit')}>
+                  <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, sample: r })} />
+                </Tooltip>
+                <Popconfirm
+                  title={t('route:samples.confirmDelete')}
+                  okText={t('common:action.delete')}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => remove.mutate(r.id)}
+                >
+                  <Tooltip title={t('common:action.delete')}>
+                    <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                  </Tooltip>
+                </Popconfirm>
+              </Space>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
     <div>
       <FilterBar
         extra={
-          <>
-            {selected.length ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('common:common.selected', { count: selected.length })}
-              </Typography.Text>
-            ) : null}
-            <Button
-              icon={<ThunderboltOutlined />}
-              disabled={!selected.length}
-              loading={build.isPending && !build.variables?.all}
-              onClick={() => build.mutate({ ids: selected })}
-            >
-              {t('common:action.buildSelected')}
-            </Button>
-            <Popconfirm
-              title={t('route:samples.confirmBuildAll')}
-              okText={t('common:action.confirm')}
-              onConfirm={() => build.mutate({ all: true })}
-            >
-              <Button icon={<ThunderboltOutlined />} loading={build.isPending && Boolean(build.variables?.all)}>
-                {t('common:action.buildAll')}
+          canWrite ? (
+            <>
+              {selected.length ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {t('common:common.selected', { count: selected.length })}
+                </Typography.Text>
+              ) : null}
+              <Button
+                icon={<ThunderboltOutlined />}
+                disabled={!selected.length}
+                loading={build.isPending && !build.variables?.all}
+                onClick={() => build.mutate({ ids: selected })}
+              >
+                {t('common:action.buildSelected')}
               </Button>
-            </Popconfirm>
-            <Button type="dashed" icon={<ExperimentOutlined />} onClick={() => setPreviewOpen(true)}>
-              {t('route:samples.preview')}
-            </Button>
-            <Button icon={<AppstoreAddOutlined />} onClick={() => setBatchOpen(true)}>
-              {t('common:action.batchAdd')}
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, sample: null })}>
-              {t('route:samples.add')}
-            </Button>
-          </>
+              <Popconfirm
+                title={t('route:samples.confirmBuildAll')}
+                okText={t('common:action.confirm')}
+                onConfirm={() => build.mutate({ all: true })}
+              >
+                <Button icon={<ThunderboltOutlined />} loading={build.isPending && Boolean(build.variables?.all)}>
+                  {t('common:action.buildAll')}
+                </Button>
+              </Popconfirm>
+              <Button type="dashed" icon={<ExperimentOutlined />} onClick={() => setPreviewOpen(true)}>
+                {t('route:samples.preview')}
+              </Button>
+              <Button icon={<AppstoreAddOutlined />} onClick={() => setBatchOpen(true)}>
+                {t('common:action.batchAdd')}
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, sample: null })}>
+                {t('route:samples.add')}
+              </Button>
+            </>
+          ) : null
         }
       >
         <Select
@@ -223,14 +231,14 @@ export default function SamplesTab() {
         dataSource={list.data?.items ?? []}
         pagination={pagination(list.data?.total)}
         scroll={{ x: 'max-content' }}
-        rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) }}
+        rowSelection={canWrite ? { selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) } : undefined}
         locale={{
           emptyText: (
             <EmptyState
               title={t('route:samples.empty')}
               hint={t('route:samples.emptyHint')}
-              actionText={t('route:samples.add')}
-              onAction={() => setDrawer({ open: true, sample: null })}
+              actionText={canWrite ? t('route:samples.add') : undefined}
+              onAction={canWrite ? () => setDrawer({ open: true, sample: null }) : undefined}
             />
           ),
         }}

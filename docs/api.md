@@ -216,3 +216,37 @@
 - `GET /api/user/usage?api_key_id=&model=&api_type=&range=&from=&to=&group_by=` → 同管理端用量结构（仅含 by_model / by_api_key / by_provider）
 - `GET /api/user/logs?api_key_id=&model=&result=&range=&q=&page=` → 同调用日志对象（脱敏，不含账号信息）
 - `GET /api/user/group` → `{id,name,max_concurrency,key_max_concurrency,token_quota,tokens_used_month,money_quota,money_used_month,user_token_quota,user_tokens_used_month,user_money_quota,user_money_used_month,currency,model_groups:[{id,name,models[]}]}`（金额均为计费金额、显示币种；`user_*` 为本人的额度与本月用量）
+- `GET /api/user/balance` → `{balance_enabled, balance, balance_micros, currency}`（当前预付费余额；余额账本暂时不可读时返回 `503 balance_unavailable`）
+- `POST /api/user/redeem {code}` → `{credited, balance?, currency, balance_unavailable?}`（使用兑换码充值，每人每码限一次；入账成功但余额账本暂不可读时返回 `balance_unavailable:true` 且不返回旧 `balance`）
+- `GET /api/user/announcements` → `{items:[{id,title,content,level,group_id,enabled,pinned,created_at}]}`（当前用户可见的已启用公告）
+
+## 对外运营、身份认证扩展与精细化治理（v1.0.62+）
+
+### 自助注册、OAuth2 / OIDC SSO 与 TOTP MFA
+- `POST /api/auth/register {username, email?, password, invite_code?}` → `{token, user}`：仅在 `operation.public_mode && operation.allow_registration` 开启时开放；支持邮箱黑名单（自动归一化 Gmail 点号与 `+` 后缀）、规范化邮箱数据库部分唯一索引防刷（`canonical_email`，同时保留用户原始邮箱）、邀请码校验与初始余额赠送（配置 `initial_balance_micros > 0` 时邮箱必填）。
+- `GET /api/auth/oauth/start` / `GET /api/auth/oauth/callback`：通用 OAuth2 / OIDC 授权码登录（兼容 GitHub、Google 与企业 OIDC SSO），状态校验使用 HMAC 签名 + HttpOnly Cookie；仅在 `operation.allow_registration` 开启时自动建号（内部模式关掉注册后陌生账号返回 403 `registration_disabled`）；若用户已开启 MFA，回调重定向至 `/login#mfa_token=...`（而非直接签发会话）。
+- `POST /api/auth/oauth/mfa {mfa_token, totp_code}` → `{token, user}`：完成已开启 MFA 用户的 OAuth 登录。
+- `POST /api/auth/totp/setup` → `{secret, otpauth_uri}`：生成待绑定 TOTP 密钥（存入 `totp_pending_secret_enc`，未验证不生效；已启用 MFA 时返回 400 `totp_already_enabled`）。
+- `POST /api/auth/totp/enable {code}` → `{totp_enabled:true}`：校验 6 位动态码后原子提升密钥并启用 MFA。
+- `POST /api/auth/totp/disable {code?, password?}` → `{totp_enabled:false, token}`：验证动态码或当前密码后关闭 MFA 并递增 `session_version`。
+- 登录 MFA 防护：错误的 `totp_code` 计入 `failed_logins` 并在达到阈值后锁定账号（423），同一 30 秒时间步验证码单次有效（防 90 秒内重放）。
+
+### 只读管理员角色 (`readonly_admin`)
+- 可创建 `role:"readonly_admin"` 管理员：仅允许访问非敏感管理端 `GET` 接口，所有写操作返回 403 `read_only_admin`。
+- 敏感只读接口（`/api/admin/backups*` 全部接口及 `GET /api/admin/logs/:id/body`）对 `readonly_admin` 一律返回 403；账号列表与详情中的 `proxy_url` 自动脱敏代理认证凭据。
+
+### 账号池、日志、定价与分组扩展
+- 账号池：支持 `extra_api_keys`（多 Key 轮询与按 Key 哈希独立冷却；传 `[]` 清空）与 `proxy_url`（单账号独立 `http/https/socks5` 代理，同步转发、异步任务轮询、模型发现与连接测试均生效）；新增 `GET /api/admin/accounts/:id/errors`（近期上游错误历史）与 `POST /api/admin/accounts/:id/test-model {model, protocol?, key_index?}`。
+- 调用日志：新增 `client_ip`、`api_key_id`、`sort`（`id_desc|created_asc|latency_desc|tokens_desc|cost_desc`）查询参数，以及 `GET /api/admin/logs/:id/body`（仅完整管理员可访问，从 Elasticsearch 按需读取完整请求/响应正文）。
+- 精细化定价：`ModelPrice` 新增 `cache_write_1h_per_m`、`long_context_threshold`、`long_context_multiplier`、`fast_multiplier`、`ultrafast_multiplier`、`flex_multiplier`（跨协议流式/非流式均保留 `service_tier` 与 1h 缓存写倍率）。
+- 用户组推理强度上限：`max_reasoning_effort`（`none|minimal|low|medium|high|xhigh|max|persistent`）与 `reasoning_effort_action`（`downgrade|reject`），同时覆盖 OpenAI `reasoning_effort` / `reasoning.effort`、Anthropic `output_config.effort` / `thinking.budget_tokens` / `thinking.type:"adaptive"` 与 Gemini `generationConfig.thinkingConfig`。
+- 性能与高可用设置（`PUT /api/admin/settings/performance`）：新增 `sse_keepalive_sec`、`retry_backoff_ms`、`disable_upstream_retry`、`upstream_gzip_hosts`、`upstream_gzip_min_kb`。
+
+### 运营配置、余额与公告管理
+- `PUT /api/admin/settings/operation`：配置 `public_mode`、`allow_registration`、`require_invite_code`、`balance_enabled`、`initial_balance_micros`、`window_5h_money_micros`、`window_24h_money_micros`、`default_group_id`、`email_blacklist` 及 OAuth2/OIDC 参数。
+- `POST /api/admin/users/:id/balance {amount}`：手动充值或扣减用户余额（显示币种）；入账成功但实时余额暂不可查时返回 HTTP 200 `{user_id, adjusted:true, balance_unavailable:true}`（不含旧余额）。
+- 预付费准入错误码：余额耗尽返回 `402 insufficient_balance`；余额账本临时不可读无法核实余额时按 fail-closed 原则返回 `503 balance_unavailable`。
+- 兑换码 `/api/admin/redemption-codes`：`GET`、`POST {count, amount, max_uses, expires_at?, note?}`、`DELETE /:id`。
+- 邀请码 `/api/admin/invite-codes`：`GET`、`POST {code?, max_uses, expires_at?, note?}`、`DELETE /:id`。
+- 公告 `/api/admin/announcements`：`GET`、`POST {title, content, level, group_id?, enabled?, pinned?}`、`PUT /:id`、`DELETE /:id`。
+- **持久化与多实例说明**：预付费扣费在调用结束时随 `call_logs`（`prepaid_debit=true`）立即写入本地 journal（`data/journal/calls.jsonl`），并批量落盘至 `balance_debits` 幂等账本表（按 `request_id` 唯一）后原子结算到 `users.balance_micros`；即使遭遇 `SIGKILL` 或账本写入失败，重启重放 journal 后仍会自动恢复并精确补扣一次（持久性边界与 `logstore` 一致，即依赖内核页缓存；已结算超过 7 天的账本行会自动清理）。5h / 24h 消费窗口在启动时从 `call_logs` 最近 24 小时明细自动恢复。余额准入检查按 `> 0` 放行，极端高并发下同用户并行请求可能轻微透支最后一笔；多实例共享数据库时，内存余额缓存与窗口计数各自独立，强一致并发限额需在网关前做按用户粘滞或单实例部署。

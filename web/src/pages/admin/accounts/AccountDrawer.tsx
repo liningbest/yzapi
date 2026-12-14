@@ -49,7 +49,10 @@ interface FormValues {
   type: ModelType;
   name: string;
   base_url: string;
+  proxy_url?: string;
   api_key?: string;
+  extra_api_keys_text?: string;
+  clear_extra_api_keys?: boolean;
   protocols: Protocol[];
   mappings: ModelMapping[];
   priority: number;
@@ -83,13 +86,25 @@ const cleanPaths = (xs: string[] | undefined) => (xs ?? []).map((x) => x.trim())
 
 function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?: number): AccountInput {
   const apiKey = v.api_key?.trim();
+  const extraRaw = v.extra_api_keys_text;
+  let extraKeys: string[] | undefined;
+  if (v.clear_extra_api_keys) {
+    extraKeys = [];
+  } else if (extraRaw !== undefined && extraRaw.trim() !== '') {
+    extraKeys = extraRaw
+      .split(/[\n,]/)
+      .map((k) => k.trim())
+      .filter(Boolean);
+  }
   return {
     name: v.name.trim(),
     provider: v.provider,
     account_type: v.account_type || undefined,
     type: v.type,
     base_url: v.base_url.trim(),
+    proxy_url: v.proxy_url?.trim() || '',
     api_key: apiKey || (isEdit ? undefined : ''),
+    ...(extraKeys !== undefined ? { extra_api_keys: extraKeys } : {}),
     protocols: v.protocols ?? [],
     mappings: (v.mappings ?? []).map((m) => ({
       ...(m.id ? { id: m.id } : {}),
@@ -143,6 +158,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const accountType = Form.useWatch('account_type', form);
   const type = Form.useWatch('type', form);
   const mappings = Form.useWatch('mappings', form);
+  const clearExtraKeys = Form.useWatch('clear_extra_api_keys', form);
   const provider = useMemo(() => providers.find((p) => p.key === providerKey), [providers, providerKey]);
 
   const detail = useQuery({
@@ -167,7 +183,9 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       type: a.type,
       name: a.name,
       base_url: a.base_url,
+      proxy_url: a.proxy_url || '',
       api_key: '',
+      extra_api_keys_text: '',
       protocols: a.protocols ?? [],
       mappings: (a.mappings ?? []).map((m) => ({ id: m.id, request_model: m.request_model, upstream_model: m.upstream_model })),
       priority: a.priority,
@@ -345,6 +363,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       account_type: (form.getFieldValue('account_type') as string | undefined) || undefined,
       protocols: (form.getFieldValue('protocols') as string[] | undefined) || undefined,
       base_url: baseUrl,
+      proxy_url: ((form.getFieldValue('proxy_url') as string | undefined) ?? '').trim() || undefined,
       api_key: apiKey || undefined,
       ...(isEdit ? { account_id: id } : {}),
     });
@@ -557,7 +576,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
               <Input className="yz-mono" placeholder="https://api.example.com/v1" />
             </Form.Item>
           </div>
-          <Form.Item
+            <Form.Item
               name="api_key"
               label={t('accounts:form.apiKey')}
               extra={
@@ -571,6 +590,37 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                 autoComplete="new-password"
                 placeholder={isEdit ? t('accounts:form.apiKeyEditPlaceholder') : t('accounts:form.apiKeyPlaceholder')}
               />
+            </Form.Item>
+            <Form.Item
+              name="extra_api_keys_text"
+              label={t('common:adminExt.extraKeysLabel')}
+              extra={
+                isEdit && (detail.data?.extra_api_keys_masked?.length ?? 0) > 0
+                  ? t('common:adminExt.extraKeysCurrent', {
+                      count: detail.data?.extra_api_keys_masked?.length ?? 0,
+                      masked: detail.data?.extra_api_keys_masked?.join(', '),
+                    })
+                  : t('common:adminExt.extraKeysExtra')
+              }
+            >
+              <Input.TextArea
+                rows={2}
+                className="yz-mono"
+                disabled={Boolean(clearExtraKeys)}
+                placeholder={'sk-extra-key-1\nsk-extra-key-2'}
+              />
+            </Form.Item>
+            {isEdit && (detail.data?.extra_api_keys_masked?.length ?? 0) > 0 ? (
+              <Form.Item name="clear_extra_api_keys" valuePropName="checked" style={{ marginTop: -12 }}>
+                <Checkbox>{t('common:adminExt.clearExtraKeys')}</Checkbox>
+              </Form.Item>
+            ) : null}
+            <Form.Item
+              name="proxy_url"
+              label={t('common:adminExt.proxyUrlLabel')}
+              extra={t('common:adminExt.proxyUrlExtra')}
+            >
+              <Input className="yz-mono" placeholder="http://127.0.0.1:7890" />
             </Form.Item>
 
           {/* protocols */}

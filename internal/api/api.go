@@ -127,9 +127,16 @@ func (s *Server) Register(r *gin.Engine) {
 
 	auth := r.Group("/api/auth")
 	auth.POST("/login", s.login)
+	auth.POST("/register", s.register)
+	auth.GET("/oauth/start", s.oauthStart)
+	auth.GET("/oauth/callback", s.oauthCallback)
+	auth.POST("/oauth/mfa", s.oauthVerifyMFA)
 	auth.POST("/logout", s.requireAuth(), s.logout)
 	auth.GET("/me", s.requireAuth(), s.me)
 	auth.POST("/change-password", s.requireAuth(), s.changePassword)
+	auth.POST("/totp/setup", s.requireAuth(), s.requirePasswordChanged(), s.setupTOTP)
+	auth.POST("/totp/enable", s.requireAuth(), s.requirePasswordChanged(), s.enableTOTP)
+	auth.POST("/totp/disable", s.requireAuth(), s.requirePasswordChanged(), s.disableTOTP)
 
 	admin := r.Group("/api/admin", s.requireAuth(), s.requirePasswordChanged(), s.requireAdmin())
 	{
@@ -143,7 +150,7 @@ func (s *Server) Register(r *gin.Engine) {
 		admin.GET("/providers", s.listProviders)
 		admin.GET("/models", s.listModels)
 		admin.GET("/system/info", s.systemInfo)
-		bk := admin.Group("/backups")
+		bk := admin.Group("/backups", s.requireWriteAdmin())
 		bk.GET("", s.listBackups)
 		bk.POST("", s.createBackup)
 		bk.GET("/:name/download", s.downloadBackup)
@@ -160,6 +167,7 @@ func (s *Server) Register(r *gin.Engine) {
 		acc.DELETE("/:id", s.deleteAccount)
 		acc.PATCH("/:id/enabled", s.setAccountEnabled)
 		acc.POST("/:id/reset-health", s.resetAccountHealth)
+		acc.GET("/:id/errors", s.accountErrors)
 		acc.POST("/:id/test-model", s.testAccountModel)
 		acc.POST("/:id/cache-check", s.cacheCheckAccount)
 		acc.PUT("/:id/mappings", s.updateAccountMappings)
@@ -180,6 +188,23 @@ func (s *Server) Register(r *gin.Engine) {
 		us.PATCH("/:id/enabled", s.setUserEnabled)
 		us.POST("/:id/reset-password", s.resetUserPassword)
 		us.POST("/:id/unlock", s.unlockUser)
+		us.POST("/:id/balance", s.adjustUserBalance)
+
+		rc := admin.Group("/redemption-codes")
+		rc.GET("", s.listRedemptionCodes)
+		rc.POST("", s.createRedemptionCodes)
+		rc.DELETE("/:id", s.deleteRedemptionCode)
+
+		ic := admin.Group("/invite-codes")
+		ic.GET("", s.listInviteCodes)
+		ic.POST("", s.createInviteCode)
+		ic.DELETE("/:id", s.deleteInviteCode)
+
+		an := admin.Group("/announcements")
+		an.GET("", s.listAdminAnnouncements)
+		an.POST("", s.createAnnouncement)
+		an.PUT("/:id", s.updateAnnouncement)
+		an.DELETE("/:id", s.deleteAnnouncement)
 
 		ug := admin.Group("/user-groups")
 		ug.GET("", s.listUserGroups)
@@ -193,6 +218,7 @@ func (s *Server) Register(r *gin.Engine) {
 		lg.GET("", s.listLogs)
 		lg.GET("/filters", s.logFilters)
 		lg.GET("/:id", s.getLog)
+		lg.GET("/:id/body", s.requireWriteAdmin(), s.getLogBody)
 
 		admin.GET("/usage", s.adminUsage)
 		pr := admin.Group("/prices", s.autoSnapshot())
@@ -223,6 +249,7 @@ func (s *Server) Register(r *gin.Engine) {
 		se.PUT("/compliance", s.putCompliance)
 		se.PUT("/elasticsearch", s.putElasticsearch)
 		se.PUT("/backup", s.putBackup)
+		se.PUT("/operation", s.putOperation)
 		se.POST("/elasticsearch/test", s.testElasticsearch)
 		se.GET("/elasticsearch/status", s.esStatus)
 
@@ -241,6 +268,9 @@ func (s *Server) Register(r *gin.Engine) {
 		user.GET("/usage", s.userUsage)
 		user.GET("/logs", s.userLogs)
 		user.GET("/group", s.userGroup)
+		user.GET("/balance", s.userBalance)
+		user.POST("/redeem", s.redeemCode)
+		user.GET("/announcements", s.userAnnouncements)
 	}
 }
 
@@ -382,8 +412,21 @@ func likeEscape(s string) string {
 }
 
 func (s *Server) publicInfo(c *gin.Context) {
-	b := s.st.Get().Basic
-	c.JSON(200, gin.H{"site_name": b.SiteName, "version": s.version, "base_url": b.BaseURL, "currency": s.pricer.Currency()})
+	all := s.st.Get()
+	b := all.Basic
+	op := all.Operation
+	c.JSON(200, gin.H{
+		"site_name":           b.SiteName,
+		"version":             s.version,
+		"base_url":            b.BaseURL,
+		"currency":            s.pricer.Currency(),
+		"public_mode":         op.PublicMode,
+		"allow_registration":  op.PublicMode && op.AllowRegistration,
+		"require_invite_code": op.PublicMode && op.RequireInviteCode,
+		"oauth_enabled":       op.OAuthEnabled,
+		"oauth_provider_name": op.OAuthProviderName,
+		"balance_enabled":     op.BalanceEnabled,
+	})
 }
 
 func (s *Server) systemInfo(c *gin.Context) {

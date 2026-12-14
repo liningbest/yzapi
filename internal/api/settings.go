@@ -27,8 +27,12 @@ func (s *Server) getSettings(c *gin.Context) {
 	if es.Password != "" {
 		es.Password = masked
 	}
+	op := all.Operation
+	if op.OAuthClientSecret != "" {
+		op.OAuthClientSecret = masked
+	}
 	c.JSON(200, gin.H{"basic": all.Basic, "performance": all.Performance, "vector": all.Vector,
-		"smart_route": all.SmartRoute, "compliance": all.Compliance, "elasticsearch": es, "pricing": all.Pricing, "backup": all.Backup})
+		"smart_route": all.SmartRoute, "compliance": all.Compliance, "elasticsearch": es, "pricing": all.Pricing, "backup": all.Backup, "operation": op})
 }
 
 func (s *Server) putBasic(c *gin.Context) {
@@ -68,7 +72,8 @@ func (s *Server) putPerformance(c *gin.Context) {
 	}
 	if in.MaxConcurrency < 0 || in.QueueSize < 0 || in.QueueTimeoutSec < 0 || in.RequestTimeoutSec < 0 ||
 		in.StreamIdleTimeout < 0 || in.MaxBodyKB < 0 || in.CooldownSec < 0 || in.MaxRetries < 0 || in.UpstreamConnTimeout < 0 ||
-		in.MaxBodyMemoryMB < 0 || in.VectorMaxConcurrency < 0 || in.VectorTimeoutSec < 0 || in.MaxInflightAsyncTasksPerUser < 0 {
+		in.MaxBodyMemoryMB < 0 || in.VectorMaxConcurrency < 0 || in.VectorTimeoutSec < 0 || in.MaxInflightAsyncTasksPerUser < 0 ||
+		in.SSEKeepaliveSec < 0 || in.RetryBackoffMs < 0 || in.UpstreamGzipMinKB < 0 {
 		badRequest(c, "数值不能为负数")
 		return
 	}
@@ -80,9 +85,6 @@ func (s *Server) putPerformance(c *gin.Context) {
 	}
 	if in.MaxBodyKB == 0 {
 		in.MaxBodyKB = 20480
-	}
-	if in.MaxBodyMemoryMB == 0 {
-		in.MaxBodyMemoryMB = 512
 	}
 	if in.VectorMaxConcurrency == 0 {
 		in.VectorMaxConcurrency = 16

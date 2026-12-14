@@ -15,8 +15,8 @@ import (
 
 var (
 	// Alibaba Cloud metadata endpoint (100.100.100.200) and AWS IPv6 IMDSv2 (fd00:ec2::254).
-	aliMetadataIP = net.ParseIP("100.100.100.200")
-	awsIMDSv6IP   = net.ParseIP("fd00:ec2::254")
+	aliMetadataIP  = net.ParseIP("100.100.100.200")
+	awsIMDSv6IP    = net.ParseIP("fd00:ec2::254")
 	_, cgnatNet, _ = net.ParseCIDR("100.64.0.0/10")
 )
 
@@ -65,10 +65,10 @@ func SafeDialControl(blockPrivate bool) func(network, address string, c syscall.
 }
 
 var blockedMetadataHosts = map[string]bool{
-	"metadata.google.internal": true,
-	"metadata.goog":            true,
-	"metadata.tencentyun.com":  true,
-	"instance-data":            true,
+	"metadata.google.internal":   true,
+	"metadata.goog":              true,
+	"metadata.tencentyun.com":    true,
+	"instance-data":              true,
 	"instance-data.ec2.internal": true,
 }
 

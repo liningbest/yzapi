@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { complianceApi } from '@/api';
 import { ActionTag, EmptyState, FilterBar, FormDrawer, RiskTag, TimeCell } from '@/components';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import type { PolicyAction, PolicyGroup, PolicyGroupInput, RiskLevel } from '@/types';
 import { formatNumber } from '@/utils/format';
 import { POLICY_GROUPS_KEY } from './keys';
@@ -106,6 +107,7 @@ function PolicyGroupDrawer({ open, group, onClose }: { open: boolean; group: Pol
 
 export default function PolicyGroupsTab({ groups, loading }: Props) {
   const { t } = useTranslation(['compliance', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [q, setQ] = useState('');
@@ -162,6 +164,7 @@ export default function PolicyGroupsTab({ groups, loading }: Props) {
         <Switch
           size="small"
           checked={enabled}
+          disabled={!canWrite}
           loading={toggle.isPending && toggle.variables?.id === r.id}
           onChange={(v) => toggle.mutate({ id: r.id, enabled: v })}
         />
@@ -200,48 +203,54 @@ export default function PolicyGroupsTab({ groups, loading }: Props) {
       width: 130,
       render: (v: string) => <TimeCell value={v} />,
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 100,
-      align: 'center',
-      fixed: 'right',
-      render: (_, r) => {
-        const inUse = (r.words_count ?? 0) + (r.samples_count ?? 0) > 0;
-        return (
-          <Space size={0}>
-            <Tooltip title={t('common:action.edit')}>
-              <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, group: r })} />
-            </Tooltip>
-            {inUse ? (
-              <Tooltip title={t('compliance:groups.deleteDisabled')}>
-                <Button type="text" size="small" danger disabled icon={<DeleteOutlined />} />
-              </Tooltip>
-            ) : (
-              <Popconfirm
-                title={t('common:common.confirmDeleteName', { name: r.name })}
-                okText={t('common:action.delete')}
-                okButtonProps={{ danger: true }}
-                onConfirm={() => remove.mutate(r.id)}
-              >
-                <Tooltip title={t('common:action.delete')}>
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                </Tooltip>
-              </Popconfirm>
-            )}
-          </Space>
-        );
-      },
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 100,
+            align: 'center' as const,
+            fixed: 'right' as const,
+            render: (_: unknown, r: PolicyGroup) => {
+              const inUse = (r.words_count ?? 0) + (r.samples_count ?? 0) > 0;
+              return (
+                <Space size={0}>
+                  <Tooltip title={t('common:action.edit')}>
+                    <Button type="text" size="small" icon={<EditOutlined />} onClick={() => setDrawer({ open: true, group: r })} />
+                  </Tooltip>
+                  {inUse ? (
+                    <Tooltip title={t('compliance:groups.deleteDisabled')}>
+                      <Button type="text" size="small" danger disabled icon={<DeleteOutlined />} />
+                    </Tooltip>
+                  ) : (
+                    <Popconfirm
+                      title={t('common:common.confirmDeleteName', { name: r.name })}
+                      okText={t('common:action.delete')}
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => remove.mutate(r.id)}
+                    >
+                      <Tooltip title={t('common:action.delete')}>
+                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                      </Tooltip>
+                    </Popconfirm>
+                  )}
+                </Space>
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   return (
     <div>
       <FilterBar
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, group: null })}>
-            {t('compliance:groups.add')}
-          </Button>
+          canWrite ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setDrawer({ open: true, group: null })}>
+              {t('compliance:groups.add')}
+            </Button>
+          ) : null
         }
       >
         <Input.Search
@@ -269,8 +278,8 @@ export default function PolicyGroupsTab({ groups, loading }: Props) {
             <EmptyState
               title={t('compliance:groups.empty')}
               hint={t('compliance:groups.emptyHint')}
-              actionText={t('compliance:groups.add')}
-              onAction={() => setDrawer({ open: true, group: null })}
+              actionText={canWrite ? t('compliance:groups.add') : undefined}
+              onAction={canWrite ? () => setDrawer({ open: true, group: null }) : undefined}
             />
           ),
         }}

@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"yzapi/internal/model"
 )
@@ -42,6 +44,11 @@ var (
 	ErrRateLimited            = newErr(429, "rate_limited", "Requests per minute limit reached")
 	ErrTokenRateLimited       = newErr(429, "token_rate_limited", "Tokens per minute limit reached")
 	ErrUserDisabled           = newErr(403, "user_disabled", "User account is disabled")
+	ErrUserExpired            = newErr(403, "user_expired", "User account has expired")
+	ErrInsufficientBalance    = newErr(402, "insufficient_balance", "Account balance is exhausted")
+	ErrBalanceUnavailable     = newErr(503, "balance_unavailable", "Prepaid balance ledger is temporarily unavailable")
+	ErrWindow5hQuotaExceeded  = newErr(429, "window_5h_quota_exceeded", "5-hour spending limit reached")
+	ErrWindow24hQuotaExceeded = newErr(429, "window_24h_quota_exceeded", "24-hour spending limit reached")
 	ErrGroupDisabled          = newErr(403, "group_disabled", "User group is disabled")
 	ErrModelNotFound          = newErr(404, "model_not_found", "The requested model does not exist")
 	ErrModelNotAllowed        = newErr(403, "model_not_allowed", "Your group is not allowed to use this model")
@@ -58,6 +65,9 @@ var (
 	ErrEndpointNotFound       = newErr(404, "not_found", "not found")
 	ErrBodyTooLarge           = newErr(413, "request_too_large", "Request body exceeds the configured limit")
 	ErrBadJSON                = newErr(400, "invalid_json", "Request body is not valid JSON")
+	ErrDuplicateJSONKey       = newErr(400, "duplicate_json_key", "Request body contains duplicate JSON keys")
+	ErrRequestTimeout         = newErr(408, "request_timeout", "Timed out reading request body")
+	ErrClientDisconnected     = newErr(499, "client_disconnected", "Client disconnected while reading request body")
 	ErrContentBlocked         = newErr(400, "content_blocked", "Request blocked by content compliance policy")
 	ErrConversionFailed       = newErr(400, "protocol_conversion_failed", "Request could not be converted to a protocol supported by the upstream")
 	ErrMemoryBudget           = newErr(503, "gateway_overloaded", "Gateway request-body memory budget exhausted, try again later")
@@ -112,4 +122,27 @@ func writeErrorProto(w http.ResponseWriter, proto string, e *GatewayError) {
 		}
 	}
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+var (
+	reURL       = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	reBearerKey = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._\-]{8,}`)
+	reSecretKey = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}\b`)
+	reHostPort  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+	reDialHost  = regexp.MustCompile(`(?i)\b(dial tcp|lookup)\s+[^\s:;]+(?::\d+)?`)
+)
+
+// sanitizeUpstreamError removes upstream URLs, hostnames, IPs, and secret-like
+// tokens from error strings before returning them to external callers. Internal
+// logs still keep the raw error for operators.
+func sanitizeUpstreamError(msg string) string {
+	if msg == "" {
+		return msg
+	}
+	s := reURL.ReplaceAllString(msg, "[upstream]")
+	s = reDialHost.ReplaceAllString(s, "$1 [upstream]")
+	s = reHostPort.ReplaceAllString(s, "[redacted]")
+	s = reBearerKey.ReplaceAllString(s, "${1}[redacted]")
+	s = reSecretKey.ReplaceAllString(s, "[redacted]")
+	return strings.TrimSpace(s)
 }

@@ -702,6 +702,7 @@ func (e *StreamError) Error() string { return "upstream error event: " + e.Messa
 func ChatStreamToGemini(r io.Reader, w io.Writer, flush func(), model string) (*Usage, error) {
 	rd := NewSSEReader(r)
 	var usage *Usage
+	var serviceTier string
 	type pendingCall struct{ name, args string }
 	calls := map[int]*pendingCall{}
 	order := []int{}
@@ -755,8 +756,9 @@ func ChatStreamToGemini(r io.Reader, w io.Writer, flush func(), model string) (*
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *Usage `json:"usage"`
-			Error *struct {
+			Usage       *Usage `json:"usage"`
+			ServiceTier string `json:"service_tier"`
+			Error       *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -766,8 +768,17 @@ func ChatStreamToGemini(r io.Reader, w io.Writer, flush func(), model string) (*
 		if chunk.Error != nil {
 			return usage, &StreamError{Message: chunk.Error.Message}
 		}
+		if chunk.ServiceTier != "" {
+			serviceTier = chunk.ServiceTier
+			if usage != nil {
+				usage.ServiceTier = serviceTier
+			}
+		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
+			if serviceTier != "" && usage.ServiceTier == "" {
+				usage.ServiceTier = serviceTier
+			}
 			if err := flushFinish(); err != nil {
 				return usage, err
 			}

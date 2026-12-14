@@ -76,15 +76,19 @@ type Gateway struct {
 	snap     snapshotHolder
 	keys     *keyCache
 	health   *healthTracker
+	sticky   *stickyStore
 	quota    *quotaTracker
+	balance  *balanceTracker
+	windows  *windowTracker
 	gate     *gate
 	groups   *counterMap
 	rates    *rateLimiter
 	apikeys  *counterMap
 	accounts *counterMap
 
-	transport atomic.Pointer[config.SafeTransport]
-	client    atomic.Pointer[http.Client]
+	transport    atomic.Pointer[config.SafeTransport]
+	client       atomic.Pointer[http.Client]
+	proxyClients sync.Map // proxyURL -> *proxyClientEntry
 
 	router  atomic.Pointer[Router]
 	checker atomic.Pointer[Checker]
@@ -137,6 +141,13 @@ type Pricer interface {
 	Cost(provider, model string, prompt, completion, cached, cacheWrite int64) (micros int64, known bool)
 }
 
+// DetailedPricer is an optional extension of Pricer that supports long-TTL cache
+// write pricing, long-context tiered surcharges, and service_tier multipliers.
+type DetailedPricer interface {
+	Pricer
+	CostDetailed(provider, model string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier string) (micros int64, known bool)
+}
+
 // BodySink receives request/response bodies for external audit storage.
 type BodySink interface {
 	Enabled() bool
@@ -149,7 +160,10 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 		cfg: cfg, db: db, cipher: cipher, settings: st, logs: logs,
 		keys:     newKeyCache(db),
 		health:   newHealthTracker(db),
+		sticky:   newStickyStore(),
 		quota:    newQuotaTracker(db),
+		balance:  newBalanceTracker(db),
+		windows:  newWindowTracker(db),
 		groups:   newCounterMap(),
 		rates:    newRateLimiter(),
 		apikeys:  newCounterMap(),
@@ -171,14 +185,14 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 	}
 	perf := st.Get().Performance
 	g.gate = newGate(perf.MaxConcurrency, perf.QueueSize)
-	g.bodyBudget = newBudget(int64(max(perf.MaxBodyMemoryMB, 1)) << 20)
+	g.bodyBudget = newBudget(effectiveBodyMemoryBytes(perf.MaxBodyMemoryMB))
 	g.buildTransport(perf)
 	if err := g.Reload(); err != nil {
 		return nil, err
 	}
 	st.OnApply(func(all settings.All) {
 		g.gate.configure(all.Performance.MaxConcurrency, all.Performance.QueueSize)
-		g.bodyBudget.configure(int64(max(all.Performance.MaxBodyMemoryMB, 1)) << 20)
+		g.bodyBudget.configure(effectiveBodyMemoryBytes(all.Performance.MaxBodyMemoryMB))
 		g.buildTransport(all.Performance)
 		// API-driven settings changes verify this refresh themselves (503 on failure);
 		// the background refresh is logged so a stale snapshot is never silent.
@@ -186,10 +200,26 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 			slog.Error("gateway snapshot reload after settings change failed; previous snapshot stays live", "err", err)
 		}
 	})
-	g.wg.Add(2)
+	g.wg.Add(3)
 	go g.quotaRefresher()
 	go g.reconcileTasks()
+	go g.balanceFlusher()
 	return g, nil
+}
+
+func (g *Gateway) balanceFlusher() {
+	defer g.wg.Done()
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-g.stop:
+			g.balance.flushAll()
+			return
+		case <-t.C:
+			g.balance.flushAll()
+		}
+	}
 }
 
 func (g *Gateway) buildTransport(perf settings.Performance) {
@@ -230,6 +260,68 @@ func (g *Gateway) buildTransport(perf settings.Performance) {
 		// In-flight requests keep their own reference; only idle connections are dropped.
 		old.CloseIdleConnections()
 	}
+	// Reset cached per-account proxy transports so updated timeout settings take effect.
+	g.proxyClients.Range(func(k, v any) bool {
+		if entry, ok := v.(*proxyClientEntry); ok && entry.tr != nil {
+			entry.tr.CloseIdleConnections()
+		}
+		g.proxyClients.Delete(k)
+		return true
+	})
+}
+
+type proxyClientEntry struct {
+	tr     *config.SafeTransport
+	client *http.Client
+}
+
+// clientForProxy returns a cached *http.Client configured with proxyURL (or the
+// default gateway client when proxyURL is empty). Fast path: zero allocations when empty.
+func (g *Gateway) clientForProxy(proxyURL string) *http.Client {
+	if proxyURL == "" {
+		return g.client.Load()
+	}
+	if v, ok := g.proxyClients.Load(proxyURL); ok {
+		return v.(*proxyClientEntry).client
+	}
+	pu, err := url.Parse(proxyURL)
+	if err != nil || pu.Scheme == "" || pu.Host == "" {
+		return g.client.Load()
+	}
+	perf := g.settings.Get().Performance
+	connTimeout := time.Duration(perf.UpstreamConnTimeout) * time.Second
+	if connTimeout <= 0 {
+		connTimeout = 10 * time.Second
+	}
+	tr := &http.Transport{
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: time.Duration(max(perf.RequestTimeoutSec, 30)) * time.Second,
+		ForceAttemptHTTP2:     g.cfg.UpstreamHTTP2,
+		ReadBufferSize:        64 * 1024,
+		WriteBufferSize:       64 * 1024,
+		Proxy:                 http.ProxyURL(pu),
+	}
+	if !g.cfg.UpstreamHTTP2 {
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	}
+	safeTr := config.NewSafeTransport(tr, connTimeout, 30*time.Second, g.cfg.BlockPrivateUpstream)
+	entry := &proxyClientEntry{
+		tr: safeTr,
+		client: &http.Client{
+			Transport:     safeTr,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	actual, loaded := g.proxyClients.LoadOrStore(proxyURL, entry)
+	if loaded {
+		safeTr.CloseIdleConnections()
+		return actual.(*proxyClientEntry).client
+	}
+	return entry.client
 }
 
 // Reload rebuilds the routing snapshot and invalidates caches.
@@ -246,15 +338,26 @@ func (g *Gateway) Reload() error {
 	return nil
 }
 
-func (g *Gateway) InvalidateKeys()          { g.keys.invalidate() }
-func (g *Gateway) ResetHealth(id uint)      { g.health.reset(id) }
-func (g *Gateway) SetRouter(r Router)       { g.router.Store(&r) }
-func (g *Gateway) SetChecker(c Checker)     { g.checker.Store(&c) }
-func (g *Gateway) SetPricer(p Pricer)       { g.pricer.Store(&p) }
-func (g *Gateway) Snapshot() *Snapshot      { return g.snap.get() }
-func (g *Gateway) HTTPClient() *http.Client { return g.client.Load() }
-func (g *Gateway) Cipher() *crypto.Cipher   { return g.cipher }
-func (g *Gateway) GroupUsage(id uint) int64 { return g.quota.usage(id) }
+func (g *Gateway) InvalidateKeys()                                  { g.keys.invalidate() }
+func (g *Gateway) ResetHealth(id uint)                              { g.health.reset(id) }
+func (g *Gateway) RecoverAccountKey(id uint, key string)            { g.health.okKey(id, crypto.HashAPIKey(key)) }
+func (g *Gateway) AccountErrorHistory(id uint) []UpstreamErrorEntry { return g.health.ErrorHistory(id) }
+func (g *Gateway) UserBalanceMicros(userID uint) int64              { return g.balance.balanceOf(userID) }
+func (g *Gateway) LookupUserBalanceMicros(userID uint) (int64, bool) {
+	return g.balance.lookupBalance(userID)
+}
+func (g *Gateway) CreditUserBalance(userID uint, deltaMicros int64) {
+	g.balance.credit(userID, deltaMicros)
+}
+func (g *Gateway) InvalidateUserBalance(userID uint)               { g.balance.invalidate(userID) }
+func (g *Gateway) SetRouter(r Router)                              { g.router.Store(&r) }
+func (g *Gateway) SetChecker(c Checker)                            { g.checker.Store(&c) }
+func (g *Gateway) SetPricer(p Pricer)                              { g.pricer.Store(&p) }
+func (g *Gateway) Snapshot() *Snapshot                             { return g.snap.get() }
+func (g *Gateway) HTTPClient() *http.Client                        { return g.client.Load() }
+func (g *Gateway) HTTPClientForProxy(proxyURL string) *http.Client { return g.clientForProxy(proxyURL) }
+func (g *Gateway) Cipher() *crypto.Cipher                          { return g.cipher }
+func (g *Gateway) GroupUsage(id uint) int64                        { return g.quota.usage(id) }
 
 // MonthUsage is a group's or a user's consumption this month: tokens and billed micros.
 type MonthUsage struct{ Tokens, BillMicros int64 }
@@ -282,6 +385,8 @@ func (g *Gateway) quotaRefresher() {
 		case <-t.C:
 			g.quota.refresh()
 			g.rates.prune(10 * time.Minute)
+			g.sticky.prune()
+			g.balance.pruneSettled()
 		}
 	}
 }

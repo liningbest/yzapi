@@ -30,14 +30,16 @@ func (s *Server) listModels(c *gin.Context) {
 }
 
 type accountIn struct {
-	Name        string   `json:"name"`
-	Provider    string   `json:"provider"`
-	AccountType string   `json:"account_type"`
-	Type        string   `json:"type"`
-	BaseURL     string   `json:"base_url"`
-	APIKey      string   `json:"api_key"`
-	Protocols   []string `json:"protocols"`
-	Mappings    []struct {
+	Name         string   `json:"name"`
+	Provider     string   `json:"provider"`
+	AccountType  string   `json:"account_type"`
+	Type         string   `json:"type"`
+	BaseURL      string   `json:"base_url"`
+	APIKey       string   `json:"api_key"`
+	ExtraAPIKeys []string `json:"extra_api_keys"`
+	ProxyURL     string   `json:"proxy_url"`
+	Protocols    []string `json:"protocols"`
+	Mappings     []struct {
 		RequestModel  string `json:"request_model"`
 		UpstreamModel string `json:"upstream_model"`
 	} `json:"mappings"`
@@ -58,14 +60,89 @@ type accountIn struct {
 	AccountID      uint     `json:"account_id"`
 }
 
+func (s *Server) decryptExtraKeys(enc string) []string {
+	if enc == "" {
+		return nil
+	}
+	dec, err := s.cipher.Decrypt(enc)
+	if err != nil || dec == "" {
+		return nil
+	}
+	var keys []string
+	if json.Unmarshal([]byte(dec), &keys) != nil {
+		return nil
+	}
+	return keys
+}
+
+// redactProxyURL strips userinfo credentials from a proxy URL before exposing it
+// in API responses (so neither admins nor readonly_admin see embedded proxy passwords).
+func redactProxyURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	var b strings.Builder
+	if u.Scheme != "" {
+		b.WriteString(u.Scheme)
+		b.WriteString("://")
+	}
+	b.WriteString("******@")
+	b.WriteString(u.Host)
+	if u.Path != "" {
+		b.WriteString(u.Path)
+	}
+	if u.RawQuery != "" {
+		b.WriteByte('?')
+		b.WriteString(u.RawQuery)
+	}
+	return b.String()
+}
+
+func cleanExtraKeys(keys []string) []string {
+	cleaned := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k = strings.TrimSpace(k); k != "" && k != "******" {
+			cleaned = append(cleaned, k)
+		}
+	}
+	return cleaned
+}
+
+func (s *Server) encryptExtraKeys(keys []string) (string, error) {
+	cleaned := cleanExtraKeys(keys)
+	if len(cleaned) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(cleaned)
+	if err != nil {
+		return "", err
+	}
+	return s.cipher.Encrypt(string(b))
+}
+
 func (s *Server) accountView(a *model.Account) gin.H {
 	key, _ := s.cipher.Decrypt(a.APIKeyEnc)
+	extras := s.decryptExtraKeys(a.APIKeysEnc)
+	maskedExtras := make([]string, 0, len(extras))
+	for _, ek := range extras {
+		maskedExtras = append(maskedExtras, maskKey(ek))
+	}
+	keyCount := len(extras)
+	if key != "" {
+		keyCount++
+	}
 	if a.Mappings == nil {
 		a.Mappings = []model.ModelMapping{}
 	}
 	return gin.H{
 		"id": a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
-		"base_url": a.BaseURL, "has_key": key != "", "api_key_masked": maskKey(key),
+		"base_url": a.BaseURL, "proxy_url": redactProxyURL(a.ProxyURL), "has_key": key != "", "api_key_masked": maskKey(key),
+		"extra_api_keys_masked": maskedExtras, "key_count": keyCount,
 		"protocols": a.Protocols, "mappings": a.Mappings, "test_model": a.TestModel,
 		"priority": a.Priority, "weight": a.Weight, "max_concurrency": a.MaxConcurrency, "passthrough_models": a.PassthroughModels, "endpoints": endpointsView(a.Endpoints), "async_endpoints": endpointsView(a.AsyncEndpoints), "enabled": a.Enabled,
 		"health": a.Health, "cooldown_until": a.CooldownUntil, "last_error": a.LastError,
@@ -143,6 +220,13 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 	}
 	if existing != nil {
 		in.Type = existing.Type
+	}
+	in.ProxyURL = strings.TrimSpace(in.ProxyURL)
+	if in.ProxyURL != "" {
+		pu, err := neturl.Parse(in.ProxyURL)
+		if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5") {
+			return "代理地址格式无效，仅支持 http://、https:// 或 socks5://"
+		}
 	}
 	if in.Type != model.TypeText && in.Type != model.TypeImage && in.Type != model.TypeEmbedding && in.Type != model.TypeCustom {
 		return "协议类型必须为 text / image / embedding / custom"
@@ -317,8 +401,13 @@ func (s *Server) createAccount(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	a := model.Account{Name: in.Name, Provider: in.Provider, AccountType: in.AccountType, Type: in.Type, BaseURL: in.BaseURL,
-		APIKeyEnc: enc, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
+	extraEnc, err := s.encryptExtraKeys(in.ExtraAPIKeys)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	a := model.Account{Name: in.Name, Provider: in.Provider, AccountType: in.AccountType, Type: in.Type, BaseURL: in.BaseURL, ProxyURL: in.ProxyURL,
+		APIKeyEnc: enc, APIKeysEnc: extraEnc, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
 		Endpoints: model.StringList(in.Endpoints), AsyncEndpoints: model.StringList(in.AsyncEndpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
 	for _, m := range in.Mappings {
 		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel})
@@ -353,7 +442,8 @@ func (s *Server) accountCreateRetry(c *gin.Context, in *accountIn) {
 		return
 	}
 	key, _ := s.cipher.Decrypt(dup.APIKeyEnc)
-	if accountMatches(&dup, in, key) {
+	extraKeys := s.decryptExtraKeys(dup.APIKeysEnc)
+	if accountMatches(&dup, in, key, extraKeys) {
 		if !s.reloadRuntimesFor(c, gin.H{"id": dup.ID, "resource": s.accountView(&dup)}, "gateway") {
 			return
 		}
@@ -364,15 +454,20 @@ func (s *Server) accountCreateRetry(c *gin.Context, in *accountIn) {
 }
 
 // accountMatches reports whether a create request would produce exactly the existing
-// account: every effective field, protocols and mappings as sets, key by value.
-func accountMatches(a *model.Account, in *accountIn, key string) bool {
+// account: every effective field, protocols and mappings as sets, keys and proxy by value.
+func accountMatches(a *model.Account, in *accountIn, key string, extraKeys []string) bool {
 	weight := in.Weight
 	if weight == 0 {
 		weight = 1 // column default
 	}
 	if a.Provider != in.Provider || a.AccountType != in.AccountType || a.Type != in.Type || a.BaseURL != in.BaseURL ||
+		strings.TrimSpace(a.ProxyURL) != strings.TrimSpace(in.ProxyURL) ||
 		key != strings.TrimSpace(in.APIKey) || a.TestModel != in.TestModel || a.Priority != in.Priority || a.Weight != weight ||
 		a.MaxConcurrency != in.MaxConcurrency || a.PassthroughModels != in.PassthroughModels || a.Enabled != (in.Enabled == nil || *in.Enabled) || a.Note != in.Note {
+		return false
+	}
+	inExtras := cleanExtraKeys(in.ExtraAPIKeys)
+	if !slices.Equal(extraKeys, inExtras) {
 		return false
 	}
 	set := func(xs []string) map[string]bool {
@@ -436,6 +531,10 @@ func (s *Server) updateAccount(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	// Preserve stored proxy credentials when the UI echoes back the redacted proxy URL.
+	if in.ProxyURL != "" && a.ProxyURL != "" && in.ProxyURL == redactProxyURL(a.ProxyURL) {
+		in.ProxyURL = a.ProxyURL
+	}
 	if msg, err := s.endpointModeConflict(&in, a.ID); err != nil {
 		serverError(c, err)
 		return
@@ -476,11 +575,20 @@ func (s *Server) updateAccount(c *gin.Context) {
 			return
 		}
 	}
+	extraEnc := a.APIKeysEnc
+	if in.ExtraAPIKeys != nil {
+		var eerr error
+		extraEnc, eerr = s.encryptExtraKeys(in.ExtraAPIKeys)
+		if eerr != nil {
+			serverError(c, eerr)
+			return
+		}
+	}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		upd := map[string]any{"name": in.Name, "provider": in.Provider, "account_type": in.AccountType, "base_url": in.BaseURL,
+		upd := map[string]any{"name": in.Name, "provider": in.Provider, "account_type": in.AccountType, "base_url": in.BaseURL, "proxy_url": in.ProxyURL,
 			// A plain []string in an Updates map is rendered by gorm as a SQL row value "(?, ?)"
 			// ("row value misused" on SQLite); StringList serialises to its JSON column form.
-			"api_key_enc": enc, "protocols": model.StringList(in.Protocols), "test_model": in.TestModel, "priority": in.Priority,
+			"api_key_enc": enc, "api_keys_enc": extraEnc, "protocols": model.StringList(in.Protocols), "test_model": in.TestModel, "priority": in.Priority,
 			"weight": in.Weight, "max_concurrency": in.MaxConcurrency, "passthrough_models": in.PassthroughModels, "endpoints": model.StringList(in.Endpoints), "async_endpoints": model.StringList(in.AsyncEndpoints), "note": in.Note}
 		if in.Enabled != nil {
 			upd["enabled"] = *in.Enabled
@@ -605,7 +713,7 @@ func (s *Server) resetAccountHealth(c *gin.Context) {
 // upstreamRequest sends one management-plane call to an upstream. proto selects the auth
 // convention: Anthropic adds anthropic-version, Gemini sends only x-goog-api-key (Google
 // rejects a Bearer API key), everything else gets Bearer plus x-api-key.
-func (s *Server) upstreamRequest(ctx context.Context, method, url, key, proto string, body any) (*http.Response, error) {
+func (s *Server) upstreamRequest(ctx context.Context, method, url, key, proto, proxyURL string, body any) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -628,7 +736,7 @@ func (s *Server) upstreamRequest(ctx context.Context, method, url, key, proto st
 		req.Header.Set("x-api-key", key)
 	}
 	req.Header.Set("User-Agent", "yzapi-gateway/1.0")
-	return s.gw.HTTPClient().Do(req)
+	return s.gw.HTTPClientForProxy(strings.TrimSpace(proxyURL)).Do(req)
 }
 
 func (s *Server) discoverModels(c *gin.Context) {
@@ -637,6 +745,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 		AccountType string   `json:"account_type"`
 		Protocols   []string `json:"protocols"`
 		BaseURL     string   `json:"base_url"`
+		ProxyURL    string   `json:"proxy_url"`
 		APIKey      string   `json:"api_key"`
 		AccountID   uint     `json:"account_id"`
 	}
@@ -644,23 +753,29 @@ func (s *Server) discoverModels(c *gin.Context) {
 		badRequest(c, "invalid body")
 		return
 	}
+	proxyURL := strings.TrimSpace(in.ProxyURL)
 	key := strings.TrimSpace(in.APIKey)
-	if (key == "" || key == "******") && in.AccountID > 0 {
+	if in.AccountID > 0 {
 		var a model.Account
 		if err := s.db.First(&a, in.AccountID).Error; err == nil {
-			storedBase := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
-			reqBase := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
-			if reqBase != "" && reqBase != storedBase {
-				badRequest(c, "使用已存密钥拉取模型时不能更改服务地址，请重新填写 API Key")
-				return
+			if proxyURL == "" || (a.ProxyURL != "" && proxyURL == redactProxyURL(a.ProxyURL)) {
+				proxyURL = a.ProxyURL
 			}
-			var derr error
-			key, derr = s.cipher.Decrypt(a.APIKeyEnc)
-			if derr != nil {
-				serverError(c, fmt.Errorf("decrypt account key: %w", derr))
-				return
+			if key == "" || key == "******" {
+				storedBase := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/")
+				reqBase := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+				if reqBase != "" && reqBase != storedBase {
+					badRequest(c, "使用已存密钥拉取模型时不能更改服务地址，请重新填写 API Key")
+					return
+				}
+				var derr error
+				key, derr = s.cipher.Decrypt(a.APIKeyEnc)
+				if derr != nil {
+					serverError(c, fmt.Errorf("decrypt account key: %w", derr))
+					return
+				}
+				in.BaseURL = storedBase
 			}
-			in.BaseURL = storedBase
 		}
 	}
 	base := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
@@ -686,7 +801,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 	case geminiEndpoint(in.Provider, in.AccountType, in.Protocols):
 		discoverProto = model.ProtoGemini
 	}
-	resp, err := s.upstreamRequest(ctx, http.MethodGet, base+"/models", key, discoverProto, nil)
+	resp, err := s.upstreamRequest(ctx, http.MethodGet, base+"/models", key, discoverProto, proxyURL, nil)
 	if err != nil {
 		fail(c, 502, "discover_failed", "请求失败: "+err.Error())
 		return
@@ -753,7 +868,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 	if discoverProbe != "" && len(models) > 0 {
 		pctx, pcancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 		defer pcancel()
-		c.JSON(200, gin.H{"models": models, "status": s.probeActivation(pctx, base+discoverProbe, key, models)})
+		c.JSON(200, gin.H{"models": models, "status": s.probeActivation(pctx, base+discoverProbe, key, proxyURL, models)})
 		return
 	}
 	c.JSON(200, gin.H{"models": models})
@@ -770,7 +885,7 @@ const (
 // probeActivation POSTs an empty-content create body for each model (at most 8 at a
 // time) and classifies the refusal. The body is invalid for every model, so no task
 // is ever created; only the order of the upstream's checks is used.
-func (s *Server) probeActivation(ctx context.Context, url, key string, models []string) map[string]string {
+func (s *Server) probeActivation(ctx context.Context, url, key, proxyURL string, models []string) map[string]string {
 	out := make(map[string]string, len(models))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -781,7 +896,7 @@ func (s *Server) probeActivation(ctx context.Context, url, key string, models []
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			st, _, _ := s.probeTaskModel(ctx, url, key, m)
+			st, _, _ := s.probeTaskModel(ctx, url, key, proxyURL, m)
 			mu.Lock()
 			out[m] = st
 			mu.Unlock()
@@ -793,9 +908,9 @@ func (s *Server) probeActivation(ctx context.Context, url, key string, models []
 
 // probeTaskModel sends the empty-content create body for one model and returns its
 // activation state, the round-trip latency and the upstream's explanation.
-func (s *Server) probeTaskModel(ctx context.Context, url, key, model string) (state string, latencyMs int64, detail string) {
+func (s *Server) probeTaskModel(ctx context.Context, url, key, proxyURL, model string) (state string, latencyMs int64, detail string) {
 	t0 := time.Now()
-	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, "", map[string]any{"model": model, "content": []any{}})
+	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, "", proxyURL, map[string]any{"model": model, "content": []any{}})
 	if err != nil {
 		return activationUnknown, 0, err.Error()
 	}
@@ -868,7 +983,7 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (o
 		// Asynchronous-task presets with a free probe (Volcengine Ark) get a real check:
 		// an empty-content create that the upstream refuses before creating anything.
 		if p, found := provider.Get(in.Provider); found && p.DiscoverProbe != "" {
-			st, lat, detail := s.probeTaskModel(ctx, base+p.DiscoverProbe, key, testModel)
+			st, lat, detail := s.probeTaskModel(ctx, base+p.DiscoverProbe, key, in.ProxyURL, testModel)
 			switch st {
 			case activationOpen:
 				return true, lat, "已开通，接口可达", false
@@ -906,7 +1021,7 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (o
 		return false, 0, "账号没有可探测的协议", false
 	}
 	t0 := time.Now()
-	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, proto, body)
+	resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, proto, in.ProxyURL, body)
 	if err != nil {
 		return false, 0, err.Error(), false
 	}
@@ -945,6 +1060,9 @@ func (s *Server) testAccount(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	if existing != nil && existing.ProxyURL != "" && in.ProxyURL == redactProxyURL(existing.ProxyURL) {
+		in.ProxyURL = existing.ProxyURL
+	}
 	key := strings.TrimSpace(in.APIKey)
 	if (key == "" || key == "******") && existing != nil {
 		if strings.TrimRight(strings.TrimSpace(in.BaseURL), "/") != strings.TrimRight(strings.TrimSpace(existing.BaseURL), "/") {
@@ -973,14 +1091,36 @@ func truncateStr(s string, n int) string {
 	return s
 }
 
-// testAccountModel probes one upstream model through a stored account.
+// accountErrors returns recent upstream error history for one account.
+func (s *Server) accountErrors(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		return
+	}
+	var count int64
+	if err := s.db.Model(&model.Account{}).Where("id = ?", id).Count(&count).Error; err != nil || count == 0 {
+		notFound(c)
+		return
+	}
+	items := s.gw.AccountErrorHistory(id)
+	if items == nil {
+		items = []gateway.UpstreamErrorEntry{}
+	}
+	c.JSON(200, gin.H{"items": items})
+}
+
+// testAccountModel probes one upstream model through a stored account,
+// optionally selecting a specific wire protocol and pooled API key index.
+// On success, any cooldown on the tested key/account is cleared.
 func (s *Server) testAccountModel(c *gin.Context) {
 	id, ok := idParam(c)
 	if !ok {
 		return
 	}
 	var in struct {
-		Model string `json:"model"`
+		Model    string `json:"model"`
+		Protocol string `json:"protocol"`
+		KeyIndex int    `json:"key_index"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil || strings.TrimSpace(in.Model) == "" {
 		badRequest(c, "model 不能为空")
@@ -991,14 +1131,31 @@ func (s *Server) testAccountModel(c *gin.Context) {
 		notFound(c)
 		return
 	}
-	key, derr := s.cipher.Decrypt(a.APIKeyEnc)
+	primaryKey, derr := s.cipher.Decrypt(a.APIKeyEnc)
 	if derr != nil {
 		serverError(c, fmt.Errorf("decrypt account key: %w", derr))
 		return
 	}
-	probe := &accountIn{Provider: a.Provider, Type: a.Type, BaseURL: a.BaseURL, Protocols: a.Protocols, TestModel: strings.TrimSpace(in.Model)}
+	allKeys := []string{primaryKey}
+	allKeys = append(allKeys, s.decryptExtraKeys(a.APIKeysEnc)...)
+	if in.KeyIndex < 0 || in.KeyIndex >= len(allKeys) {
+		badRequest(c, "key_index 超出范围")
+		return
+	}
+	key := allKeys[in.KeyIndex]
+	protos := []string(a.Protocols)
+	if p := strings.TrimSpace(in.Protocol); p != "" {
+		protos = []string{p}
+	}
+	probe := &accountIn{Provider: a.Provider, Type: a.Type, BaseURL: a.BaseURL, ProxyURL: a.ProxyURL, Protocols: protos, TestModel: strings.TrimSpace(in.Model)}
 	ok2, lat, msg, skipped := s.probeAccount(c.Request.Context(), probe, key)
-	c.JSON(200, gin.H{"ok": ok2, "latency_ms": lat, "message": msg, "model": in.Model, "skipped": skipped})
+	if ok2 && !skipped {
+		s.gw.RecoverAccountKey(id, key)
+		if in.KeyIndex == 0 {
+			s.gw.ResetHealth(id)
+		}
+	}
+	c.JSON(200, gin.H{"ok": ok2, "latency_ms": lat, "message": msg, "model": in.Model, "protocol": in.Protocol, "key_index": in.KeyIndex, "skipped": skipped})
 }
 
 // updateAccountMappings replaces the model mappings of an account.
@@ -1159,7 +1316,7 @@ func (s *Server) cacheCheckAccount(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 		defer cancel()
 		t0 := time.Now()
-		resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, proto, body)
+		resp, err := s.upstreamRequest(ctx, http.MethodPost, url, key, proto, a.ProxyURL, body)
 		if err != nil {
 			return cacheUsage{}, err.Error()
 		}

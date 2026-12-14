@@ -49,6 +49,7 @@ type ChatRequest struct {
 	User                string                     `json:"user,omitempty"`
 	ResponseFormat      json.RawMessage            `json:"response_format,omitempty"`
 	ReasoningEffort     string                     `json:"reasoning_effort,omitempty"`
+	CacheControl        json.RawMessage            `json:"cache_control,omitempty"`
 	Extra               map[string]json.RawMessage `json:"-"`
 }
 
@@ -69,15 +70,20 @@ type Usage struct {
 	// CacheWriteTokens is the part of PromptTokens written into a prompt cache (Anthropic
 	// cache_creation_input_tokens); billed at its own rate, never sent to clients.
 	CacheWriteTokens int `json:"-"`
+	// CacheWriteLongTokens is the subset of CacheWriteTokens written with long TTL (e.g. 1h/12h).
+	CacheWriteLongTokens int `json:"-"`
+	// ServiceTier records the effective billing tier reported by upstream (e.g. fast, ultrafast, flex).
+	ServiceTier string `json:"-"`
 }
 
 type ChatResponse struct {
-	ID      string       `json:"id"`
-	Object  string       `json:"object"`
-	Created int64        `json:"created"`
-	Model   string       `json:"model"`
-	Choices []ChatChoice `json:"choices"`
-	Usage   *Usage       `json:"usage,omitempty"`
+	ID          string       `json:"id"`
+	Object      string       `json:"object"`
+	Created     int64        `json:"created"`
+	Model       string       `json:"model"`
+	ServiceTier string       `json:"service_tier,omitempty"`
+	Choices     []ChatChoice `json:"choices"`
+	Usage       *Usage       `json:"usage,omitempty"`
 }
 
 // ---- Anthropic Messages ----
@@ -132,13 +138,21 @@ type AnthropicRequest struct {
 	ToolChoice    json.RawMessage    `json:"tool_choice,omitempty"`
 	Metadata      json.RawMessage    `json:"metadata,omitempty"`
 	Thinking      json.RawMessage    `json:"thinking,omitempty"`
+	CacheControl  json.RawMessage    `json:"cache_control,omitempty"`
+}
+
+type AnthropicCacheCreation struct {
+	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens,omitempty"`
+	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens,omitempty"`
 }
 
 type AnthropicUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	InputTokens              int                     `json:"input_tokens"`
+	OutputTokens             int                     `json:"output_tokens"`
+	CacheCreationInputTokens int                     `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int                     `json:"cache_read_input_tokens,omitempty"`
+	CacheCreation            *AnthropicCacheCreation `json:"cache_creation,omitempty"`
+	ServiceTier              string                  `json:"service_tier,omitempty"`
 }
 
 type AnthropicResponse struct {

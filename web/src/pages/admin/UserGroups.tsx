@@ -25,6 +25,7 @@ import { useTableQuery } from '@/hooks/useTableQuery';
 import type { UserGroup, UserGroupInput } from '@/types';
 import { PRIMARY, SEMANTIC } from '@/utils/constants';
 import { useSiteStore } from '@/stores/site';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { QUOTA_UNITS, formatMoney, formatNumber, formatTokens, joinQuota, splitQuota } from '@/utils/format';
 
 interface Filters {
@@ -44,6 +45,8 @@ interface FormValues {
   note?: string;
   billing_factor: number;
   money_quota: number;
+  max_reasoning_effort?: string;
+  reasoning_effort_action?: string;
 }
 
 const DEFAULT_VALUES: FormValues = {
@@ -59,6 +62,8 @@ const DEFAULT_VALUES: FormValues = {
   note: '',
   billing_factor: 1,
   money_quota: 0,
+  max_reasoning_effort: '',
+  reasoning_effort_action: 'downgrade',
 };
 
 function toFormValues(g: UserGroup): FormValues {
@@ -76,6 +81,8 @@ function toFormValues(g: UserGroup): FormValues {
     note: g.note,
     billing_factor: g.billing_factor ?? 1,
     money_quota: g.money_quota ?? 0,
+    max_reasoning_effort: g.max_reasoning_effort ?? '',
+    reasoning_effort_action: g.reasoning_effort_action || 'downgrade',
   };
 }
 
@@ -89,6 +96,7 @@ function quotaColor(used: number, quota: number): string {
 
 export default function UserGroups() {
   const { t } = useTranslation(['userGroups', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { params, pagination, setFilters } = useTableQuery<Filters>({});
@@ -173,6 +181,8 @@ export default function UserGroups() {
       note: v.note?.trim() ?? '',
       billing_factor: v.billing_factor ?? 1,
       money_quota: v.money_quota ?? 0,
+      max_reasoning_effort: v.max_reasoning_effort ?? '',
+      reasoning_effort_action: v.reasoning_effort_action || 'downgrade',
     };
     if (drawer.record) updateMut.mutate({ id: drawer.record.id, body });
     else createMut.mutate(body);
@@ -282,7 +292,7 @@ export default function UserGroups() {
           <Switch
             size="small"
             checked={v}
-            disabled={r.is_default}
+            disabled={r.is_default || !canWrite}
             loading={enabledMut.isPending && enabledMut.variables?.id === r.id}
             onChange={(checked) => enabledMut.mutate({ id: r.id, enabled: checked })}
           />
@@ -290,40 +300,44 @@ export default function UserGroups() {
         return r.is_default ? <Tooltip title={t('common:error.is_default')}>{node}</Tooltip> : node;
       },
     },
-    {
-      title: t('common:common.actions'),
-      key: 'actions',
-      width: 90,
-      fixed: 'right',
-      render: (_, r) => {
-        const deleteDisabled = r.is_default || r.members_count > 0;
-        const tip = r.is_default
-          ? t('common:error.is_default')
-          : r.members_count > 0
-            ? t('common:error.has_members')
-            : t('common:action.delete');
-        return (
-          <Space size={0}>
-            <Tooltip title={t('common:action.edit')}>
-              <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-            </Tooltip>
-            <Tooltip title={tip}>
-              {deleteDisabled ? (
-                <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled />
-              ) : (
-                <Popconfirm
-                  title={t('common:common.confirmDeleteName', { name: r.name })}
-                  okButtonProps={{ danger: true }}
-                  onConfirm={() => removeMut.mutate(r.id)}
-                >
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                </Popconfirm>
-              )}
-            </Tooltip>
-          </Space>
-        );
-      },
-    },
+    ...(canWrite
+      ? [
+          {
+            title: t('common:common.actions'),
+            key: 'actions',
+            width: 90,
+            fixed: 'right' as const,
+            render: (_: unknown, r: UserGroup) => {
+              const deleteDisabled = r.is_default || r.members_count > 0;
+              const tip = r.is_default
+                ? t('common:error.is_default')
+                : r.members_count > 0
+                  ? t('common:error.has_members')
+                  : t('common:action.delete');
+              return (
+                <Space size={0}>
+                  <Tooltip title={t('common:action.edit')}>
+                    <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+                  </Tooltip>
+                  <Tooltip title={tip}>
+                    {deleteDisabled ? (
+                      <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled />
+                    ) : (
+                      <Popconfirm
+                        title={t('common:common.confirmDeleteName', { name: r.name })}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => removeMut.mutate(r.id)}
+                      >
+                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    )}
+                  </Tooltip>
+                </Space>
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   const editing = drawer.record;
@@ -334,9 +348,11 @@ export default function UserGroups() {
         title={t('userGroups:title')}
         subtitle={t('userGroups:subtitle')}
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            {t('userGroups:add')}
-          </Button>
+          canWrite ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              {t('userGroups:add')}
+            </Button>
+          ) : null
         }
       />
       <Card className="yz-card">
@@ -456,6 +472,36 @@ export default function UserGroups() {
             rules={[{ required: true, message: t('common:common.required') }]}
           >
             <InputNumber min={0.01} max={100} step={0.1} precision={4} style={{ width: '100%' }} addonBefore="×" />
+          </Form.Item>
+          <Form.Item
+            name="max_reasoning_effort"
+            label={t('common:adminExt.maxEffort')}
+            extra={t('common:adminExt.maxEffortExtra')}
+          >
+            <Select
+              options={[
+                { value: '', label: t('common:adminExt.effortUnlimited') },
+                { value: 'none', label: 'none' },
+                { value: 'minimal', label: 'minimal' },
+                { value: 'low', label: 'low' },
+                { value: 'medium', label: 'medium' },
+                { value: 'high', label: 'high' },
+                { value: 'xhigh', label: 'xhigh' },
+                { value: 'max', label: 'max' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="reasoning_effort_action"
+            label={t('common:adminExt.effortAction')}
+            extra={t('common:adminExt.effortActionExtra')}
+          >
+            <Select
+              options={[
+                { value: 'downgrade', label: t('common:adminExt.effortDowngrade') },
+                { value: 'reject', label: t('common:adminExt.effortReject') },
+              ]}
+            />
           </Form.Item>
           <Form.Item
             name="model_group_ids"

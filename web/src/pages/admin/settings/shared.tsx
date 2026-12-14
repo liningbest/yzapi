@@ -4,6 +4,7 @@ import type { FormInstance } from 'antd';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useSiteStore } from '@/stores/site';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import type { ReactNode } from 'react';
 
 export const SETTINGS_KEY = ['settings'] as const;
@@ -40,6 +41,8 @@ interface SaveBarProps {
 /** Primary save button (submits the enclosing form) with optional extra actions. */
 export function SaveBar({ loading, extra, disabled }: SaveBarProps) {
   const { t } = useTranslation('common');
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
+  if (!canWrite) return null;
   return (
     <div style={{ marginTop: 8, paddingTop: 16, borderTop: '1px solid var(--yz-border)' }}>
       <Space wrap>

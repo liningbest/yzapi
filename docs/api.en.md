@@ -218,3 +218,37 @@ Metering reliability (stated conditionally, with no unconditional promises):
 - `GET /api/user/usage?api_key_id=&model=&api_type=&range=&from=&to=&group_by=` → same structure as the admin usage response (only by_model / by_api_key / by_provider)
 - `GET /api/user/logs?api_key_id=&model=&result=&range=&q=&page=` → same as the call-log object (redacted, without account information)
 - `GET /api/user/group` → `{id,name,max_concurrency,key_max_concurrency,token_quota,tokens_used_month,money_quota,money_used_month,user_token_quota,user_tokens_used_month,user_money_quota,user_money_used_month,currency,model_groups:[{id,name,models[]}]}` (amounts are billed amounts in the display currency; `user_*` are the caller's own limits and usage this month)
+- `GET /api/user/balance` → `{balance_enabled, balance, balance_micros, currency}` (current prepaid balance; returns `503 balance_unavailable` when the balance ledger cannot be read)
+- `POST /api/user/redeem {code}` → `{credited, balance?, currency, balance_unavailable?}` (redeem a prepaid voucher; one use per code per user; returns `balance_unavailable:true` without stale `balance` if the credit committed while the ledger is temporarily unreadable)
+- `GET /api/user/announcements` → `{items:[{id,title,content,level,group_id,enabled,pinned,created_at}]}` (enabled announcements visible to the user)
+
+## Public Operation, Auth Extensions & Governance
+
+### Self-Registration, OAuth2 / OIDC SSO & TOTP MFA
+- `POST /api/auth/register {username, email?, password, invite_code?}` → `{token, user}`: active only when `operation.public_mode && operation.allow_registration` are enabled; enforces email blacklist (normalizing Gmail dots and `+tag`), DB partial unique index on `canonical_email` (while preserving the raw email in `email`), invite codes, and optional initial balance (email is required when `initial_balance_micros > 0`).
+- `GET /api/auth/oauth/start` / `GET /api/auth/oauth/callback`: generic OAuth2 / OIDC login (GitHub, Google, Enterprise SSO) with HMAC-signed state + HttpOnly cookie; auto-provisions new users only when `operation.allow_registration` is enabled (unknown users receive 403 `registration_disabled` otherwise); users with MFA enabled are redirected to `/login#mfa_token=...` instead of receiving a full session immediately.
+- `POST /api/auth/oauth/mfa {mfa_token, totp_code}` → `{token, user}`: completes OAuth login for MFA-enabled accounts.
+- `POST /api/auth/totp/setup` → `{secret, otpauth_uri}`: generates a pending TOTP secret stored in `totp_pending_secret_enc` (never overwrites an active secret; returns 400 `totp_already_enabled` when MFA is already enabled).
+- `POST /api/auth/totp/enable {code}` → `{totp_enabled:true}`: verifies a 6-digit code and atomically promotes the pending secret.
+- `POST /api/auth/totp/disable {code?, password?}` → `{totp_enabled:false, token}`: disables MFA after verifying TOTP code or current password and bumps `session_version`.
+- MFA hardening: failed `totp_code` attempts increment `failed_logins` and lock the account (423) at the failure threshold; each accepted 30-second step is single-use to prevent replay within the 90s skew window.
+
+### Read-Only Administrator (`readonly_admin`)
+- `role:"readonly_admin"` may access non-sensitive admin `GET` endpoints only; write methods return 403 `read_only_admin`.
+- Sensitive read endpoints (`/api/admin/backups*` and `GET /api/admin/logs/:id/body`) return 403 for `readonly_admin`; embedded credentials in account `proxy_url` are redacted in API views.
+
+### Account Pool, Logs, Precision Pricing & Effort Caps
+- Accounts: `extra_api_keys` (multi-key round-robin with independent per-key hash cooldown; pass `[]` to clear) and `proxy_url` (per-account `http/https/socks5` proxy applied across data-plane calls, async task polls, model discovery, and connection probes); `GET /api/admin/accounts/:id/errors` and `POST /api/admin/accounts/:id/test-model {model, protocol?, key_index?}`.
+- Call logs: adds `client_ip`, `api_key_id`, `sort` (`id_desc|created_asc|latency_desc|tokens_desc|cost_desc`) filters, and `GET /api/admin/logs/:id/body` (full admin only; fetches archived request/response bodies from Elasticsearch).
+- Precision pricing: `ModelPrice` adds `cache_write_1h_per_m`, `long_context_threshold`, `long_context_multiplier`, `fast_multiplier`, `ultrafast_multiplier`, and `flex_multiplier` (`service_tier` and 1h cache writes are preserved across protocol conversions).
+- Reasoning effort cap: `max_reasoning_effort` (`none|minimal|low|medium|high|xhigh|max|persistent`) and `reasoning_effort_action` (`downgrade|reject`) on user groups, covering OpenAI `reasoning_effort` / `reasoning.effort`, Anthropic `output_config.effort` / `thinking.budget_tokens` / `thinking.type:"adaptive"`, and Gemini `generationConfig.thinkingConfig`.
+- Performance & HA (`PUT /api/admin/settings/performance`): adds `sse_keepalive_sec`, `retry_backoff_ms`, `disable_upstream_retry`, `upstream_gzip_hosts`, and `upstream_gzip_min_kb`.
+
+### Operation Settings, Balance & Announcements
+- `PUT /api/admin/settings/operation`: configures `public_mode`, `allow_registration`, `require_invite_code`, `balance_enabled`, `initial_balance_micros`, `window_5h_money_micros`, `window_24h_money_micros`, `default_group_id`, `email_blacklist`, and OAuth2/OIDC settings.
+- `POST /api/admin/users/:id/balance {amount}`: adjust a user's prepaid balance (display currency); returns HTTP 200 `{user_id, adjusted:true, balance_unavailable:true}` (without stale `balance`) if the DB update committed while the ledger is temporarily unreadable.
+- Prepaid admission errors: exhausted balance returns `402 insufficient_balance`; unreadable balance ledger fails closed with `503 balance_unavailable`.
+- Redemption codes `/api/admin/redemption-codes`: `GET`, `POST {count, amount, max_uses, expires_at?, note?}`, `DELETE /:id`.
+- Invite codes `/api/admin/invite-codes`: `GET`, `POST {code?, max_uses, expires_at?, note?}`, `DELETE /:id`.
+- Announcements `/api/admin/announcements`: `GET`, `POST {title, content, level, group_id?, enabled?, pinned?}`, `PUT /:id`, `DELETE /:id`.
+- **Persistence & multi-instance notes**: prepaid debit intent is persisted synchronously to the local call journal (`data/journal/calls.jsonl`, `call_logs.prepaid_debit=true`) before request completion, then batch-inserted into the idempotent `balance_debits` ledger (unique by `request_id`) and settled atomically into `users.balance_micros`. Even across `SIGKILL` or transient DB write errors, startup journal replay recovers any unsettled `prepaid_debit` call logs and applies each debit exactly once (sharing `logstore`'s OS page-cache durability boundary; settled `balance_debits` rows older than 7 days are pruned automatically). Trailing 5h / 24h windows hydrate from the last 24h of `call_logs` on startup. Admission checks allow requests while balance > 0, so parallel bursts by one user can slightly overshoot on the last in-flight calls; across multiple instances sharing one DB, in-memory balance caches and window trackers are per-process, so sticky routing by user or single-instance deployment is recommended when strict prepaid enforcement is required.

@@ -1,6 +1,6 @@
 // Shared TypeScript types mirroring docs/api.md
 
-export type Role = 'admin' | 'user';
+export type Role = 'admin' | 'readonly_admin' | 'user';
 export type ModelType = 'text' | 'image' | 'embedding' | 'custom';
 export type Protocol =
   | 'openai-completions'
@@ -40,12 +40,19 @@ export interface RangeParams {
 export interface User {
   id: number;
   username: string;
+  email?: string;
   role: Role;
   group_id: number;
   group_name: string;
   enabled: boolean;
   locked: boolean;
   must_change_password: boolean;
+  totp_enabled?: boolean;
+  oauth_provider?: string;
+  expires_at?: string | null;
+  balance?: number;
+  balance_micros?: number;
+  balance_unavailable?: boolean;
   note: string;
   last_login_at: string | null;
   created_at: string;
@@ -61,6 +68,12 @@ export interface PublicInfo {
   version: string;
   base_url: string;
   currency?: string;
+  public_mode?: boolean;
+  allow_registration?: boolean;
+  require_invite_code?: boolean;
+  oauth_enabled?: boolean;
+  oauth_provider_name?: string;
+  balance_enabled?: boolean;
 }
 
 // ---------- Overview ----------
@@ -169,8 +182,11 @@ export interface Account {
   account_type: string;
   type: ModelType;
   base_url: string;
+  proxy_url?: string;
   has_key: boolean;
   api_key_masked: string;
+  extra_api_keys_masked?: string[];
+  key_count?: number;
   protocols: Protocol[];
   mappings: ModelMapping[];
   test_model: string;
@@ -198,7 +214,9 @@ export interface AccountInput {
   account_type?: string;
   type: ModelType;
   base_url: string;
+  proxy_url?: string;
   api_key?: string;
+  extra_api_keys?: string[];
   protocols: Protocol[];
   mappings: ModelMapping[];
   test_model?: string;
@@ -231,6 +249,7 @@ export interface DiscoverInput {
   account_type?: string;
   protocols?: string[];
   base_url: string;
+  proxy_url?: string;
   api_key?: string;
   account_id?: number;
 }
@@ -294,15 +313,20 @@ export interface UserListParams extends PageParams {
 
 export interface UserCreateInput extends UserBillingInput {
   username: string;
+  email?: string;
   password: string;
   group_id: number;
   role: Role;
+  expires_at?: string | null;
   note?: string;
 }
 
 export interface UserUpdateInput extends UserBillingInput {
+  email?: string;
   group_id: number;
   role: Role;
+  expires_at?: string | null;
+  clear_expires_at?: boolean;
   note?: string;
 }
 
@@ -327,6 +351,8 @@ export interface UserGroup {
   /** Monthly billed-amount cap in the display currency (0 = none). */
   money_quota: number;
   money_used_month: number;
+  max_reasoning_effort?: string;
+  reasoning_effort_action?: string;
   created_at: string;
 }
 
@@ -342,6 +368,8 @@ export interface UserGroupInput {
   note?: string;
   billing_factor: number;
   money_quota: number;
+  max_reasoning_effort?: string;
+  reasoning_effort_action?: string;
 }
 
 // ---------- Smart route ----------
@@ -637,17 +665,32 @@ export interface LogListParams extends PageParams, RangeParams {
   user_id?: number;
   group_id?: number;
   account_id?: number;
+  api_key_id?: number;
   provider?: string;
   api_type?: string;
   result?: LogResult;
   status_code?: number;
   model?: string;
+  client?: string;
+  client_ip?: string;
+  sort?: string;
   q?: string;
+}
+
+export interface LogBodyResponse {
+  available: boolean;
+  request_body?: string;
+  response_body?: string;
+  request_truncated?: boolean;
+  response_truncated?: boolean;
+  error?: string;
 }
 
 export interface LogFilters {
   users: { id: number; username: string }[];
   accounts: { id: number; name: string; provider: string }[];
+  groups?: { id: number; name: string }[];
+  api_keys?: { id: number; user_id: number; name: string; prefix: string; suffix: string }[];
   clients?: string[];
   providers: string[];
   models: string[];
@@ -740,6 +783,11 @@ export interface PerformanceSettings {
   vector_max_concurrency: number;
   vector_timeout_sec: number;
   max_inflight_async_tasks_per_user: number;
+  sse_keepalive_sec?: number;
+  disable_upstream_retry?: boolean;
+  retry_backoff_ms?: number;
+  upstream_gzip_hosts?: string;
+  upstream_gzip_min_kb?: number;
 }
 
 export interface VectorSettings {
@@ -807,6 +855,12 @@ export interface ModelPrice {
   output_per_m: number;
   cached_input_per_m: number;
   cache_write_per_m: number;
+  cache_write_1h_per_m?: number;
+  long_context_threshold?: number;
+  long_context_multiplier?: number;
+  fast_multiplier?: number;
+  ultrafast_multiplier?: number;
+  flex_multiplier?: number;
   currency: 'USD' | 'CNY';
   builtin: boolean;
   enabled: boolean;
@@ -892,6 +946,72 @@ export interface BackupList {
   unsupported_reason?: string;
 }
 
+export interface OperationSettings {
+  public_mode: boolean;
+  allow_registration: boolean;
+  require_invite_code: boolean;
+  default_group_id: number;
+  initial_balance_micros: number;
+  balance_enabled: boolean;
+  email_blacklist: string;
+  window_5h_money_micros: number;
+  window_24h_money_micros: number;
+  oauth_enabled: boolean;
+  oauth_provider_name: string;
+  oauth_client_id: string;
+  oauth_client_secret: string;
+  oauth_auth_url: string;
+  oauth_token_url: string;
+  oauth_userinfo_url: string;
+  oauth_scopes: string;
+  oauth_redirect_url: string;
+}
+
+export interface RedemptionCodeItem {
+  id: number;
+  prefix: string;
+  amount: number;
+  amount_micros: number;
+  max_uses: number;
+  used_count: number;
+  expires_at: string | null;
+  enabled: boolean;
+  note: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface InviteCodeItem {
+  id: number;
+  code: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: string | null;
+  enabled: boolean;
+  note: string;
+  created_at: string;
+}
+
+export interface AnnouncementItem {
+  id: number;
+  title: string;
+  content: string;
+  level: 'info' | 'success' | 'warning';
+  group_id: number;
+  enabled: boolean;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AccountErrorEntry {
+  at: string;
+  model?: string;
+  status_code?: number;
+  scope: string;
+  message: string;
+}
+
 export interface AllSettings {
   backup: BackupSettings;
   pricing: PricingSettings;
@@ -901,6 +1021,7 @@ export interface AllSettings {
   smart_route: SmartRouteSettings;
   compliance: ComplianceSettings;
   elasticsearch: ElasticsearchSettings;
+  operation?: OperationSettings;
 }
 
 export interface VectorTestResult {

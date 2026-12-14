@@ -1,4 +1,4 @@
-import { Col, Form, InputNumber, Row, Typography } from 'antd';
+import { Col, Divider, Form, Input, InputNumber, Row, Switch, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { settingsApi } from '@/api';
 import type { PerformanceSettings } from '@/types';
@@ -8,7 +8,7 @@ interface Props {
   data?: PerformanceSettings;
 }
 
-type Unit = 'seconds' | 'kib' | 'mib' | 'count' | 'times';
+type Unit = 'seconds' | 'kib' | 'mib' | 'count' | 'times' | 'ms';
 
 interface FieldDef {
   name: keyof PerformanceSettings;
@@ -27,7 +27,7 @@ const FIELDS: FieldDef[] = [
   { name: 'cooldown_sec', min: 0, max: 86400, unit: 'seconds' },
   { name: 'max_retries', min: 0, max: 20, unit: 'times' },
   { name: 'upstream_connect_timeout_sec', min: 1, max: 300, unit: 'seconds' },
-  { name: 'max_body_memory_mb', min: 16, max: 65536, unit: 'mib' },
+  { name: 'max_body_memory_mb', min: 0, max: 65536, unit: 'mib' },
   { name: 'vector_max_concurrency', min: 1, max: 1024, unit: 'count' },
   { name: 'vector_timeout_sec', min: 1, max: 300, unit: 'seconds' },
   { name: 'max_inflight_async_tasks_per_user', min: 0, max: 100000, unit: 'count' },
@@ -47,6 +47,8 @@ export default function PerformanceTab({ data }: Props) {
         return 'KiB';
       case 'mib':
         return 'MiB';
+      case 'ms':
+        return 'ms';
       case 'times':
         return t('settings:unit.times');
       default:
@@ -70,7 +72,11 @@ export default function PerformanceTab({ data }: Props) {
             <Form.Item
               name={f.name}
               label={t(`settings:performance.${f.name}.label`)}
-              extra={t(`settings:performance.${f.name}.extra`)}
+              extra={
+                f.name === 'max_body_memory_mb'
+                  ? `${t(`settings:performance.${f.name}.extra`)} (0 = Auto cgroup/RAM)`
+                  : t(`settings:performance.${f.name}.extra`)
+              }
               rules={[{ required: true, message: t('common:common.required') }]}
             >
               <InputNumber
@@ -83,6 +89,40 @@ export default function PerformanceTab({ data }: Props) {
             </Form.Item>
           </Col>
         ))}
+      </Row>
+      <Divider orientation="left" plain>
+        Stream Keepalive / Failover / Upstream Compression
+      </Divider>
+      <Row gutter={[24, 0]}>
+        <Col xs={24} lg={8}>
+          <Form.Item name="sse_keepalive_sec" label={t('common:adminExt.sseKeepalive')} extra={t('common:adminExt.sseKeepaliveExtra')}>
+            <InputNumber min={0} max={300} precision={0} style={{ width: '100%' }} addonAfter={unitLabel('seconds')} />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Form.Item name="retry_backoff_ms" label={t('common:adminExt.retryBackoff')} extra={t('common:adminExt.retryBackoffExtra')}>
+            <InputNumber min={0} max={5000} precision={0} style={{ width: '100%' }} addonAfter="ms" />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Form.Item name="disable_upstream_retry" label={t('common:adminExt.disableUpstreamRetry')} valuePropName="checked" extra={t('common:adminExt.disableUpstreamRetryExtra')}>
+            <Switch />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={16}>
+          <Form.Item
+            name="upstream_gzip_hosts"
+            label={t('common:adminExt.gzipHosts')}
+            extra={t('common:adminExt.gzipHostsExtra')}
+          >
+            <Input placeholder="api.openai.com,*.example.com" />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={8}>
+          <Form.Item name="upstream_gzip_min_kb" label={t('common:adminExt.gzipMinKb')} extra={t('common:adminExt.gzipMinKbExtra')}>
+            <InputNumber min={1} max={10240} precision={0} style={{ width: '100%' }} addonAfter="KiB" />
+          </Form.Item>
+        </Col>
       </Row>
       <SaveBar loading={save.isPending} />
     </Form>

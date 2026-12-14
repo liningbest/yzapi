@@ -72,13 +72,7 @@ func (g *Gateway) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 						g.health.abortProbe(up.ID)
 					}
 				}()
-				raw := make(map[string]json.RawMessage, len(req.raw))
-				for k, v := range req.raw {
-					raw[k] = v
-				}
-				mb, _ := json.Marshal(up.mapModel(cand))
-				raw["model"] = mb
-				out, _ := json.Marshal(raw)
+				out, _ := spliceSameProtoBody(req.body, &req.scan, up.mapModel(cand), false)
 				ok := g.proxyCountTokens(w, r, up, out)
 				if ok {
 					g.health.ok(up.ID)

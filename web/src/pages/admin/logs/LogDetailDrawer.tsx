@@ -1,6 +1,10 @@
-import { Descriptions, Drawer, Space, Timeline, Typography, Tooltip } from 'antd';
+import { useState } from 'react';
+import { Button, Descriptions, Drawer, Segmented, Space, Tag, Timeline, Typography, Tooltip } from 'antd';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { logsApi } from '@/api';
 import { useSiteStore } from '@/stores/site';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { NeutralTag, ProtocolTag, ProviderAvatar, ResultTag, SectionTitle, StatusCodeTag, TypeTag, UsageStatusTag } from '@/components';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import type { CallLog, LogAttempt } from '@/types';
@@ -16,11 +20,110 @@ function Secondary({ children }: { children: React.ReactNode }) {
   return <Typography.Text type="secondary">{children}</Typography.Text>;
 }
 
+interface ConvTurn {
+  role: string;
+  text: string;
+}
+
+function extractConversation(reqBody?: string, respBody?: string): ConvTurn[] {
+  const turns: ConvTurn[] = [];
+  const toText = (c: unknown): string => {
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      return c
+        .map((p) => {
+          if (typeof p === 'string') return p;
+          if (p && typeof p === 'object') {
+            const o = p as Record<string, unknown>;
+            if (typeof o.text === 'string') return o.text;
+            if (typeof o.content === 'string') return o.content;
+            if (o.type === 'tool_use') return `[tool_use: ${String(o.name ?? '')}] ${JSON.stringify(o.input ?? {})}`;
+            if (o.type === 'tool_result') return `[tool_result] ${toText(o.content)}`;
+            return JSON.stringify(o);
+          }
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n');
+    }
+    return c ? JSON.stringify(c) : '';
+  };
+  if (reqBody) {
+    try {
+      const parsed = JSON.parse(reqBody) as Record<string, unknown>;
+      if (parsed.system) turns.push({ role: 'system', text: toText(parsed.system) });
+      if (typeof parsed.instructions === 'string') turns.push({ role: 'system', text: parsed.instructions });
+      if (Array.isArray(parsed.messages)) {
+        for (const m of parsed.messages) {
+          if (m && typeof m === 'object') {
+            const mo = m as Record<string, unknown>;
+            turns.push({ role: String(mo.role ?? 'user'), text: toText(mo.content) });
+          }
+        }
+      } else if (typeof parsed.input === 'string') {
+        turns.push({ role: 'user', text: parsed.input });
+      } else if (Array.isArray(parsed.input)) {
+        for (const m of parsed.input) {
+          if (m && typeof m === 'object') {
+            const mo = m as Record<string, unknown>;
+            turns.push({ role: String(mo.role ?? 'user'), text: toText(mo.content ?? mo.text) });
+          }
+        }
+      }
+    } catch {
+      // non-JSON or truncated body
+    }
+  }
+  if (respBody) {
+    try {
+      const parsed = JSON.parse(respBody) as Record<string, unknown>;
+      if (Array.isArray(parsed.choices) && parsed.choices[0]) {
+        const ch = parsed.choices[0] as { message?: { role?: string; content?: unknown } };
+        if (ch.message) turns.push({ role: ch.message.role || 'assistant', text: toText(ch.message.content) });
+      } else if (Array.isArray(parsed.content)) {
+        turns.push({ role: 'assistant', text: toText(parsed.content) });
+      } else if (typeof parsed.output_text === 'string') {
+        turns.push({ role: 'assistant', text: parsed.output_text });
+      }
+    } catch {
+      // SSE stream text fallback: extract content deltas cleanly
+      const deltas: string[] = [];
+      for (const line of respBody.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const d = line.slice(5).trim();
+        if (!d || d === '[DONE]') continue;
+        try {
+          const ev = JSON.parse(d) as Record<string, unknown>;
+          const ch = (ev.choices as { delta?: { content?: string } }[] | undefined)?.[0];
+          if (ch?.delta?.content) deltas.push(ch.delta.content);
+          const delta = ev.delta as { text?: string } | undefined;
+          if (delta?.text) deltas.push(delta.text);
+        } catch {
+          // ignore
+        }
+      }
+      if (deltas.length) turns.push({ role: 'assistant', text: deltas.join('') });
+    }
+  }
+  return turns;
+}
+
 export default function LogDetailDrawer({ open, log, onClose }: Props) {
   const { t } = useTranslation(['logs', 'common']);
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const currency = useSiteStore((s) => s.currency);
   const mobile = useIsMobile();
   const dash = '-';
+  const [loadBody, setLoadBody] = useState(false);
+  const [bodyView, setBodyView] = useState<'conversation' | 'raw'>('conversation');
+  const bodyQuery = useQuery({
+    queryKey: ['admin', 'logs', log?.id, 'body'],
+    queryFn: () => logsApi.body(log!.id),
+    enabled: open && !!log?.id && loadBody,
+  });
+  const convTurns = bodyQuery.data?.available
+    ? extractConversation(bodyQuery.data.request_body, bodyQuery.data.response_body)
+    : [];
 
   const tokensNode = (v: number) =>
     log?.usage_status === 'none' || (log?.usage_status !== 'partial' && log?.tokens_known === false) ? (
@@ -234,6 +337,79 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
             <>
               <SectionTitle>{t('common:common.error')}</SectionTitle>
               <div className="yz-code-block">{log.error}</div>
+            </>
+          ) : null}
+
+          {canWrite ? (
+            <>
+              <SectionTitle
+                extra={
+                  !loadBody ? (
+                    <Button size="small" onClick={() => setLoadBody(true)}>
+                      {t('common:adminExt.loadEsBody')}
+                    </Button>
+                  ) : (
+                    <Segmented
+                      size="small"
+                      value={bodyView}
+                      onChange={(v) => setBodyView(v as 'conversation' | 'raw')}
+                      options={[
+                        { label: t('common:adminExt.conversationView'), value: 'conversation' },
+                        { label: t('common:adminExt.rawView'), value: 'raw' },
+                      ]}
+                    />
+                  )
+                }
+              >
+                {t('common:adminExt.esBodyTitle')}
+              </SectionTitle>
+              {loadBody ? (
+                bodyQuery.isLoading ? (
+                  <Secondary>{t('common:adminExt.loading')}</Secondary>
+                ) : bodyQuery.data?.available ? (
+                  bodyView === 'conversation' && convTurns.length > 0 ? (
+                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                      {convTurns.map((turn, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            border: '1px solid var(--yz-border)',
+                            background: turn.role === 'assistant' ? 'var(--yz-bg-subtle, rgba(24,144,255,0.06))' : 'transparent',
+                          }}
+                        >
+                          <Tag color={turn.role === 'assistant' ? 'blue' : turn.role === 'system' ? 'purple' : 'default'}>
+                            {turn.role}
+                          </Tag>
+                          <div style={{ whiteSpace: 'pre-wrap', marginTop: 4, fontSize: 13, wordBreak: 'break-word' }}>
+                            {turn.text}
+                          </div>
+                        </div>
+                      ))}
+                    </Space>
+                  ) : (
+                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                      <Typography.Text strong>
+                        Request {bodyQuery.data.request_truncated ? t('common:adminExt.truncated') : ''}
+                      </Typography.Text>
+                      <div className="yz-code-block" style={{ maxHeight: 240, overflow: 'auto' }}>
+                        {bodyQuery.data.request_body || '-'}
+                      </div>
+                      <Typography.Text strong>
+                        Response {bodyQuery.data.response_truncated ? t('common:adminExt.truncated') : ''}
+                      </Typography.Text>
+                      <div className="yz-code-block" style={{ maxHeight: 240, overflow: 'auto' }}>
+                        {bodyQuery.data.response_body || '-'}
+                      </div>
+                    </Space>
+                  )
+                ) : (
+                  <Secondary>{bodyQuery.data?.error || t('common:adminExt.esUnavailable')}</Secondary>
+                )
+              ) : (
+                <Secondary>{t('common:adminExt.esClickHint')}</Secondary>
+              )}
             </>
           ) : null}
         </div>
