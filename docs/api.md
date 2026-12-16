@@ -299,15 +299,20 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 ### Magpie、CPA 与官方 API
 
-账号池 → 编辑账号 → 协议配置中，启用 OpenAI Responses 后选择「Responses 上游类型」。保留原有服务地址和密钥。代理的订阅池与 API 池请分别建账号，同一账号的所有密钥应具备相同能力。网关按账号配置筛选，不会猜测 URL 背后的订阅权限。
+账号池 → 编辑账号 → 协议配置中，启用 OpenAI Responses 后选择「Responses 能力预设」。保留原有服务地址和密钥。代理的订阅池与 API 池请分别建账号，同一账号的所有密钥应具备相同能力。网关按每条模型映射筛选，不会猜测 URL 背后的订阅权限。
 
 | `responses_mode` | 默认能力与范围 |
 | --- | --- |
-| 省略或 `legacy` | 旧账号沿用原有 HTTP 路由。不会作为 WebSocket 或 Codex Persistent 上游。更新旧账号时省略模式保留已有配置，显式传 `legacy` 可切回兼容模式。 |
+| 省略或 `legacy` | 旧账号沿用原有 HTTP 路由。默认不作为 WebSocket 或 Codex Persistent 上游。更新旧账号时省略模式保留已有配置，显式传 `legacy` 可切回兼容模式。 |
 | `openai` | 官方 API 通道。可选文件、后台、存储、缓存写入、压缩、音频、视频和 WebSocket。只勾选实际可用的能力。 |
-| `magpie` / `cpa` | Codex 订阅通道。默认启用 WebSocket、压缩、音频和 Codex Persistent。视频工具需验证后手动启用。跳过文件、后台任务、显式存储、HTTP 对话 ID 续接及显式缓存写入配置。普通同步请求不写任务表。 |
+| `magpie` / `cpa` | 默认启用 WebSocket、压缩、音频和 Codex Persistent。其他能力需在映射中单独启用。未开启存储时普通同步请求不写任务表。 |
+| `custom` | 其他上游。默认仅基础 Responses，可在映射中勾选已验证的通用能力。 |
 
-管理 API 的 `responses_features` 为白名单。省略或空数组采用对应模式默认值，`["basic"]` 表示仅基础 Responses。可用项为 `websocket`、`compact`、`audio`、`video`，官方模式另有 `storage`、`files`、`cache`、`background`，订阅模式另有 `codex_persistent`。请先为现有 Magpie、CPA 账号选择对应模式，再开放流量。若候选均不满足条件，返回 `503 no_available_upstream`，不会自动开通缺失的能力。
+所有预设均可使用相同的模型能力和专项检测。展开「模型映射 → 模型能力」，勾选「单独配置此映射」。切换预设保留自定义映射，未自定义的映射跟随预设。升级时无需重新配置账号。若要移除旧账号级覆盖，在账号编辑页勾选「清除旧账号能力设置，恢复当前预设」并保存。已单独配置的映射不变。
+
+- 管理 API 的 `mappings[].responses_features` 为完整白名单。`["basic"]` 仅保留基础请求，`[]` 恢复继承。更新同名映射时省略该字段会保留原值。未覆盖的映射和透传模型沿用旧账号的 `responses_features`，账号也未配置时使用预设默认值。
+- 可选项为 `websocket`、`compact`、`audio`、`video`、`server_video`、`storage`、`files`、`cache`、`background` 和 `codex_persistent`。原有 `video` 保留原生视频工具的转发逻辑。`server_video` 只在具体映射上显式启用，兼容旧名 `cpa_video`。二者可同时勾选。
+- 例如 Magpie 和 CPA 都映射 `gpt-6.3-astra`，Magpie 优先级数字更小。Magpie 没有文件上传或视频暂存能力，仅在 CPA 该映射设置 `["websocket","compact","audio","codex_persistent","server_video"]` 时，MP4 上传选 CPA。两边都启用时，按原有优先级、权重和会话规则在符合条件的账号中选择。普通请求继续使用原有策略。模型组先展开候选模型，再按各自映射检查能力和资源归属。没有可用候选时返回 `503 no_available_upstream`。
 
 - Codex 持续推理由用户组 `allow_codex_persistent` 独立授权，默认关闭。使用 `reasoning.effort="disabled"`，网关也会把 `"persistent"` 映射为该值。禁用后台模式，不能混用官方持续推理字段。若配置了非零 `persistent_max_tokens`，订阅代理无法保证执行限额，网关会拒绝此次请求。
 - `GET /v1/codex/models` 和 `GET /backend-api/codex/models` 返回按组和 Key 过滤的显式模型映射、推理档位及输入能力。两个目录入口使用相同的跨域策略。按账号优先级选择能力，允许 Codex 持续推理且未设置输出上限时，优先选首个支持该能力的账号。目录来自网关配置，不能证明某个订阅实际有权使用。模型组和仅透传的名称不会列入。
@@ -315,6 +320,18 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 - 上游握手失败时按重试设置和账号优先级尝试其他可用账号。全部握手失败时返回 `ws_upgrade_failed`。上游握手故障和生成中断触发冷却，客户端断开不惩罚上游。生成请求发出后不会自动重放。`response.canceled` 和 `response.cancelled` 都按终态用量结算。
 - 单实例最多同时保持 512 条 WebSocket 连接，每用户 16 条、每个 Key 8 条，空闲连接也计入。全局、组和 Key 的并发设置若更低，优先使用更低值。每分钟最多允许每个 Key 60 次、每组 600 次握手，配置了更低的 RPM 时按低值执行。连接和生成分别计数，超过限制在升级前返回 HTTP 429。浏览器握手保留同源检查。
 - 启用 ES 正文归档时，按回合保存上游响应帧，以换行分隔，沿用现有响应字节上限及截断标记。
-- 写入管理员可在模型映射中选择专项检测。每次使用主密钥发起一次可能计费的函数请求，分别附加静音 WAV、客户端 `video_read` 工具或 Codex 持续推理参数。成功仅说明请求被接受且函数调用完成，不能确认中转是否保留参数、模型的媒体理解效果或持续推理时长。检测不自动更改配置。
+- 启用 Responses 的文本账号都支持专项检测。写入管理员可调用 `POST /api/admin/accounts/:id/test-model`，传入上游 `model`、`native_probe:true` 和 `probe_kind`。除下述 `server_video` 外，可选 `function`、`audio`、`video` 或 `codex_persistent`。默认使用主密钥发起可能计费的函数请求，后三种分别附加静音 WAV、客户端 `video_read` 工具或 Codex 持续推理参数。成功仅说明请求被接受且函数调用完成，不能确认中转是否保留参数、模型的媒体理解效果或持续推理时长。检测不自动更改配置。
 
 价格规则参考 [OpenAI 定价](https://developers.openai.com/api/docs/pricing)、[缓存写入明细](https://developers.openai.com/api/docs/guides/prompt-caching)和[后台模式](https://developers.openai.com/api/docs/guides/background)。订阅通道按网关单价估算的金额不代表实际订阅账单。
+
+### 服务端视频读帧
+
+`server_video` 用于没有完整 Files 接口的受限中转。使用官方 OpenAI API 时保留原有「文件」和原生视频工具设置即可。完整 Files 和受限暂存共同参与正常选路，按候选顺序、优先级和健康状态选择。**同一映射同时勾选两项时，完整 Files 优先**，保留上游支持的流式请求和文件下载。以下限制只适用于受限暂存。
+
+该接口适合单独的 API 请求。Codex 常规对话通常携带多个工具或开启流式输出，不能直接使用受限暂存。`input` 只接受 `user` 消息，不能混入 `system` 或 `developer` 消息。网关不会移除或改写这些提示词。
+
+1. 上游需支持同一套 `/files` 上传、`/responses` 服务端读帧和文件删除接口。以 CPA 为例，使用包含 [Codex 视频支持](https://github.com/router-for-me/CLIProxyAPI/blob/88bc4f757c09e2604cd84a1215f2c0dc0d5ff461/docs/codex-video.md) 的 CPA，启用 `multimedia.codex-video: true`。需要可用的直连 Codex OAuth 模型和 Video Understanding 应用权限。多实例部署应固定到同一实例，各上游密钥应具备相同能力。
+2. 在目标账号的模型映射中选择「专项检测 → 服务端视频读帧」。该检测会上传内置的 6 秒合成视频，验证 `video_read_call` 和颜色顺序，最后尝试删除暂存文件。可能产生费用。检测通过后，在对应映射手动启用 `server_video`，无需开启通用文件能力。
+3. 使用上面的 MP4 示例。`POST /v1/files` 上传单个 MP4，`purpose=user_data`，不带 `expires_after`。建议带 `X-YZ-Model: gpt-6.3-astra` 限定候选范围。省略时按允许的模型自动选择。超过 32 MiB 或带 `expires_after` 时跳过受限暂存，仍可使用符合条件的完整 Files。网关与反代的请求体上限仍然生效。上传 32 MiB 文件时需为表单留出余量，例如将网关的 `native_body_kb` 设为 `33792`。已声明的自定义 `/files` 路由仍优先。
+4. 用相同网关 Key 调用非流式 `POST /v1/responses`，只发送用户文本、一个 `input_video_reference` 和一个 `video_read` 工具，后两者均指定 `execution:"server"`。省略 `store` 或设为 `false`，不要带 `tool_choice`、其他工具、历史响应 ID、后台或缓存写入选项。仅分析画面。网关保留上游返回的正文，按上报的汇总用量计费。未确认读帧时只记录 `missing_video_read` 告警，拒答、追问或 `incomplete` 不因此触发重试。管理后台专项检测仍要求完成读帧并正确识别颜色。
+5. 上传被明确拒绝时可尝试下一个符合条件的上游。上传结果不确定时不重放。上传成功后文件绑定原账号和上游密钥，不跨账号切换。有效期由上游决定，CPA 约 15 分钟，重启可能提前失效。列表保留上传记录，单文件 GET 仅返回本地元数据，不能下载。用完调用 `DELETE /v1/files/{id}` 清理暂存，已发往上游的内容不受影响。

@@ -48,6 +48,10 @@ type request struct {
 	codexPersistent       bool
 	ws                    *responseSession
 	skipSyncBinding       bool
+	mappingModel          string
+	serverVideo           bool // bound to the restricted staging protocol
+	serverReadTool        bool // explicit server execution on a full Files upload
+	upload                uploadInfo
 	window                string
 	bound                 *model.CustomTask
 	streamTask            *model.CustomTask
@@ -332,7 +336,7 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	}
 	body := req.body
 	if req.isFile() {
-		if e := validateUpload(body, req.r.Header.Get("Content-Type")); e != nil {
+		if e := validateUpload(body, req.r.Header.Get("Content-Type"), &req.upload); e != nil {
 			return e
 		}
 		req.form = &multipartBody{outContentType: req.r.Header.Get("Content-Type")}
@@ -976,6 +980,8 @@ func (g *Gateway) forward(req *request, cands []string) {
 	preFirstRetries := 0
 	var lastMsg string
 	var lastStatus int
+	var uploadError *GatewayError
+	var uploadEligible bool
 
 	var wsUpgradeFailed bool
 	var lastRetryAfter time.Duration
@@ -1015,7 +1021,20 @@ func (g *Gateway) forward(req *request, cands []string) {
 			}
 			native := req.nativeOnly || protected
 			proto := pickProto(up, req.proto, conversion && !native)
-			if proto == "" || !up.supportsRequest(req, proto) {
+			if proto == "" {
+				continue
+			}
+			var upload uploadRoute
+			if req.isFile() {
+				route, invalid := up.uploadRoute(cand, req.upload)
+				if route == noUpload {
+					if invalid != nil {
+						uploadError = invalid
+					}
+					continue
+				}
+				upload, uploadEligible = route, true
+			} else if !up.supportsRequest(req, proto, cand) {
 				continue
 			}
 			if !req.isFile() && req.limits.money() && !g.priced(up.Provider, upstreamModel) {
@@ -1116,7 +1135,11 @@ func (g *Gateway) forward(req *request, cands []string) {
 					return false
 				}
 				req.usedKeyIdx, req.usedKeyHash = keyIdx, keyHash
-				req.skipSyncBinding = !up.feature("storage")
+				req.mappingModel = cand
+				if req.isFile() {
+					req.serverVideo = upload == stagedVideo
+				}
+				req.skipSyncBinding = !up.feature(cand, "storage")
 				if req.ws != nil {
 					defer cancel()
 					done := g.tryWS(ctx, req, up, rec, apiKey, body, cooldown, t0)
@@ -1171,7 +1194,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 					g.health.failWithStatus(up.ID, 502, cooldown, err.Error())
 					probeSettled = true
 					lastMsg, lastStatus = err.Error(), 502
-					if (req.asyncCreate || req.isFile()) && sent.Load() {
+					if (req.asyncCreate || req.isFile() || req.serverVideo) && sent.Load() {
 						// The task request reached the upstream, which may have created the
 						// task: another account would create a second, separately billed one.
 						g.fail(req, newErr(502, "upstream_failed", "Upstream failed after receiving the task request (not retried, to avoid creating a duplicate task): "+truncate(sanitizeUpstreamError(err.Error()), 300)))
@@ -1250,6 +1273,12 @@ func (g *Gateway) forward(req *request, cands []string) {
 							probeSettled = true
 						}
 						lastMsg, lastStatus = msg, resp.StatusCode
+						// Once staged, a clip is tied to its original upstream. A failure
+						// can occur after uploading frames or running a billable turn.
+						if req.serverVideo && !req.isFile() {
+							g.fail(req, newErr(resp.StatusCode, "server_video_failed", sanitizeUpstreamError(msg)))
+							return true
+						}
 						if (req.asyncCreate || req.isFile()) && (resp.StatusCode >= 500 || req.proto == model.ProtoOpenAIResponses && resp.StatusCode == http.StatusRequestTimeout) {
 							// A 5xx may come after the upstream stored the task; only explicit
 							// refusals (401/402/403/404/408/429) move on to another account.
@@ -1342,6 +1371,10 @@ func (g *Gateway) forward(req *request, cands []string) {
 				return
 			}
 		}
+	}
+	if uploadError != nil && !uploadEligible {
+		g.fail(req, uploadError)
+		return
 	}
 	if wsUpgradeFailed {
 		g.fail(req, newErr(502, "ws_upgrade_failed", "WebSocket upgrade failed on all attempted upstreams"))
@@ -1915,6 +1948,11 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	} else {
 		u, ok := usageFromJSON(upProto, raw)
 		setUsage(req, u, ok, true)
+		if req.serverVideo && !HasVideoRead(raw) {
+			// Read metadata varies across relays. A refusal, clarification or
+			// incomplete answer is also a valid result. Keep the body and usage.
+			slog.Warn("missing_video_read: no completed server read confirmed", "request_id", req.id, "account", req.log.AccountID, "model", req.log.UpstreamModel)
+		}
 		if req.proto == model.ProtoOpenAIResponses && upProto == req.proto && req.endpointPath == "" && !req.skipSyncBinding && !req.scan.noStore {
 			if e := g.bindResource(req, raw); e != nil {
 				g.fail(req, e)

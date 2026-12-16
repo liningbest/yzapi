@@ -517,7 +517,7 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 		UserID: req.principal.UserID, Username: req.principal.Username, APIKeyID: req.principal.KeyID, APIKeyName: req.principal.KeyName,
 		Endpoint: req.endpointPath, TaskID: taskID,
 		AccountID: req.log.AccountID, AccountName: req.log.AccountName, APIKeyIndex: req.usedKeyIdx, APIKeyHash: req.usedKeyHash, Provider: req.log.Provider,
-		RequestModel: req.model, UpstreamModel: req.log.UpstreamModel,
+		RequestModel: req.model, UpstreamModel: req.log.UpstreamModel, MappingModel: req.mappingModel, ServerVideo: req.serverVideo && req.isFile(),
 		BillingState: model.TaskBillingPending, Status: status, BillFactor: req.factor,
 	}
 	if req.group != nil {
@@ -538,7 +538,7 @@ func (g *Gateway) insertTask(t *model.CustomTask) bool {
 		// A duplicate ID is never permission to take over another key's binding.
 		var old model.CustomTask
 		if g.db.Where("user_id = ? AND endpoint = ? AND task_id = ?", t.UserID, t.Endpoint, t.TaskID).First(&old).Error != nil ||
-			!old.Native || old.TaskID != t.TaskID || old.APIKeyID != t.APIKeyID || old.AccountID != t.AccountID || old.APIKeyHash != t.APIKeyHash || old.RequestModel != t.RequestModel {
+			!old.Native || old.TaskID != t.TaskID || old.APIKeyID != t.APIKeyID || old.AccountID != t.AccountID || old.APIKeyHash != t.APIKeyHash || old.RequestModel != t.RequestModel || old.ServerVideo != t.ServerVideo {
 			return false
 		}
 		*t = old
@@ -687,6 +687,16 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	if !ok || !supportsTask(up, &task) {
 		// Never another account: the task exists only where it was created.
 		g.fail(req, ErrNoUpstream)
+		return
+	}
+	if task.ServerVideo && req.r.Method == http.MethodGet {
+		if subpath != "" || expiredVideo(&task) {
+			g.fail(req, ErrEndpointNotFound)
+			return
+		}
+		req.w.Header().Set("Content-Type", "application/json")
+		_, err := req.w.Write(task.FileMetadata)
+		g.finishTaskCall(req, 200, err)
 		return
 	}
 	ctr := g.accounts.get(up.ID)
@@ -1165,7 +1175,13 @@ func supportsTask(up *Upstream, t *model.CustomTask) bool {
 	if !t.Native {
 		return up.HasProtocol(model.ProtoCustomJSON) && up.AsyncEndpoints[t.Endpoint]
 	}
-	if t.Endpoint == filesPath && !up.feature("files") || t.Endpoint == responsesPath && !up.feature("storage") && !up.feature("background") {
+	name := t.MappingModel
+	if name == "" {
+		name = t.RequestModel
+	}
+	// Staged videos support metadata and cleanup even after disabling new
+	// uploads. The original account, credential and protocol still must match.
+	if t.Endpoint == filesPath && !t.ServerVideo && !up.feature(name, "files") || t.Endpoint == responsesPath && !up.feature(name, "storage") && !up.feature(name, "background") {
 		return false
 	}
 	_, _, _, found := up.nativeKey(t)

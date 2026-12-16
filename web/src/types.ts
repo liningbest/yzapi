@@ -170,6 +170,7 @@ export interface RoutableModel {
 
 // ---------- Accounts ----------
 export interface ModelMapping {
+  responses_features?: string[];
   id?: number;
   request_model: string;
   upstream_model: string;

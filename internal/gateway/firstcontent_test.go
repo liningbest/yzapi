@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"yzapi/internal/gateway/convert"
 	"yzapi/internal/model"
 )
 
@@ -217,30 +218,30 @@ func BenchmarkFirstContentWriter(b *testing.B) {
 // fired once, not the later argument delta (Anthropic client on a chat upstream, where
 // the converter emits content_block_start tool_use for the name).
 func TestToolNameIsFirstContent(t *testing.T) {
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		fl := w.(http.Flusher)
-		_, _ = io.WriteString(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n")
-		fl.Flush()
-		time.Sleep(40 * time.Millisecond)
-		_, _ = io.WriteString(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Write\",\"arguments\":\"\"}}]}}]}\n\n")
-		fl.Flush()
-		time.Sleep(120 * time.Millisecond)
-		_, _ = io.WriteString(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}\n\n")
-		_, _ = io.WriteString(w, "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	defer up.Close()
-	e := newE2E(t, up.URL)
-	w := e.call(t, "/v1/messages", `{"model":"m","max_tokens":10,"stream":true,"tools":[{"name":"Write","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`, nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"name":"Write"`) {
-		t.Fatalf("status %d %s", w.Code, w.Body.String())
+	// Observe the exact event at the callback instead of inferring it from
+	// network and scheduler delays. TestTimingsRecorded covers the HTTP path.
+	upstream := strings.NewReader(`data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
+
+data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Write","arguments":""}}]}}]}
+
+data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a\"}"}}]}}]}
+
+data: {"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`)
+	var out bytes.Buffer
+	var first string
+	fired := 0
+	dst := &firstContentWriter{w: &out, proto: model.ProtoAnthropicMessages, onFirst: func() {
+		fired++
+		first = out.String()
+	}}
+	if _, err := convert.ChatStreamToAnthropic(upstream, dst, func() {}, "m"); err != nil {
+		t.Fatal(err)
 	}
-	l, _ := e.callLog(t)
-	gap := l.FirstContentMs - l.FirstByteMs
-	if gap < 40 || gap >= 160 {
-		t.Fatalf("first content must be the tool name (~40 ms after headers), not the arguments (~160 ms): gap=%d first_byte=%d first_content=%d", gap, l.FirstByteMs, l.FirstContentMs)
+	if fired != 1 || !strings.Contains(first, `"name":"Write"`) || strings.Contains(first, "input_json_delta") || !strings.Contains(out.String(), "input_json_delta") {
+		t.Fatalf("expected first content at tool name, before argument delta: fired=%d first=%q stream=%q", fired, first, out.String())
 	}
 }

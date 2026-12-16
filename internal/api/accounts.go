@@ -31,26 +31,49 @@ func (s *Server) listModels(c *gin.Context) {
 	c.JSON(200, snap.Models)
 }
 
-type accountIn struct {
-	ResponsesMode     string   `json:"responses_mode"`
+type mappingIn struct {
+	RequestModel      string   `json:"request_model"`
+	UpstreamModel     string   `json:"upstream_model"`
 	ResponsesFeatures []string `json:"responses_features"`
-	Name              string   `json:"name"`
-	Provider          string   `json:"provider"`
-	AccountType       string   `json:"account_type"`
-	Type              string   `json:"type"`
-	BaseURL           string   `json:"base_url"`
-	APIKey            string   `json:"api_key"`
-	ExtraAPIKeys      []string `json:"extra_api_keys"`
-	ProxyURL          string   `json:"proxy_url"`
-	Protocols         []string `json:"protocols"`
-	Mappings          []struct {
-		RequestModel  string `json:"request_model"`
-		UpstreamModel string `json:"upstream_model"`
-	} `json:"mappings"`
-	TestModel      string `json:"test_model"`
-	Priority       int    `json:"priority"`
-	Weight         int    `json:"weight"`
-	MaxConcurrency int    `json:"max_concurrency"`
+}
+
+func (m *mappingIn) normalizeFeatures(existing *model.Account) string {
+	// Older clients send only the two model names. Only an explicit [] resets overrides.
+	if m.ResponsesFeatures == nil && existing != nil {
+		for _, old := range existing.Mappings {
+			if old.RequestModel == strings.TrimSpace(m.RequestModel) {
+				m.ResponsesFeatures = slices.Clone(old.ResponsesFeatures)
+				break
+			}
+		}
+	}
+	for _, f := range m.ResponsesFeatures {
+		if !gateway.ValidResponseFeature(f) {
+			return m.RequestModel + " 的映射包含不支持的 Responses 能力"
+		}
+	}
+	slices.Sort(m.ResponsesFeatures)
+	m.ResponsesFeatures = slices.Compact(m.ResponsesFeatures)
+	return ""
+}
+
+type accountIn struct {
+	ResponsesMode     string      `json:"responses_mode"`
+	ResponsesFeatures []string    `json:"responses_features"`
+	Name              string      `json:"name"`
+	Provider          string      `json:"provider"`
+	AccountType       string      `json:"account_type"`
+	Type              string      `json:"type"`
+	BaseURL           string      `json:"base_url"`
+	APIKey            string      `json:"api_key"`
+	ExtraAPIKeys      []string    `json:"extra_api_keys"`
+	ProxyURL          string      `json:"proxy_url"`
+	Protocols         []string    `json:"protocols"`
+	Mappings          []mappingIn `json:"mappings"`
+	TestModel         string      `json:"test_model"`
+	Priority          int         `json:"priority"`
+	Weight            int         `json:"weight"`
+	MaxConcurrency    int         `json:"max_concurrency"`
 	// PassthroughModels forwards unmapped model names to this account unchanged.
 	PassthroughModels bool `json:"passthrough_models"`
 	// Endpoints (custom accounts): client paths under /v1 served by this account.
@@ -318,15 +341,15 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 	in.Protocols = protos
 	if in.ResponsesMode == "" && existing != nil && slices.Contains(protos, model.ProtoOpenAIResponses) {
 		in.ResponsesMode = existing.ResponsesMode
-		if in.ResponsesFeatures == nil {
-			in.ResponsesFeatures = existing.ResponsesFeatures
-		}
+	}
+	if existing != nil && existing.ResponsesMode == in.ResponsesMode && in.ResponsesFeatures == nil {
+		in.ResponsesFeatures = existing.ResponsesFeatures
 	}
 	switch in.ResponsesMode {
 	case "", "legacy":
 		in.ResponsesMode = ""
 		in.ResponsesFeatures = nil
-	case "openai", "magpie", "cpa":
+	case "openai", "magpie", "cpa", "custom":
 		if in.Type != model.TypeText || !slices.Contains(protos, model.ProtoOpenAIResponses) {
 			return "请先启用 Responses 协议"
 		}
@@ -334,17 +357,14 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 		return "未知的 Responses 上游模式"
 	}
 	for _, f := range in.ResponsesFeatures {
-		if !gateway.ValidResponseFeature(in.ResponsesMode, f) {
-			return "该模式不支持所选 Responses 能力"
+		if !gateway.ValidResponseFeature(f) || gateway.CanonicalResponseFeature(f) == gateway.ServerVideoFeature {
+			return "账号默认能力无效，服务端视频请在具体模型映射中配置"
 		}
 	}
 	slices.Sort(in.ResponsesFeatures)
 	in.ResponsesFeatures = slices.Compact(in.ResponsesFeatures)
 	seen := map[string]bool{}
-	var maps []struct {
-		RequestModel  string `json:"request_model"`
-		UpstreamModel string `json:"upstream_model"`
-	}
+	var maps []mappingIn
 	for _, m := range in.Mappings {
 		m.RequestModel = strings.TrimSpace(m.RequestModel)
 		m.UpstreamModel = strings.TrimSpace(m.UpstreamModel)
@@ -358,14 +378,14 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 			return "请求模型名称重复: " + m.RequestModel
 		}
 		seen[m.RequestModel] = true
+		if msg := m.normalizeFeatures(existing); msg != "" {
+			return msg
+		}
 		maps = append(maps, m)
 	}
 	if len(maps) == 0 && !in.PassthroughModels && existing == nil {
 		for _, dm := range p.DefaultMappings {
-			maps = append(maps, struct {
-				RequestModel  string `json:"request_model"`
-				UpstreamModel string `json:"upstream_model"`
-			}{dm.RequestModel, dm.UpstreamModel})
+			maps = append(maps, mappingIn{RequestModel: dm.RequestModel, UpstreamModel: dm.UpstreamModel})
 		}
 	}
 	if len(maps) == 0 && !in.PassthroughModels {
@@ -438,7 +458,7 @@ func (s *Server) createAccount(c *gin.Context) {
 		APIKeyEnc: enc, APIKeysEnc: extraEnc, ResponsesMode: in.ResponsesMode, ResponsesFeatures: in.ResponsesFeatures, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
 		Endpoints: model.StringList(in.Endpoints), AsyncEndpoints: model.StringList(in.AsyncEndpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
 	for _, m := range in.Mappings {
-		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel})
+		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures})
 	}
 	disabled := !a.Enabled // decided before Create: gorm writes default:true back into the struct
 	if err := createWithEnabled(s.db, &a, disabled); err != nil {
@@ -525,15 +545,15 @@ func accountMatches(a *model.Account, in *accountIn, key string, extraKeys []str
 			}
 		}
 	}
-	m1 := map[string]string{}
+	m1 := map[string]model.ModelMapping{}
 	for _, m := range a.Mappings {
-		m1[m.RequestModel] = m.UpstreamModel
+		m1[m.RequestModel] = m
 	}
 	if len(m1) != len(in.Mappings) {
 		return false
 	}
 	for _, m := range in.Mappings {
-		if up, ok := m1[m.RequestModel]; !ok || up != m.UpstreamModel {
+		if up, ok := m1[m.RequestModel]; !ok || up.UpstreamModel != m.UpstreamModel || !slices.Equal(up.ResponsesFeatures, m.ResponsesFeatures) {
 			return false
 		}
 	}
@@ -629,7 +649,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 		}
 		var maps []model.ModelMapping
 		for _, m := range in.Mappings {
-			maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel})
+			maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures})
 		}
 		if len(maps) == 0 {
 			return nil // gorm rejects Create on an empty slice
@@ -1187,7 +1207,11 @@ func (s *Server) testAccountModel(c *gin.Context) {
 			badRequest(c, "请先启用 Responses 协议")
 			return
 		}
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+		timeout := 30 * time.Second
+		if gateway.CanonicalResponseFeature(in.ProbeKind) == gateway.ServerVideoFeature {
+			timeout = 150 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 		defer cancel()
 		start := time.Now()
 		ok, msg := s.testNative(ctx, &a, key, strings.TrimSpace(in.Model), in.ProbeKind)
@@ -1221,10 +1245,7 @@ func (s *Server) updateAccountMappings(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Mappings []struct {
-			RequestModel  string `json:"request_model"`
-			UpstreamModel string `json:"upstream_model"`
-		} `json:"mappings"`
+		Mappings []mappingIn `json:"mappings"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
@@ -1245,7 +1266,11 @@ func (s *Server) updateAccountMappings(c *gin.Context) {
 			return
 		}
 		seen[rq] = true
-		maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: rq, UpstreamModel: up})
+		if msg := m.normalizeFeatures(&a); msg != "" {
+			badRequest(c, msg)
+			return
+		}
+		maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: rq, UpstreamModel: up, ResponsesFeatures: m.ResponsesFeatures})
 	}
 	if len(maps) == 0 {
 		badRequest(c, "至少保留一条模型映射")
@@ -1262,20 +1287,10 @@ func (s *Server) updateAccountMappings(c *gin.Context) {
 		if err := tx.Create(&maps).Error; err != nil {
 			return err
 		}
-		upd := map[string]any{}
-		if a.TestModel != "" {
-			keep := false
-			for _, m := range maps {
-				if m.UpstreamModel == a.TestModel {
-					keep = true
-				}
-			}
-			if !keep {
-				upd["test_model"] = maps[0].UpstreamModel
-			}
-		}
-		if len(upd) > 0 {
-			return tx.Model(&a).Updates(upd).Error
+		if a.TestModel != "" && !slices.ContainsFunc(maps, func(m model.ModelMapping) bool { return m.UpstreamModel == a.TestModel }) {
+			// Updating the preloaded account here would save the deleted
+			// mappings again and conflict with their replacements.
+			return tx.Model(&model.Account{}).Where("id = ?", a.ID).Update("test_model", maps[0].UpstreamModel).Error
 		}
 		return nil
 	})
@@ -1562,7 +1577,9 @@ func (s *Server) testNative(ctx context.Context, a *model.Account, key, name, ki
 		"tools":       []any{map[string]any{"type": "function", "name": "yz_probe", "parameters": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "strict": true}},
 		"tool_choice": map[string]string{"type": "function", "name": "yz_probe"},
 	}
-	switch kind {
+	switch gateway.CanonicalResponseFeature(kind) {
+	case gateway.ServerVideoFeature:
+		return s.probeServerVideo(ctx, a, key, name)
 	case "", "function":
 	case "audio":
 		body["input"] = []any{map[string]any{"role": "user", "content": []any{
@@ -1572,9 +1589,6 @@ func (s *Server) testNative(ctx context.Context, a *model.Account, key, name, ki
 	case "video":
 		body["tools"] = append(body["tools"].([]any), map[string]string{"type": "video_read", "execution": "client"})
 	case "codex_persistent":
-		if a.ResponsesMode != "magpie" && a.ResponsesMode != "cpa" {
-			return false, "Select Magpie or CPA subscription mode first"
-		}
 		body["reasoning"] = map[string]string{"effort": "disabled"}
 	default:
 		return false, "Unknown probe type"

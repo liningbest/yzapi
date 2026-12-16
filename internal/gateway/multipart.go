@@ -131,7 +131,7 @@ func escapeQuotes(s string) string { return quoteEscaper.Replace(s) }
 
 // validateUpload inspects the buffered multipart body without making another
 // full copy of a potentially large recording. Forward the original boundary.
-func validateUpload(body []byte, ct string) *GatewayError {
+func validateUpload(body []byte, ct string, info *uploadInfo) *GatewayError {
 	_, params, err := mime.ParseMediaType(ct)
 	invalid := newErr(400, "invalid_upload", "Expected one file and purpose=user_data")
 	if err != nil || params["boundary"] == "" {
@@ -154,8 +154,23 @@ func validateUpload(body []byte, ct string) *GatewayError {
 		seen[name] = true
 		switch name {
 		case "file":
+			var prefix [12]byte
+			count, err := io.ReadFull(p, prefix[:])
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return invalid
+			}
 			n, err := io.Copy(io.Discard, p)
-			if err != nil || n == 0 || p.FileName() == "" {
+			info.size = n + int64(count)
+			info.mp4 = strings.HasSuffix(strings.ToLower(p.FileName()), ".mp4") || strings.EqualFold(p.Header.Get("Content-Type"), "video/mp4")
+			info.ftyp = count == len(prefix) && string(prefix[4:8]) == "ftyp"
+			// SDK uploads can omit the extension and use application/octet-stream.
+			if info.ftyp {
+				switch string(prefix[8:]) {
+				case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "M4V ", "dash":
+					info.mp4 = true
+				}
+			}
+			if err != nil || info.size == 0 || p.FileName() == "" {
 				return invalid
 			}
 		case "purpose", "expires_after[anchor]", "expires_after[seconds]":
@@ -167,6 +182,7 @@ func validateUpload(body []byte, ct string) *GatewayError {
 			return invalid
 		}
 	}
+	info.hasExpiry = len(seen) > 2
 	if !seen["file"] || !seen["purpose"] {
 		return invalid
 	}

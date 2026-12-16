@@ -32,6 +32,7 @@ import { FormDrawer, ProviderAvatar } from '@/components';
 import type { AccountInput, AccountTestResult, ActivationStatus, ModelMapping, ModelType, Protocol, Provider } from '@/types';
 import { MODEL_TYPES, PROTOCOLS_BY_TYPE, PROTOCOL_LABELS } from '@/utils/constants';
 import { PROVIDER_DOCS } from '@/utils/provider';
+import MappingFeatures from './MappingFeatures';
 import DiscoverModal, { type MissingMapping } from './DiscoverModal';
 
 interface Props {
@@ -53,9 +54,9 @@ interface FormValues {
   api_key?: string;
   extra_api_keys_text?: string;
   clear_extra_api_keys?: boolean;
+  clear_response_defaults?: boolean;
   protocols: Protocol[];
   responses_mode?: string;
-  responses_features?: string[];
   mappings: ModelMapping[];
   priority: number;
   weight: number;
@@ -109,11 +110,12 @@ function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?
     ...(extraKeys !== undefined ? { extra_api_keys: extraKeys } : {}),
     protocols: v.protocols ?? [],
     responses_mode: v.protocols?.includes('openai-responses') ? v.responses_mode || 'legacy' : 'legacy',
-    responses_features: v.responses_features ? ['basic', ...v.responses_features] : [],
+    ...(v.clear_response_defaults ? { responses_features: [] } : {}),
     mappings: (v.mappings ?? []).map((m) => ({
       ...(m.id ? { id: m.id } : {}),
       request_model: m.request_model.trim(),
       upstream_model: m.upstream_model.trim(),
+      responses_features: v.protocols?.includes('openai-responses') ? m.responses_features : [],
     })),
     test_model: v.test_model || undefined,
     priority: v.priority ?? 100,
@@ -163,8 +165,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const type = Form.useWatch('type', form);
   const protocols = Form.useWatch('protocols', form);
   const mode = Form.useWatch('responses_mode', form);
-  const featureOptions = (m?: string) => ['websocket', 'compact', 'audio', 'video', ...(m === 'openai' ? ['storage', 'files', 'cache', 'background'] : ['codex_persistent'])];
-  const featureDefaults = (m?: string) => featureOptions(m).filter(f => m === 'openai' || f !== 'video');
+  const clearResponseDefaults = Form.useWatch('clear_response_defaults', form);
   const mappings = Form.useWatch('mappings', form);
   const clearExtraKeys = Form.useWatch('clear_extra_api_keys', form);
   const provider = useMemo(() => providers.find((p) => p.key === providerKey), [providers, providerKey]);
@@ -196,8 +197,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       extra_api_keys_text: '',
       protocols: a.protocols ?? [],
       responses_mode: a.responses_mode || 'legacy',
-      responses_features: a.responses_features?.length ? a.responses_features.filter(f => f !== 'basic') : featureDefaults(a.responses_mode),
-      mappings: (a.mappings ?? []).map((m) => ({ id: m.id, request_model: m.request_model, upstream_model: m.upstream_model })),
+      clear_response_defaults: false,
+      mappings: (a.mappings ?? []).map((m) => ({ ...m, responses_features: m.responses_features ?? [] })),
       priority: a.priority,
       weight: a.weight ?? 1,
       max_concurrency: a.max_concurrency,
@@ -258,7 +259,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       }
       const curMaps = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
       const nextMaps = (p.default_mappings ?? []).map((m) => ({ request_model: m.request_model, upstream_model: m.upstream_model }));
-      const mapsKey = (ms: ModelMapping[]) => JSON.stringify(ms.map((m) => [m?.request_model ?? '', m?.upstream_model ?? '']));
+      const mapsKey = (ms: ModelMapping[]) => JSON.stringify(ms.map((m) => [m?.request_model ?? '', m?.upstream_model ?? '', m?.responses_features ?? []]));
       if (!curMaps.some((m) => m?.request_model?.trim()) ? nextMaps.length > 0 : prev.maps !== '' && mapsKey(curMaps) === prev.maps) {
         form.setFieldValue('mappings', nextMaps);
       }
@@ -676,17 +677,21 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
           {type === 'text' && protocols?.includes('openai-responses') && <>
             <Form.Item name="responses_mode" label={t('common:adminExt.responsesMode')} extra={t('common:adminExt.modeHint')}>
-              <Select placeholder={t('common:adminExt.legacy')} onChange={m => form.setFieldValue('responses_features', featureDefaults(m))}
+              <Select placeholder={t('common:adminExt.legacy')}
                 options={[
                   { value: 'legacy', label: t('common:adminExt.legacy') },
                   { value: 'openai', label: 'OpenAI API' },
-                  { value: 'magpie', label: 'Magpie · Codex' },
-                  { value: 'cpa', label: 'CPA · Codex' },
+                  { value: 'magpie', label: 'Magpie' },
+                  { value: 'cpa', label: 'CPA' },
+                  { value: 'custom', label: t('common:adminExt.otherUpstream') },
                 ]} />
             </Form.Item>
-            {mode && mode !== 'legacy' && <Form.Item name="responses_features" label={t('common:adminExt.features')} extra={t('common:adminExt.featureHint')}>
-              <Checkbox.Group options={featureOptions(mode).map(value => ({ value, label: t(`common:adminExt.cap_${value}`) }))} />
-            </Form.Item>}
+            {isEdit && !!detail.data?.responses_features?.length && detail.data.responses_mode === mode && (
+              <Form.Item name="clear_response_defaults" valuePropName="checked"
+                style={{ marginTop: -8 }} extra={t('common:adminExt.clearResponseDefaultsHint')}>
+                <Checkbox>{t('common:adminExt.clearResponseDefaults')}</Checkbox>
+              </Form.Item>
+            )}
           </>}
 
           {/* mappings */}
@@ -796,6 +801,12 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                           <Input className="yz-mono" placeholder={t('accounts:form.upstreamModelPlaceholder')} />
                         </Form.Item>
                         <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
+                        {type === 'text' && protocols?.includes('openai-responses') && (
+                          <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
+                            <MappingFeatures mode={mode}
+                              inherited={!clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode ? detail.data?.responses_features : undefined} />
+                          </Form.Item>
+                        )}
                       </div>
                     ))}
                     <Form.ErrorList errors={errors} />

@@ -239,10 +239,12 @@ type Account struct {
 }
 
 type ModelMapping struct {
-	ID            uint   `gorm:"primaryKey" json:"id"`
-	AccountID     uint   `gorm:"index:idx_mapping_account_req,unique" json:"account_id"`
-	RequestModel  string `gorm:"size:128;index:idx_mapping_account_req,unique;index" json:"request_model"`
-	UpstreamModel string `gorm:"size:128" json:"upstream_model"`
+	// Empty inherits the legacy account selection or preset. ["basic"] disables extras.
+	ResponsesFeatures StringList `gorm:"type:text" json:"responses_features,omitempty"`
+	ID                uint       `gorm:"primaryKey" json:"id"`
+	AccountID         uint       `gorm:"index:idx_mapping_account_req,unique" json:"account_id"`
+	RequestModel      string     `gorm:"size:128;index:idx_mapping_account_req,unique;index" json:"request_model"`
+	UpstreamModel     string     `gorm:"size:128" json:"upstream_model"`
 }
 
 type APIKey struct {
@@ -627,6 +629,9 @@ const (
 // billed (settlement CallLog recorded under BillRequestID), so a crash at any point
 // neither loses nor duplicates the charge: call_logs.request_id is unique.
 type CustomTask struct {
+	MappingModel string `gorm:"size:128" json:"-"`
+	// Keep the column introduced by the CPA video preview, after v1.0.63.
+	ServerVideo   bool   `gorm:"column:cpa_video;not null;default:false" json:"-"`
 	ID            uint   `gorm:"primaryKey" json:"id"`
 	UserID        uint   `gorm:"not null;uniqueIndex:uq_custom_tasks_user_ep_tid;index:idx_custom_tasks_user_active,priority:1" json:"user_id"`
 	Endpoint      string `gorm:"size:128;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"endpoint"`

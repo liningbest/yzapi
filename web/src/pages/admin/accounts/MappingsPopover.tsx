@@ -13,6 +13,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { isWriteAdmin, useAuthStore } from '@/stores/auth';
+import MappingFeatures from './MappingFeatures';
 import { accountsApi } from '@/api';
 import type { NormalizedError } from '@/api';
 import { NeutralTag } from '@/components';
@@ -34,12 +35,12 @@ type LatencyState =
 /** Clickable "N models" tag that opens an editable mapping table with per-model latency tests. */
 export default function MappingsPopover({ account }: Props) {
   const { t } = useTranslation(['accounts', 'common']);
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const qc = useQueryClient();
   const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ request_model: string; upstream_model: string }>({ request_model: '', upstream_model: '' });
+  const [draft, setDraft] = useState<ModelMapping>({ request_model: '', upstream_model: '' });
   const [adding, setAdding] = useState(false);
   const [latency, setLatency] = useState<Record<string, LatencyState>>({});
 
@@ -74,38 +75,55 @@ export default function MappingsPopover({ account }: Props) {
     }
   };
 
-  const [native, setNative] = useState<Record<string, LatencyState>>({});
-  const [probeKinds, setProbeKinds] = useState<Record<string, string>>({});
-  const probeNative = async (model: string, kind = 'function') => {
-    setProbeKinds(s => ({ ...s, [model]: kind }));
-    setNative(s => ({ ...s, [model]: { status: 'testing' } }));
-    try {
-      const r = await accountsApi.testModel(account.id, model, true, kind);
-      setNative(s => ({ ...s, [model]: r.ok ? { status: 'ok', ms: r.latency_ms } : { status: 'fail', message: r.message } }));
-    } catch (e) {
-      setNative(s => ({ ...s, [model]: { status: 'fail', message: (e as NormalizedError).message } }));
-    }
-  };
-  const renderNative = (model: string) => {
+  const [native, setNative] = useState<Record<string, LatencyState & { kind: string; detail?: string }>>({});
+  const renderNative = (row: ModelMapping) => {
     if (!account.protocols.includes('openai-responses')) return null;
-    const result = native[model];
-    const kinds = ['audio', 'video', ...(['magpie', 'cpa'].includes(account.responses_mode ?? '') ? ['codex_persistent'] : [])];
-    const label = kinds.includes(probeKinds[model]) ? t(`common:adminExt.cap_${probeKinds[model]}`) : 'Responses';
+    const id = JSON.stringify([row.request_model, row.upstream_model]);
+    const result = native[id];
+    const kinds = ['function', 'audio', 'video', 'server_video', 'codex_persistent'];
+    const name = (kind: string) => kind === 'function' ? 'Responses' : t(`common:adminExt.cap_${kind}`);
+    const hint = (kind: string) => t(kind === 'server_video' ? 'common:adminExt.serverVideoProbe'
+      : kind === 'function' ? 'common:adminExt.nativeProbeHint' : 'common:adminExt.probeScope');
+    const probe = async (kind: string) => {
+      setNative(s => ({ ...s, [id]: { kind, status: 'testing' } }));
+      try {
+        const r = await accountsApi.testModel(account.id, row.upstream_model, true, kind);
+        setNative(s => ({ ...s, [id]: r.ok
+          ? { kind, status: 'ok', ms: r.latency_ms, detail: r.message }
+          : { kind, status: 'fail', message: r.message } }));
+      } catch (e) {
+        setNative(s => ({ ...s, [id]: { kind, status: 'fail', message: (e as NormalizedError).message } }));
+      }
+    };
+    const run = (kind: string) => {
+      if (kind === 'server_video') {
+        modal.confirm({
+          title: name(kind),
+          content: hint(kind),
+          onOk: () => { void probe(kind); },
+          afterClose: () => setOpen(true),
+        });
+      } else void probe(kind);
+    };
+    const kind = result?.kind ?? 'function';
+    const label = name(kind);
     const ok = result?.status === 'ok';
     const fail = result?.status === 'fail';
+    const testing = result?.status === 'testing';
     return (
       <div>
-        <Tooltip title={fail ? result.message : label === 'Responses' ? t('common:adminExt.nativeProbeHint') : t('common:adminExt.probeScope')}>
+        <Tooltip title={fail ? result.message : ok && kind === 'server_video' ? result.detail : hint(kind)}>
           <Button type="link" size="small" danger={fail} style={{ paddingInline: 0, fontSize: 12 }}
-            loading={result?.status === 'testing'} onClick={() => void probeNative(model)}>
-            {ok ? `${label} ✓ ${result.ms} ms` : fail ? `${label} · ${t('common:adminExt.nativeFailed')}` : t('common:adminExt.nativeProbe')}
+            loading={testing} onClick={() => run(kind)}>
+            {ok ? `${label} ✓ ${result.ms} ms` : fail ? `${label} · ${t('common:adminExt.nativeFailed')}`
+              : testing ? label : t('common:adminExt.nativeProbe')}
           </Button>
         </Tooltip>
         <Dropdown trigger={['click']} menu={{
-          items: kinds.map(key => ({ key, label: <Tooltip title={t('common:adminExt.probeScope')}>{t(`common:adminExt.cap_${key}`)}</Tooltip> })),
-          onClick: ({ key }) => void probeNative(model, key),
+          items: kinds.map(key => ({ key, label: <Tooltip title={hint(key)}>{name(key)}</Tooltip> })),
+          onClick: ({ key }) => run(key),
         }}>
-          <Button size="small" type="link" disabled={result?.status === 'testing'}>{t('common:adminExt.probeMore')} ▾</Button>
+          <Button size="small" type="link" disabled={testing}>{t('common:adminExt.probeMore')} ▾</Button>
         </Dropdown>
       </div>
     );
@@ -152,25 +170,25 @@ export default function MappingsPopover({ account }: Props) {
       message.warning(t('accounts:mappings.lastOne'));
       return;
     }
-    saveMut.mutate(next.map(({ request_model, upstream_model }) => ({ request_model, upstream_model })));
+    saveMut.mutate(next.map(({ request_model, upstream_model, responses_features }) => ({ request_model, upstream_model, responses_features })));
   };
 
   const startEdit = (r: Row) => {
     setAdding(false);
     setEditing(r.key);
-    setDraft({ request_model: r.request_model, upstream_model: r.upstream_model });
+    setDraft({ request_model: r.request_model, upstream_model: r.upstream_model, responses_features: r.responses_features });
   };
 
   const saveEdit = (r: Row) => {
     const rq = draft.request_model.trim();
     if (!rq) return;
-    commit(rows.map((x) => (x.key === r.key ? { request_model: rq, upstream_model: draft.upstream_model.trim() || rq } : x)));
+    commit(rows.map((x) => (x.key === r.key ? { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features } : x)));
   };
 
   const saveAdd = () => {
     const rq = draft.request_model.trim();
     if (!rq) return;
-    commit([...rows, { request_model: rq, upstream_model: draft.upstream_model.trim() || rq }]);
+    commit([...rows, { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features }]);
   };
 
   const remove = (r: Row) => commit(rows.filter((x) => x.key !== r.key));
@@ -237,7 +255,7 @@ export default function MappingsPopover({ account }: Props) {
       <td style={{ ...cell, textAlign: 'center', width: 28 }}>
         <ArrowRightOutlined style={{ color: 'var(--yz-text-tertiary)', fontSize: 11 }} />
       </td>
-      <td style={cell}>
+      <td style={cell} colSpan={2}>
         <Input
           size="small"
           className="yz-mono"
@@ -246,8 +264,11 @@ export default function MappingsPopover({ account }: Props) {
           onChange={(e) => setDraft((d) => ({ ...d, upstream_model: e.target.value }))}
           onPressEnter={onSave}
         />
+        {account.protocols.includes('openai-responses') && (
+          <MappingFeatures mode={account.responses_mode} inherited={account.responses_features}
+            value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
+        )}
       </td>
-      <td style={cell} />
       <td style={{ ...cell, whiteSpace: 'nowrap' }}>
         <Space size={0}>
           <Button type="text" size="small" icon={<CheckOutlined />} loading={saveMut.isPending} onClick={onSave} />
@@ -263,7 +284,7 @@ export default function MappingsPopover({ account }: Props) {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr>
-              <th style={{ ...head, textAlign: 'left' }}>{t('accounts:form.requestModel')}</th>
+              <th style={{ ...head, textAlign: 'left', width: 155 }}>{t('accounts:form.requestModel')}</th>
               <th style={{ ...head, width: 28 }} />
               <th style={{ ...head, textAlign: 'left' }}>{t('accounts:form.upstreamModel')}</th>
               <th style={{ ...head, textAlign: 'left', width: 110 }}>{t('accounts:mappings.latency')}</th>
@@ -295,7 +316,10 @@ export default function MappingsPopover({ account }: Props) {
                     <span className="yz-mono" style={{ color: 'var(--yz-text-secondary)' }}>
                       {r.upstream_model}
                     </span>
-                    {canWrite && renderNative(r.upstream_model)}
+                    {account.protocols.includes('openai-responses') && (
+                      <MappingFeatures mode={account.responses_mode} inherited={account.responses_features} value={r.responses_features} />
+                    )}
+                    {canWrite && renderNative(r)}
                   </td>
                   <td style={cell}>
                     <Space size={4}>

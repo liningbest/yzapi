@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,7 +75,19 @@ func openPayload(data []byte) (*configPayload, error) {
 		}
 		sum := sha256.Sum256(raw)
 		if hex.EncodeToString(sum[:]) != want {
-			return nil, errSnapshotCorrupt
+			// Old snapshots predate fields on accounts, mappings or prices.
+			// sealPayload appends the checksum as the last property. Verify
+			// those original bytes without injecting today's zero values.
+			prefix, ok := bytes.CutSuffix(data, []byte(`,"checksum":"`+want+`"}`))
+			if !ok || len(want) != sha256.Size*2 {
+				return nil, errSnapshotCorrupt
+			}
+			h := sha256.New()
+			h.Write(prefix)
+			h.Write([]byte("}"))
+			if hex.EncodeToString(h.Sum(nil)) != want {
+				return nil, errSnapshotCorrupt
+			}
 		}
 		p.Checksum = want
 	}

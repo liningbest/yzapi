@@ -60,6 +60,11 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 		if e := g.pinResource(req, filesPath, id); e != nil {
 			return e
 		}
+		if req.bound.ServerVideo {
+			if e := req.validateServerVideo(); e != nil {
+				return e
+			}
+		}
 	}
 	if req.ws != nil {
 		if s.background || req.endpointPath != "" {
@@ -95,15 +100,20 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 	// Keep stateless conversion available outside the protected model list.
 	req.nativeOnly = req.ws != nil || req.bound != nil || req.endpointPath != "" || s.background
 	var tools []struct {
-		Type string `json:"type"`
+		Type      string          `json:"type"`
+		Execution json.RawMessage `json:"execution"`
 	}
 	clock := false
 	if s.tools.valid() {
 		if json.Unmarshal(req.fieldBytes(s.tools), &tools) != nil {
 			return ErrBadJSON
 		}
+		hasClientRead := false
 		for _, t := range tools {
 			if t.Type == "video_read" {
+				execution, _ := decodeJSONStringFast(t.Execution)
+				hasClientRead = hasClientRead || execution != "server"
+				req.serverReadTool = !hasClientRead && len(s.fileIDs) > 0
 				s.video = true
 			}
 			if t.Type == "clock" {
@@ -471,30 +481,32 @@ func (g *Gateway) fileModel(req *request) string {
 		permitted = append(permitted, n)
 	}
 	slices.Sort(permitted)
+	fallback := ""
 	for _, n := range append(names, permitted...) {
 		n = strings.TrimSpace(n)
 		if n == "" || req.principal.KeyModels != nil && !req.principal.KeyModels[n] || req.group.Allowed != nil && !req.group.Allowed[n] && !req.group.ModelGroupNames[n] {
 			continue
 		}
+		models := []string{n}
 		if mg := req.snap.GroupByName(n); mg != nil {
-			for _, m := range mg.Models {
-				for _, u := range req.snap.UpstreamsFor(m) {
-					if u.HasProtocol(model.ProtoOpenAIResponses) && u.feature("files") {
-						return n
-					}
-				}
+			models = mg.Models
+		}
+		for _, name := range models {
+			ups := req.snap.UpstreamsFor(name)
+			if len(ups) == 0 {
+				ups = req.snap.PassthroughFor(model.TypeText)
 			}
-			continue
-		}
-		ups := req.snap.UpstreamsFor(n)
-		if len(ups) == 0 {
-			ups = req.snap.PassthroughFor(model.TypeText)
-		}
-		for _, up := range ups {
-			if up.HasProtocol(model.ProtoOpenAIResponses) && up.feature("files") {
-				return n
+			for _, u := range ups {
+				route, invalid := u.uploadRoute(name, req.upload)
+				if route != noUpload {
+					return n
+				}
+				// Preserve the useful 400/413 when only restricted uploads exist.
+				if invalid != nil && fallback == "" {
+					fallback = n
+				}
 			}
 		}
 	}
-	return ""
+	return fallback
 }

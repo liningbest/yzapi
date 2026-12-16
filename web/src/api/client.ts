@@ -98,7 +98,7 @@ export async function get<T>(url: string, params?: object, opts?: { skipErrorToa
   const res = await http.get<T>(url, { params: params ? cleanParams(params) : undefined, ...(opts as object) });
   return res.data;
 }
-export async function post<T>(url: string, body?: unknown, opts?: { skipErrorToast?: boolean }): Promise<T> {
+export async function post<T>(url: string, body?: unknown, opts?: { skipErrorToast?: boolean; timeout?: number }): Promise<T> {
   const res = await http.post<T>(url, body ?? {}, opts as object);
   return res.data;
 }

@@ -20,6 +20,7 @@ import (
 type Upstream struct {
 	ResponsesMode     string
 	ResponsesFeatures []string
+	MappingFeatures   map[string][]string
 	ID                uint
 	Name              string
 	Provider          string
@@ -503,6 +504,12 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		}
 		for _, m := range a.Mappings {
 			u.Mappings[m.RequestModel] = m.UpstreamModel
+			if len(m.ResponsesFeatures) > 0 {
+				if u.MappingFeatures == nil {
+					u.MappingFeatures = make(map[string][]string)
+				}
+				u.MappingFeatures[m.RequestModel] = m.ResponsesFeatures
+			}
 			snap.byModel[m.RequestModel] = append(snap.byModel[m.RequestModel], u)
 			snap.modelType[m.RequestModel] = a.Type
 			if modelProviders[m.RequestModel] == nil {
