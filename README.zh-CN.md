@@ -1,15 +1,16 @@
 <p align="center">
-  <img src="web/public/favicon.svg" width="72" alt="YZ AI Gateway">
+  <img src="web/public/favicon.svg" width="60" alt="YZ AI Gateway">
 </p>
 
 <h1 align="center">YZ AI Gateway</h1>
 
 <p align="center">
-  团队级 AI 统一接入与治理网关。一个 Base URL、一个 API Key，接入所有模型与所有编程工具。
+  自托管的团队 AI 网关。成员用自己的 API Key 接入多个模型，管理员统一管理路由、权限与费用。
 </p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#按能力选路">按能力选路</a> ·
   <a href="#接入编程工具">接入编程工具</a> ·
   <a href="docs/deploy.md">部署指南</a> ·
   <a href="docs/api.md">API 文档</a> ·
@@ -17,43 +18,29 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/liningbest/yzapi/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/liningbest/yzapi?label=release"></a>
   <img alt="Go" src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-green">
   <img alt="Docker" src="https://img.shields.io/badge/Docker-linux%2Famd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white">
 </p>
 
----
+[![管理端用量统计，按模型展示近 30 天的 Token 用量、请求次数、估算成本与计费金额](docs/screenshots/usage-zh.png)](docs/screenshots/usage-zh.png)
 
-YZ AI Gateway 把团队用到的所有大模型供应商收拢到一个入口后面。成员用统一的地址和自己的 Key 调用，管理员在一个后台里管账号、管权限、管额度、看用量、算成本。**单个 Go 二进制、前端内嵌、SQLite 开箱即用**，也可以切到 PostgreSQL 做多实例。
+<p align="center"><sub>用量统计 · 按模型查看近 30 天的用量和费用。本文截图均使用演示数据，点击可查看大图。</sub></p>
 
-它专门为 **编程工具** 场景打磨过：Claude Code、Codex、OpenCode、Gemini CLI、Cline、Cursor 等客户端不需要任何改动就能直接指向网关；协议在网关内自动转换，上游只有 OpenAI 协议的账号也能给 Claude Code 用。
+Claude Code、Codex、OpenCode 和 Gemini CLI 可以共用一个网关地址。团队成员从用户中心复制配置，管理员在后台轮换上游密钥、调整模型映射和设置预算。前端内嵌在 **单个 Go 二进制** 中，默认使用 SQLite，也支持 PostgreSQL。
 
-## 为什么需要它
+- **接入多个供应商**。网关支持 OpenAI Chat、Responses、Anthropic Messages 和 Gemini。常用对话请求可跨协议转换，原生工具和有状态请求需要相应的上游支持。
+- **控制访问与支出**。按用户组授权模型，按用户或组设置月度额度。报表分开显示估算成本和成员计费金额，支持按客户端、账号和模型追踪用量。
+- **定位慢请求**。从账号健康和并发情况查到单次调用，查看每次尝试的排队、上游响应头和首个正文耗时。遇到 499 断连时可按阶段筛查。
 
-- **一处配置，处处可用**：成员只记一个地址和一个 Key，供应商换了、Key 轮换了、模型下线了，客户端不用动。
-- **成本看得见**：每一次调用按当时单价冻结成本，按用户、用户组、模型、供应商、客户端多维统计；内置参考价目表，可从 LiteLLM 等来源一键同步。
-- **额度管得住**：用户组并发、单 Key 并发、每分钟请求 / Token 上限、按组和按人的月度 Token 配额与金额额度、Key 有效期与模型白名单。
-- **故障切得快**：模型组有序 failover，账号健康状态、自动冷却与半开探测，优先级加权重的灰度分流。
-- **计量不丢数**：本地 journal 先落盘再入库，重启回放，幂等去重，聚合可从明细重建并对账。
-- **合规可审计**：敏感词多模式匹配加语义相似度审核，策略组按拦截 / 仅审计分级，可选 Elasticsearch 正文留档。
+<details>
+<summary>查看管理端实时概览 · 账号健康、用户组并发与 Token 趋势</summary>
 
-## 功能一览
+[![实时概览，显示账号与用户组的并发占用、额度和 24 小时用量趋势](docs/screenshots/overview-zh.png)](docs/screenshots/overview-zh.png)
 
-| 模块 | 能力 |
-|---|---|
-| 统一接入 | `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/embeddings`、`/v1/images/generations` + `/edits` + `/variations`（一个图像账号同时承接文生图、图生图与变体）、`/v1/models`、Gemini 原生 `/v1beta/models/*`，以及非对话模型的自定义 JSON 接口 `POST /v1/<路径>`（分类、重排、TypeSafe Jev 等）和 3D / 视频生成的异步任务接口（创建、`GET /v1/<路径>/{id}` 轮询、取消；仅创建者可查询，终态按 usage 计费一次）；Bearer、`x-api-key`、`x-goog-api-key` 认证 |
-| 协议转换 | OpenAI Chat、OpenAI Responses、Anthropic Messages、Gemini 四种协议两两互转，含流式、工具调用、图片、思考内容与预算映射；同协议请求原样直传 |
-| 账号池 | 29 家内置供应商预设，多家国内供应商各带独立的 Anthropic 兼容入口；模型映射、发现模型、优先级、权重、并发上限、健康状态、自动冷却与半开探测、缓存命中自检 |
-| 模型组 | 有序 failover，组名可直接当模型名调用 |
-| 用户与用户组 | 席位、组并发、单 Key 并发、每分钟请求 / Token 上限、月度 Token 配额与金额额度（可按组、按人）、价格系数、授权模型组；Key 有效期与模型白名单 |
-| 智能路由 | 虚拟模型名（默认 `yz-auto`）；上下文规则、本地规则、向量相似度三级判定；样本管理、决策预览、决策日志 |
-| 内容合规 | 敏感词（Aho-Corasick）加审核样本语义匹配；策略组按拦截 / 仅审计与风险等级配置；审核日志；规则不可读时拒绝放行 |
-| 计价与成本 | 内置参考价目表；从 LiteLLM、EasyCLIProxyAPI、自定义 URL 或文件预览后同步；缓存读 / 缓存写分段计价；美元账本、显示币种可切换 |
-| 观测 | 概览实时监控、调用日志（每次账号尝试链路、用量状态、排队时间、上游响应头时间、首内容时间、客户端标签）、多维用量报表、`/metrics` Prometheus 指标 |
-| 配置版本与备份 | 账号、模型组、价目、设置每次改动前自动快照，可查看、打点、一键回滚；整机备份包（数据库快照、计量 journal、密钥）一键生成下载，每日自动备份，上传备份包或新机 `yzapi -restore` 一键还原 |
-| 用户中心 | 模型广场、接入指引（各工具可复制配置）、API Key 管理、个人用量与日志 |
-| 审计 | 可选 Elasticsearch 8.x / 9.x 请求 / 响应正文审计，带大小上限与保留天数 |
+</details>
 
 ## 快速开始
 
@@ -83,7 +70,7 @@ docker compose up -d
 
 ### 二进制
 
-从 [Releases](../../releases) 下载对应平台的包，解压后：
+从 [Releases](https://github.com/liningbest/yzapi/releases/latest) 下载对应平台的包，解压后：
 
 ```bash
 YZAPI_DATA_DIR=/opt/yzapi ./yzapi
@@ -104,13 +91,25 @@ make run   # 本地启动，数据目录 ./data
 
 ## 五步上线
 
-1. **账号池** 添加上游账号：选供应商，填 API Key，配模型映射（请求模型名 → 上游模型名），设优先级与并发。保存时做一次最小调用验证。
+1. 在 **账号池** 选择供应商，填写 API Key，将请求模型名映射到上游模型，测试连接。
 2. **模型组** 把请求模型按顺序编组，作为授权与 failover 的单位。
 3. **用户组** 设置并发、Token 配额、授权模型组。
 4. **用户** 创建成员并归入用户组。
 5. **设置 → 基础设置** 把接入地址改成成员实际访问网关的地址，例如 `https://gateway.example.com/v1`。
 
 成员登录用户中心创建自己的 API Key，打开「接入指引」，按所用工具复制配置即可。
+
+[![模型广场中的接入地址、智能路由、模型组及可用模型](docs/screenshots/models-zh.png)](docs/screenshots/models-zh.png)
+
+## 按能力选路
+
+同一个模型名可以映射到多个账号。例如，给 Magpie 和 CPA 都配置 `gpt-6.3-astra`，把 Magpie 排在前面。普通对话优先使用健康的 Magpie 账号。如果 Magpie 没有文件上传能力，CPA 的对应映射已验证并开启服务端视频读帧，指定该模型上传符合条件的 MP4 时就会选中 CPA，随后引用该文件的请求会沿用原账号和密钥。
+
+在 **账号池 → 模型映射** 中先做专项检测，再为对应映射选择已验证的能力。检测可能产生费用，结果不会自动改写设置。旧账号和未单独配置的映射继续使用原设置。模型组仍按既定顺序尝试成员模型。
+
+[![账号编辑页中两条映射分别使用自定义能力和预设默认值](docs/screenshots/mapping-zh.png)](docs/screenshots/mapping-zh.png)
+
+**服务端视频读帧默认关闭**。受限通道只支持单个不超过 32 MiB 的 MP4 和非流式单工具请求。完整 Files 通道保留「文件」即可。同一映射同时启用两者时，上传优先使用完整 Files。详见[原生 Responses 接入](docs/api.md#gpt-63-astra-与原生-responses)和[视频请求示例](docs/api.md#服务端视频读帧)。
 
 ## 接入编程工具
 
@@ -130,9 +129,11 @@ make run   # 本地启动，数据目录 ./data
 
 **Codex**（`~/.codex/config.toml`）
 
+将网关密钥放入环境变量 `YZAPI_API_KEY`，模型名从模型广场复制。下例使用已配置原生 Responses 的映射。
+
 ```toml
 model_provider = "yzapi"
-model = "gpt-5-codex"
+model = "gpt-6.3-astra"
 
 [model_providers.yzapi]
 name = "YZ AI Gateway"
@@ -157,7 +158,22 @@ curl https://gateway.example.com/v1/chat/completions \
   -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"你好"}]}'
 ```
 
-模型名容错解析（大小写、厂商前缀、日期后缀），`count_tokens`、CORS、`Retry-After` 透传，每个响应带 `X-Upstream-Account` / `X-Upstream-Model` / `X-Upstream-Protocol` 便于核对打到了哪里。跨协议转换的能力边界见 [docs/api.md](docs/api.md)。
+模型名容错解析（大小写、厂商前缀、日期后缀），`count_tokens`、CORS、`Retry-After` 透传，转发响应中的 `X-Upstream-Account` / `X-Upstream-Model` / `X-Upstream-Protocol` 便于核对打到了哪里。跨协议转换的能力边界见 [docs/api.md](docs/api.md)。
+
+## 功能一览
+
+| 模块 | 能力 |
+|---|---|
+| 对话与工具 | 四种对话协议，流式输出、函数调用、图像输入和推理预算映射。支持 Bearer、`x-api-key` 和 `x-goog-api-key` |
+| 原生 Responses | 按映射配置 10 项能力，包括 WebSocket 多轮会话、上下文压缩、文件、音视频、存储与续接、后台任务和 Codex 持续推理。支持后台任务查询、取消和断点续流 |
+| 更多接口 | 向量、图像生成与编辑、变体、自定义 JSON 接口，以及 3D 和视频生成异步任务。任务按创建者隔离，终态结算 |
+| 账号与路由 | 模型发现、多密钥、代理、优先级、权重、自动冷却和半开探测。模型组按序故障转移，`yz-auto` 结合上下文、规则和向量相似度选路 |
+| 访问控制 | OAuth2 / OIDC 单点登录、TOTP 双因素认证、只读管理员、邀请注册、Key 有效期及模型白名单 |
+| 额度与运营 | 组与 Key 并发、每分钟请求和 Token 限额、月度预算、计费系数、预付余额和兑换码 |
+| 计价与对账 | 从 LiteLLM、EasyCLIProxyAPI、URL 或文件预览并同步价格。缓存读写分项计价，保留调用时的单价，支持计量日志回放和小时汇总对账 |
+| 监控与审计 | 调用尝试链路、499 断连分布、Prometheus `/metrics`、敏感词与语义审核、拦截或仅审计、可选 Elasticsearch 正文归档 |
+| 配置与备份 | 配置快照、回滚、定时备份和整机恢复。备份包含数据库、计量日志及密钥 |
+| 用户中心 | 模型广场、在线调试、接入指引、个人 Key、用量与日志 |
 
 ## 支持的供应商
 
@@ -210,7 +226,7 @@ yzapi -reset-password admin
 | 200 KB | 1.6 ms | 4.3 ms | 2.7 ms |
 | 1 MB | 5.8 ms | 18.2 ms | 12.4 ms |
 
-真实模型首字延迟以数百毫秒到数秒计，网关不会成为瓶颈。吞吐基准（128 并发，非流式约 31k req/s，流式约 10k req/s）见 `scripts/bench.sh`；首字节基准见 `scripts/bench-bigbody.sh`。调用日志里的排队时间、上游响应头时间、首内容时间三段计时可以直接定位真实流量的瓶颈在哪一段。
+实际延迟取决于部署环境、请求体大小和上游响应速度。吞吐基准（128 并发，非流式约 31k req/s，流式约 10k req/s）见 `scripts/bench.sh`；首字节基准见 `scripts/bench-bigbody.sh`。调用日志里的排队时间、上游响应头时间、首内容时间三段计时可以直接定位真实流量的瓶颈在哪一段。
 
 ## 测试
 
@@ -222,7 +238,7 @@ make crud                      # 管理 / 用户 API 全量往返，93 项
 
 ## 高可用
 
-多实例共享 PostgreSQL，前置负载均衡。统一 `YZAPI_JWT_SECRET`，把 `data/security/credential.key` 复制到每个实例（上游 API Key 用它加密）。并发计数为实例内计数，多实例时按实例数折算上限。
+多实例共享 PostgreSQL，前置负载均衡。统一 `YZAPI_JWT_SECRET`，把 `data/security/credential.key` 复制到每个实例（上游 API Key 用它加密）。并发计数为实例内计数，多实例时按实例数折算上限。启用预付费后，建议使用单实例或按用户固定实例，保证余额检查一致。
 
 ## 目录结构
 
@@ -251,8 +267,8 @@ docs/               部署指南、API 契约、性能建议、价目来源、�
 ## 设计取舍
 
 - **不做配额预占**：并发与配额在请求准入时判断，Token 在结束时计数，避免预占带来的误拒。
-- **不内置订阅账号 OAuth 池**：只对接官方 API Key，凭据在数据目录内加密存储。
-- **先观测再优化**：数据面每次改动都以首字节与并发基准对照；本地基准里网关在 200 KB 会话体上的开销低于真实首字的 1%。
+- **上游凭据**。网关可对接供应商 API 和 Magpie、CPA 等中转，密钥加密存储。订阅账号的 OAuth 登录和刷新由上游负责。
+- **先观测再优化**：数据面每次改动都以首字节与并发基准对照。
 - **管理接口幂等**：创建类接口由数据库唯一索引保证重复提交不产生重复资源；写库成功但运行态刷新失败时返回 503 并明确告知已提交，提供一键重载。
 
 ## 贡献
