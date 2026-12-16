@@ -217,6 +217,7 @@ func (s *Server) Register(r *gin.Engine) {
 		lg := admin.Group("/logs")
 		lg.GET("", s.listLogs)
 		lg.GET("/filters", s.logFilters)
+		lg.GET("/diagnostics", s.logDiagnostics)
 		lg.GET("/:id", s.getLog)
 		lg.GET("/:id/body", s.requireWriteAdmin(), s.getLogBody)
 

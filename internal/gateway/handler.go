@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,21 +37,29 @@ type request struct {
 	group     *GroupView
 	snap      *Snapshot
 
-	raw          map[string]json.RawMessage
-	scan         jsonScan
-	body         []byte
-	model        string
-	pathModel    string         // model taken from the URL (Gemini); overrides the body
-	pathStream   bool           // streaming decided by the URL (Gemini streamGenerateContent)
-	endpointPath string         // custom JSON endpoint: client path under /v1, e.g. "/systemone"
-	imagePath    string         // images: "/images/generations" | "/images/edits" | "/images/variations"
-	form         *multipartBody // set when the client sent multipart/form-data (image edits / variations, async task creation)
-	asyncCreate  bool           // POST to an asynchronous custom endpoint: creates an upstream task
-	stream       bool
-	includeUsage bool
-	text         string
-	msgCount     int
-	textReady    bool
+	raw                   map[string]json.RawMessage
+	scan                  jsonScan
+	body                  []byte
+	model                 string
+	pathModel             string // model taken from the URL (Gemini); overrides the body
+	pathStream            bool   // streaming decided by the URL (Gemini streamGenerateContent)
+	nativeOnly, longCache bool
+	legacyPrevious        bool
+	codexPersistent       bool
+	ws                    *responseSession
+	skipSyncBinding       bool
+	window                string
+	bound                 *model.CustomTask
+	streamTask            *model.CustomTask
+	endpointPath          string         // custom JSON endpoint: client path under /v1, e.g. "/systemone"
+	imagePath             string         // images: "/images/generations" | "/images/edits" | "/images/variations"
+	form                  *multipartBody // set when the client sent multipart/form-data (image edits / variations, async task creation)
+	asyncCreate           bool           // POST to an asynchronous custom endpoint: creates an upstream task
+	stream                bool
+	includeUsage          bool
+	text                  string
+	msgCount              int
+	textReady             bool
 
 	start    time.Time
 	log      *model.CallLog
@@ -100,12 +110,19 @@ func (g *Gateway) clientIP(r *http.Request) string {
 }
 
 func (g *Gateway) fail(req *request, e *GatewayError) {
+	if req.ws != nil {
+		wsError(req.r.Context(), req.ws.client, e)
+		req.wrote = true
+	}
 	if !req.wrote {
 		writeErrorProto(req.w, req.proto, e)
 		req.wrote = true
 	}
 	req.log.StatusCode = e.Status
 	req.log.Error = e.Message
+	if e == ErrBadJSON {
+		req.log.FailureStage = "parse_json"
+	}
 	switch {
 	case e == ErrContentBlocked:
 		req.log.Result = "blocked"
@@ -182,7 +199,7 @@ func (g *Gateway) finish(req *request) {
 	if g.logs.RecordDurable(l) && req.settleTask != nil {
 		g.markCreationSettled(req.settleTask)
 	}
-	if g.BodySink != nil && g.BodySink.Enabled() {
+	if !req.isFile() && g.BodySink != nil && g.BodySink.Enabled() {
 		reqLimit, _ := g.BodySink.Limits()
 		rb, rt := req.body, false
 		if len(rb) > reqLimit {
@@ -308,11 +325,26 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	g.activeUsers.touch(p.UserID)
 	g.keys.touch(p.KeyID)
 
-	if e := g.readBody(req); e != nil {
-		return e
+	if req.ws == nil {
+		if e := g.readBody(req); e != nil {
+			return e
+		}
 	}
 	body := req.body
-	if (req.proto == model.ProtoOpenAIImages || req.asyncCreate) && isMultipart(req.r.Header.Get("Content-Type")) {
+	if req.isFile() {
+		if e := validateUpload(body, req.r.Header.Get("Content-Type")); e != nil {
+			return e
+		}
+		req.form = &multipartBody{outContentType: req.r.Header.Get("Content-Type")}
+		req.model = strings.TrimSpace(req.r.Header.Get("X-YZ-Model"))
+		if req.model == "" {
+			req.model = g.fileModel(req)
+			if req.model == "" {
+				return newErr(400, "file_model_required", "Set X-YZ-Model to an authorized Responses model")
+			}
+		}
+		req.raw = map[string]json.RawMessage{}
+	} else if (req.proto == model.ProtoOpenAIImages || req.asyncCreate) && isMultipart(req.r.Header.Get("Content-Type")) {
 		// Image edits / variations upload files: parse the form, take "model" from it and
 		// keep every part (files included) for verbatim re-encoding toward the upstream.
 		f, err := parseMultipart(body, req.r.Header.Get("Content-Type"))
@@ -324,7 +356,7 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		mb, _ := json.Marshal(req.model)
 		req.raw = map[string]json.RawMessage{"model": mb}
 	} else {
-		scan, err := scanRequestJSON(body)
+		scan, err := scanJSONFields(body, req.proto == model.ProtoOpenAIResponses || req.proto == model.ProtoOpenAIChat)
 		if err != nil {
 			if errors.Is(err, errDuplicateKey) {
 				return ErrDuplicateJSONKey
@@ -404,6 +436,9 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		req.w.Header().Set("Retry-After", "5")
 		return e
 	}
+	if e := g.prepareNative(req); e != nil {
+		return e
+	}
 	if e := enforceReasoningEffort(req); e != nil {
 		return e
 	}
@@ -415,8 +450,14 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 func (g *Gateway) readBody(req *request) *GatewayError {
 	perf := g.settings.Get().Performance
 	limit := int64(perf.MaxBodyKB) * 1024
+	if req.proto == model.ProtoOpenAIResponses && perf.NativeBodyKB > 0 {
+		limit = int64(perf.NativeBodyKB) * 1024
+	}
 	if limit <= 0 {
 		limit = 20 << 20
+	}
+	if req.proto == model.ProtoOpenAIResponses {
+		limit = min(limit, 128<<20)
 	}
 	if req.r.ContentLength > limit {
 		return ErrBodyTooLarge
@@ -432,8 +473,21 @@ func (g *Gateway) readBody(req *request) *GatewayError {
 		return ErrMemoryBudget
 	}
 	req.reserved = reserve
+	readStart := time.Now()
 	body, err := readBodyLimited(http.MaxBytesReader(req.w, req.r.Body, limit), req.r.ContentLength, limit)
+	req.log.BodyReadMs = time.Since(readStart).Milliseconds()
 	if err != nil {
+		req.log.FailureStage = "upload"
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			msg := fmt.Sprintf("Incomplete request body: received %d bytes", len(body))
+			if req.r.ContentLength >= 0 {
+				msg += fmt.Sprintf(", expected %d", req.r.ContentLength)
+			}
+			if req.r.Context().Err() == context.Canceled {
+				return newErr(499, "incomplete_body", msg)
+			}
+			return newErr(400, "incomplete_body", msg)
+		}
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			return ErrBodyTooLarge
@@ -463,6 +517,9 @@ func readBodyLimited(r io.Reader, contentLen, limit int64) ([]byte, error) {
 		buf := make([]byte, contentLen+1)
 		n, err := io.ReadFull(r, buf)
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			if int64(n) < contentLen {
+				return buf[:n], io.ErrUnexpectedEOF
+			}
 			return buf[:n], nil
 		}
 		if err != nil {
@@ -920,31 +977,48 @@ func (g *Gateway) forward(req *request, cands []string) {
 	var lastMsg string
 	var lastStatus int
 
+	var wsUpgradeFailed bool
 	var lastRetryAfter time.Duration
 	skey := computeSessionKey(req)
 	stickyID := g.sticky.get(skey)
-	for _, cand := range cands {
+	for ci, cand := range cands {
 		ups := req.snap.UpstreamsFor(cand)
 		if len(ups) == 0 {
 			ups = req.snap.PassthroughFor(req.apiType) // unmapped name: accounts that take anything
 		}
-		for _, up := range orderUpstreamsSticky(ups, stickyID) {
+		for ui, up := range orderUpstreamsSticky(ups, stickyID) {
 			if tries >= maxTries {
 				break
 			}
-			if req.asyncCreate {
-				if !up.AsyncEndpoints[req.endpointPath] {
-					continue // asynchronous endpoint: only accounts that declare it as such
+			if req.bound != nil {
+				if up.ID != req.bound.AccountID {
+					continue
 				}
-			} else if req.endpointPath != "" && !up.Endpoints[req.endpointPath] {
-				continue // custom endpoint: only accounts that declare this path
+				if _, _, _, ok := up.nativeKey(req.bound); !ok {
+					continue
+				}
 			}
-			proto := pickProto(up, req.proto, conversion)
-			if proto == "" {
-				continue
+			if req.proto == model.ProtoCustomJSON && req.endpointPath != "" {
+				endpoints := up.Endpoints
+				if req.asyncCreate {
+					endpoints = up.AsyncEndpoints
+				}
+				if !endpoints[req.endpointPath] {
+					continue
+				}
 			}
 			upstreamModel := up.mapModel(cand)
-			if req.limits.money() && !g.priced(up.Provider, upstreamModel) {
+			protected := req.proto == model.ProtoOpenAIResponses && NativeModel(all.Basic.NativeResponsesModels, req.model, cand, upstreamModel)
+			if protected && req.legacyPrevious {
+				lastStatus, lastMsg = 400, "Unregistered previous_response_id for protected model"
+				continue
+			}
+			native := req.nativeOnly || protected
+			proto := pickProto(up, req.proto, conversion && !native)
+			if proto == "" || !up.supportsRequest(req, proto) {
+				continue
+			}
+			if !req.isFile() && req.limits.money() && !g.priced(up.Provider, upstreamModel) {
 				// A spending limit applies: an unpriced call could never be charged to it.
 				req.skipUnpriced = true
 				continue
@@ -996,6 +1070,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 					t.Stop()
 					g.health.abortProbeModel(up.ID, upstreamModel)
 					ctr.release()
+					req.log.FailureStage = "retry"
 					req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
 					req.wrote = true
 					g.finish(req)
@@ -1030,8 +1105,8 @@ func (g *Gateway) forward(req *request, cands []string) {
 					ctx, cancel = context.WithCancel(req.r.Context())
 				}
 				t0 := time.Now()
-				sent := false
-				apiKey, keyIdx, keyHash, okKey := up.pickKey(g.health)
+				var sent atomic.Bool
+				apiKey, keyIdx, keyHash, okKey := req.selectKey(up, g.health)
 				if !okKey {
 					cancel()
 					if lastStatus == 0 {
@@ -1041,14 +1116,26 @@ func (g *Gateway) forward(req *request, cands []string) {
 					return false
 				}
 				req.usedKeyIdx, req.usedKeyHash = keyIdx, keyHash
-				resp, err := g.doUpstream(ctx, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
+				req.skipSyncBinding = !up.feature("storage")
+				if req.ws != nil {
+					defer cancel()
+					done := g.tryWS(ctx, req, up, rec, apiKey, body, cooldown, t0)
+					if !done {
+						wsUpgradeFailed = true
+					}
+					// Model cooldown settles a model probe. A half-open account
+					// probe still needs the deferred cleanup on failure.
+					probeSettled = !probing || !g.health.isProbingModel(up.ID, upstreamModel)
+					return done
+				}
+				resp, err := g.callWithHeaders(ctx, req, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
 				// Older OpenAI-compatible servers reject stream_options; retry once without the injection.
 				if err == nil && resp.StatusCode == 400 && dropUsage {
 					msg, rawErr := readErrorBody(resp)
 					if strings.Contains(msg, "stream_options") {
 						if b2, e2 := stripStreamOptions(body); e2 == nil {
 							body, dropUsage = b2, false
-							resp, err = g.doUpstream(ctx, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
+							resp, err = g.callWithHeaders(ctx, req, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
 						} else {
 							resp.Body = io.NopCloser(bytes.NewReader(rawErr))
 							resp.ContentLength = int64(len(rawErr))
@@ -1059,12 +1146,16 @@ func (g *Gateway) forward(req *request, cands []string) {
 					}
 				}
 				rec.LatencyMs = time.Since(t0).Milliseconds()
+				req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
+				req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
 				if err != nil {
+					req.log.UpstreamLatencyMs += rec.LatencyMs
+					req.log.FailureStage = "wait_headers"
 					cancel()
 					if req.r.Context().Err() != nil {
 						rec.Error = "client disconnected"
 						// The client went away, but the upstream may already have processed the request.
-						rec.UsageStatus = networkFailureUsage(err, sent)
+						rec.UsageStatus = networkFailureUsage(err, sent.Load())
 						req.attempts = append(req.attempts, rec)
 						req.log.Result = "client_error"
 						req.log.Error = "client disconnected"
@@ -1074,13 +1165,13 @@ func (g *Gateway) forward(req *request, cands []string) {
 						return true
 					}
 					rec.Error = err.Error()
-					rec.UsageStatus = networkFailureUsage(err, sent)
+					rec.UsageStatus = networkFailureUsage(err, sent.Load())
 					req.attempts = append(req.attempts, rec)
 					g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "network")).Inc()
 					g.health.failWithStatus(up.ID, 502, cooldown, err.Error())
 					probeSettled = true
 					lastMsg, lastStatus = err.Error(), 502
-					if req.asyncCreate && sent {
+					if (req.asyncCreate || req.isFile()) && sent.Load() {
 						// The task request reached the upstream, which may have created the
 						// task: another account would create a second, separately billed one.
 						g.fail(req, newErr(502, "upstream_failed", "Upstream failed after receiving the task request (not retried, to avoid creating a duplicate task): "+truncate(sanitizeUpstreamError(err.Error()), 300)))
@@ -1089,7 +1180,9 @@ func (g *Gateway) forward(req *request, cands []string) {
 					return false
 				}
 				rec.StatusCode = resp.StatusCode
+				req.log.FailureStage = ""
 				if resp.StatusCode >= 300 {
+					req.log.FailureStage = "upstream_http"
 					retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 					msg, raw := readErrorBody(resp)
 					cancel()
@@ -1106,6 +1199,9 @@ func (g *Gateway) forward(req *request, cands []string) {
 						if u.CacheWriteTokens > 0 {
 							rec.CacheWriteTokens = int64(u.CacheWriteTokens)
 						}
+						if req.longCache && !u.CacheWriteSplit {
+							u.CacheWriteLongTokens = u.CacheWriteTokens
+						}
 						if u.CacheWriteLongTokens > 0 {
 							rec.CacheWriteLongTokens = int64(u.CacheWriteLongTokens)
 						}
@@ -1116,7 +1212,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 						rec.UsageStatus = httpFailureUsage(resp.StatusCode)
 					}
 					req.attempts = append(req.attempts, rec)
-					req.log.UpstreamLatencyMs += rec.LatencyMs
+					req.log.UpstreamLatencyMs += time.Since(t0).Milliseconds()
 					if retryable(resp.StatusCode) {
 						g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", failureKind(resp.StatusCode))).Inc()
 						switch {
@@ -1154,7 +1250,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 							probeSettled = true
 						}
 						lastMsg, lastStatus = msg, resp.StatusCode
-						if req.asyncCreate && resp.StatusCode >= 500 {
+						if (req.asyncCreate || req.isFile()) && (resp.StatusCode >= 500 || req.proto == model.ProtoOpenAIResponses && resp.StatusCode == http.StatusRequestTimeout) {
 							// A 5xx may come after the upstream stored the task; only explicit
 							// refusals (401/402/403/404/408/429) move on to another account.
 							g.fail(req, newErr(502, "upstream_failed", "Upstream failed after receiving the task request (not retried, to avoid creating a duplicate task): "+truncate(sanitizeUpstreamError(msg), 300)))
@@ -1188,14 +1284,17 @@ func (g *Gateway) forward(req *request, cands []string) {
 				// client, peek until a real SSE event line arrives (skipping whitespace
 				// and ":" keepalive comments) so a reset / idle-timeout / comment-only
 				// 200 stream seamlessly fails over to another candidate account.
-				// A bounded header-wait (<= 10s) commits HTTP 200 early for slow-thinking
+				// A bounded header-wait (<= 1s) commits HTTP 200 early for slow-thinking
 				// models so reverse proxies never time out waiting for headers.
 				var prePeeked []byte
 				ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-				if req.stream && strings.HasPrefix(ct, "text/event-stream") && preFirstRetries < 1 && tries < maxTries {
+				hasFallback := req.bound == nil && (ui+1 < len(ups) || ci+1 < len(cands))
+				if hasFallback && req.stream && !req.asyncCreate && strings.HasPrefix(ct, "text/event-stream") && preFirstRetries < 1 && tries < maxTries {
 					idleWait := time.Duration(perf.StreamIdleTimeout) * time.Second
 					peeked, nextBody, perr := peekFirstSSE(req.r.Context(), resp.Body, idleWait, cancel)
 					if perr != nil {
+						req.log.UpstreamLatencyMs += time.Since(t0).Milliseconds()
+						req.log.FailureStage = "wait_event"
 						resp.Body.Close()
 						cancel()
 						if req.r.Context().Err() != nil {
@@ -1227,9 +1326,6 @@ func (g *Gateway) forward(req *request, cands []string) {
 				g.Metrics.UpstreamAttempts.With(metrics.Label("outcome", "ok")).Inc()
 				rec.UsageStatus = model.UsageUnknown
 				req.attempts = append(req.attempts, rec)
-				req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
-				req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
-				req.log.FirstByteMs = time.Since(req.start).Milliseconds()
 				g.health.okModel(up.ID, upstreamModel)
 				if len(up.APIKeys) > 1 {
 					g.health.okKey(up.ID, keyHash)
@@ -1246,6 +1342,10 @@ func (g *Gateway) forward(req *request, cands []string) {
 				return
 			}
 		}
+	}
+	if wsUpgradeFailed {
+		g.fail(req, newErr(502, "ws_upgrade_failed", "WebSocket upgrade failed on all attempted upstreams"))
+		return
 	}
 	if lastStatus == 0 {
 		if req.skipUnpriced {
@@ -1310,7 +1410,9 @@ func (g *Gateway) priceAttempts(req *request) {
 		}
 		var micros int64
 		var ok bool
-		if dp, isDetailed := (*pp).(DetailedPricer); isDetailed {
+		if wp, okWindow := (*pp).(WindowPricer); okWindow && a.CompletionWindow != "" {
+			micros, ok = wp.CostWindow(a.Provider, a.Model, a.PromptTokens, a.CompletionTokens, a.CachedTokens, a.CacheWriteTokens, a.CacheWriteLongTokens, a.ServiceTier, a.CompletionWindow)
+		} else if dp, isDetailed := (*pp).(DetailedPricer); isDetailed {
 			micros, ok = dp.CostDetailed(a.Provider, a.Model, a.PromptTokens, a.CompletionTokens, a.CachedTokens, a.CacheWriteTokens, a.CacheWriteLongTokens, a.ServiceTier)
 		} else {
 			micros, ok = (*pp).Cost(a.Provider, a.Model, a.PromptTokens, a.CompletionTokens, a.CachedTokens, a.CacheWriteTokens)
@@ -1514,6 +1616,9 @@ func (g *Gateway) buildBody(req *request, proto, upstreamModel string) (body []b
 		// Gemini carries the model in the URL and rejects unknown body fields.
 		return req.body, false, nil
 	}
+	if req.isFile() {
+		return req.body, false, nil
+	}
 	if req.form != nil {
 		// Multipart (image edits / variations): re-encode every part unchanged, files
 		// included, with only the "model" field replaced by the upstream name.
@@ -1637,7 +1742,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 			rawDst = kw
 		}
 		var dst io.Writer = rawDst
-		if g.BodySink != nil && g.BodySink.Enabled() {
+		if !req.isFile() && g.BodySink != nil && g.BodySink.Enabled() {
 			_, respLimit := g.BodySink.Limits()
 			req.capture = &capWriter{w: rawDst, limit: respLimit}
 			dst = req.capture
@@ -1659,8 +1764,18 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		// was accepted by the connection. Same reference point as the non-stream branch
 		// (after a successful Write); neither is "the client has seen text".
 		dst = &firstContentWriter{w: dst, proto: req.proto, onFirst: func() {
-			req.log.FirstContentMs = time.Since(req.start).Milliseconds()
+			req.log.FirstContentMs = max(1, time.Since(req.start).Milliseconds())
 		}}
+
+		in := &streamInput{Reader: body, req: req}
+		out := &streamOutput{dst: dst, input: in, cancel: cancel}
+		body, dst = in, out
+		writeFlush := flush
+		flush = func() {
+			if !out.failed {
+				writeFlush()
+			}
+		}
 
 		var usage convert.Usage
 		var known bool
@@ -1668,7 +1783,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		var up *convert.Usage
 		switch {
 		case upProto == req.proto:
-			usage, known, err = passthroughStream(body, dst, flush, upProto, dropUsage)
+			usage, known, err = passthroughStream(body, dst, flush, upProto, dropUsage, g.responseObserver(req))
 		case upProto == model.ProtoOpenAIChat && req.proto == model.ProtoAnthropicMessages:
 			up, err = convert.ChatStreamToAnthropic(body, dst, flush, req.model)
 		case upProto == model.ProtoOpenAIChat && req.proto == model.ProtoOpenAIResponses:
@@ -1729,11 +1844,18 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		}
 		req.log.UpstreamLatencyMs += time.Since(t0).Milliseconds()
 		req.log.ClientWriteMs = tw.spent.Milliseconds()
-		setUsage(req, usage, known, err == nil)
+		if req.streamTask != nil && req.asyncCreate && req.settleTask == nil {
+			req.attempts[len(req.attempts)-1].UsageStatus = model.UsageNone
+		} else {
+			setUsage(req, usage, known, err == nil)
+		}
+		if err != nil || out.failed {
+			req.log.FailureStage = req.streamFailureStage()
+		}
 		switch {
-		case err == nil:
+		case err == nil && !out.failed:
 			req.log.Result, req.log.StatusCode = "success", 200
-		case req.r.Context().Err() != nil:
+		case out.failed || req.r.Context().Err() != nil:
 			req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
 		case errors.Is(err, convert.ErrIncomplete):
 			// Bytes already reached the client; record the truncation instead of pretending success.
@@ -1751,7 +1873,7 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	}
 
 	var dst io.Writer = w
-	if g.BodySink != nil && g.BodySink.Enabled() {
+	if !req.isFile() && g.BodySink != nil && g.BodySink.Enabled() {
 		_, respLimit := g.BodySink.Limits()
 		req.capture = &capWriter{w: w, limit: respLimit}
 		dst = req.capture
@@ -1762,6 +1884,12 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	req.log.UpstreamLatencyMs += time.Since(t0).Milliseconds()
 	if err != nil {
+		req.log.FailureStage = "response_body"
+		if req.r.Context().Err() != nil {
+			req.wrote = true
+			g.fail(req, newErr(499, "client_disconnected", "client disconnected"))
+			return
+		}
 		// Attempt stays "unknown": the upstream answered 2xx, so it consumed the request.
 		g.fail(req, newErr(502, "upstream_read_failed", "Failed reading upstream response: "+err.Error()))
 		return
@@ -1771,7 +1899,13 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		req.stream = false
 	}
 	// Book the reported usage first so a conversion failure cannot lose it.
-	if req.asyncCreate {
+	if req.isFile() {
+		if e := g.bindResource(req, raw); e != nil {
+			g.fail(req, e)
+			return
+		}
+		req.attempts[len(req.attempts)-1].UsageStatus = model.UsageNone
+	} else if req.asyncCreate {
 		// Asynchronous creation: bind the task (before the client can see its ID) and
 		// book usage by the task contract, never by the synchronous custom-json one.
 		if e := g.bindAsyncTask(req, raw); e != nil {
@@ -1781,6 +1915,12 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	} else {
 		u, ok := usageFromJSON(upProto, raw)
 		setUsage(req, u, ok, true)
+		if req.proto == model.ProtoOpenAIResponses && upProto == req.proto && req.endpointPath == "" && !req.skipSyncBinding && !req.scan.noStore {
+			if e := g.bindResource(req, raw); e != nil {
+				g.fail(req, e)
+				return
+			}
+		}
 		if upProto == model.ProtoCustomJSON && ok && u.TotalTokens == 0 && len(req.attempts) > 0 {
 			// Custom JSON contract: a usage block that explicitly reports zero counts is a
 			// known, zero-consumption answer, unlike a reply that reports no usage at all.
@@ -1806,10 +1946,11 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 	n, werr := dst.Write(out)
 	req.log.ClientWriteMs = tw.spent.Milliseconds()
 	if werr == nil && n > 0 {
-		req.log.FirstContentMs = time.Since(req.start).Milliseconds() // body accepted by the connection
+		req.log.FirstContentMs = max(1, time.Since(req.start).Milliseconds()) // body accepted by the connection
 	}
 	req.wrote = true
-	if werr != nil && req.r.Context().Err() != nil {
+	if werr != nil {
+		req.log.FailureStage = "response_body"
 		req.log.Result, req.log.StatusCode, req.log.Error = "client_error", 499, "client disconnected"
 	} else {
 		req.log.Result, req.log.StatusCode = "success", status
@@ -1849,7 +1990,8 @@ func chainStream(body io.Reader, w io.Writer, flush func(), model string, cancel
 		if u.CacheWriteTokens == 0 {
 			u.CacheWriteTokens = firstUsage.CacheWriteTokens
 		}
-		if u.CacheWriteLongTokens == 0 {
+		if !u.CacheWriteSplit && u.CacheWriteLongTokens == 0 {
+			u.CacheWriteSplit = firstUsage.CacheWriteSplit
 			u.CacheWriteLongTokens = firstUsage.CacheWriteLongTokens
 		}
 		if u.ServiceTier == "" {
@@ -1911,6 +2053,7 @@ func setUsage(req *request, u convert.Usage, known bool, complete bool) {
 		return
 	}
 	a := &req.attempts[len(req.attempts)-1]
+	a.CompletionWindow = req.window
 	a.PromptTokens = int64(u.PromptTokens)
 	a.CompletionTokens = int64(u.CompletionTokens)
 	if u.PromptTokensDetails != nil {
@@ -1918,6 +2061,9 @@ func setUsage(req *request, u convert.Usage, known bool, complete bool) {
 	}
 	if u.CacheWriteTokens > 0 {
 		req.log.CacheWriteTokens = int64(u.CacheWriteTokens)
+	}
+	if req.longCache && !u.CacheWriteSplit {
+		u.CacheWriteLongTokens = u.CacheWriteTokens
 	}
 	if u.CacheWriteLongTokens > 0 {
 		a.CacheWriteLongTokens = int64(u.CacheWriteLongTokens)

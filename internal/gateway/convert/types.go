@@ -71,7 +71,8 @@ type Usage struct {
 	// cache_creation_input_tokens); billed at its own rate, never sent to clients.
 	CacheWriteTokens int `json:"-"`
 	// CacheWriteLongTokens is the subset of CacheWriteTokens written with long TTL (e.g. 1h/12h).
-	CacheWriteLongTokens int `json:"-"`
+	CacheWriteLongTokens int  `json:"-"`
+	CacheWriteSplit      bool `json:"-"`
 	// ServiceTier records the effective billing tier reported by upstream (e.g. fast, ultrafast, flex).
 	ServiceTier string `json:"-"`
 }
@@ -189,3 +190,24 @@ type ResponsesRequest struct {
 }
 
 func strPtr(s string) *string { return &s }
+
+// ResponseInputDetails is shared by JSON, SSE and converted Responses usage.
+type ResponseInputDetails struct {
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	Split            *struct {
+		Short int `json:"ttl_30m_tokens"`
+		Long  int `json:"ttl_12h_tokens"`
+	} `json:"cache_write_tokens_details,omitempty"`
+}
+
+func (d ResponseInputDetails) ApplyWrites(u *Usage) {
+	u.CacheWriteTokens = d.CacheWriteTokens
+	u.CacheWriteLongTokens = 0
+	u.CacheWriteSplit = false
+	if s := d.Split; s != nil && s.Short >= 0 && s.Long >= 0 && s.Short+s.Long >= 0 && (d.CacheWriteTokens == 0 || s.Short+s.Long == d.CacheWriteTokens) {
+		u.CacheWriteSplit = true
+		u.CacheWriteTokens = s.Short + s.Long
+		u.CacheWriteLongTokens = s.Long
+	}
+}

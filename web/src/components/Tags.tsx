@@ -111,10 +111,10 @@ export function HealthTag({
   return hasTip ? <Tooltip title={tip}>{node}</Tooltip> : node;
 }
 
-export function ResultTag({ result }: { result: LogResult | string }) {
+export function ResultTag({ result, code }: { result: LogResult | string; code?: number }) {
   const { t } = useTranslation();
   const tone = RESULT_COLORS[result] ?? 'neutral';
-  const text = t(`result.${result}`, { defaultValue: result });
+  const text = code === 499 ? t('result.disconnected') : t(`result.${result}`, { defaultValue: result });
   if (result === 'blocked') {
     return (
       <StatusDot tone="danger" style={{ color: 'var(--yz-danger)' }}>

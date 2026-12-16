@@ -18,26 +18,28 @@ import (
 
 // Upstream is a decrypted, ready-to-use view of an account.
 type Upstream struct {
-	ID             uint
-	Name           string
-	Provider       string
-	Type           string
-	BaseURL        string
-	APIKey         string
-	APIKeys        []string // primary key followed by any extra pooled keys
-	APIKeyHashes   []string // SHA-256 hex hashes matching APIKeys for index-independent cooldown & task binding
-	keyCursor      *atomic.Uint64
-	ProxyURL       string
-	AuthHeader     string
-	Protocols      map[string]bool
-	Mappings       map[string]string // request model -> upstream model
-	Priority       int
-	Weight         int
-	MaxConcurrency int
-	Passthrough    bool            // accepts unmapped model names as-is
-	Endpoints      map[string]bool // custom accounts: client paths under /v1 this account serves
-	AsyncEndpoints map[string]bool // custom accounts: asynchronous task paths under /v1
-	Extra          map[string]any
+	ResponsesMode     string
+	ResponsesFeatures []string
+	ID                uint
+	Name              string
+	Provider          string
+	Type              string
+	BaseURL           string
+	APIKey            string
+	APIKeys           []string // primary key followed by any extra pooled keys
+	APIKeyHashes      []string // SHA-256 hex hashes matching APIKeys for index-independent cooldown & task binding
+	keyCursor         *atomic.Uint64
+	ProxyURL          string
+	AuthHeader        string
+	Protocols         map[string]bool
+	Mappings          map[string]string // request model -> upstream model
+	Priority          int
+	Weight            int
+	MaxConcurrency    int
+	Passthrough       bool            // accepts unmapped model names as-is
+	Endpoints         map[string]bool // custom accounts: client paths under /v1 this account serves
+	AsyncEndpoints    map[string]bool // custom accounts: asynchronous task paths under /v1
+	Extra             map[string]any
 }
 
 func (u *Upstream) HasProtocol(p string) bool { return u.Protocols[p] }
@@ -115,8 +117,11 @@ type GroupView struct {
 	TokenQuota            int64
 	TokensPerMinute       int64
 	RequestsPerMinute     int
-	BillingFactor         float64         // price coefficient (normalized: never 0)
-	MoneyQuota            int64           // monthly billed-amount cap, ledger micros (0 = none)
+	BillingFactor         float64 // price coefficient (normalized: never 0)
+	MoneyQuota            int64   // monthly billed-amount cap, ledger micros (0 = none)
+	AllowCodexPersistent  bool
+	AllowPersistent       bool
+	PersistentMaxTokens   int
 	MaxReasoningEffort    string          // "" = unlimited
 	ReasoningEffortAction string          // "downgrade" (default) | "reject"
 	Allowed               map[string]bool // nil = all models allowed
@@ -475,7 +480,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type,
 			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, APIKeys: keys, APIKeyHashes: keyHashes, keyCursor: &atomic.Uint64{},
 			ProxyURL: strings.TrimSpace(a.ProxyURL), AuthHeader: auth,
-			Protocols: map[string]bool{}, Mappings: map[string]string{},
+			ResponsesMode: a.ResponsesMode, ResponsesFeatures: a.ResponsesFeatures, Protocols: map[string]bool{}, Mappings: map[string]string{},
 			Priority: a.Priority, Weight: max(a.Weight, 1), MaxConcurrency: a.MaxConcurrency, Passthrough: a.PassthroughModels,
 		}
 		if a.PassthroughModels {
@@ -563,7 +568,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		gv := &GroupView{ID: g.ID, Name: g.Name, Enabled: g.Enabled, MaxConcurrency: g.MaxConcurrency,
 			KeyMaxConcurrency: g.KeyMaxConcurrency, TokenQuota: g.TokenQuota, TokensPerMinute: g.TokensPerMinute, RequestsPerMinute: g.RequestsPerMinute,
 			BillingFactor: NormalizeFactor(g.BillingFactor), MoneyQuota: g.MoneyQuotaMicros,
-			MaxReasoningEffort: g.MaxReasoningEffort, ReasoningEffortAction: g.ReasoningEffortAction}
+			AllowCodexPersistent: g.AllowCodexPersistent, AllowPersistent: g.AllowPersistent, PersistentMaxTokens: g.PersistentMaxTokens, MaxReasoningEffort: g.MaxReasoningEffort, ReasoningEffortAction: g.ReasoningEffortAction}
 		if len(g.ModelGroups) > 0 {
 			gv.Allowed = map[string]bool{}
 			gv.ModelGroupNames = map[string]bool{}

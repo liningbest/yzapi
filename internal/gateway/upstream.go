@@ -197,9 +197,9 @@ type upstreamCall struct {
 	contentType string // request body media type; empty = application/json
 	body        []byte
 	stream      bool
-	headers     http.Header // selected client headers to forward
-	sent        *bool       // set once the request has been written to the upstream connection
-	async       bool        // creates an asynchronous custom task
+	headers     http.Header  // selected client headers to forward
+	sent        *atomic.Bool // set once the request has been written to the upstream connection
+	async       bool         // creates an asynchronous custom task
 }
 
 type attemptRecord struct {
@@ -219,6 +219,7 @@ type attemptRecord struct {
 	CachedTokens         int64  `json:"cached_tokens,omitempty"`
 	CacheWriteTokens     int64  `json:"cache_write_tokens,omitempty"`
 	CacheWriteLongTokens int64  `json:"cache_write_long_tokens,omitempty"`
+	CompletionWindow     string `json:"completion_window,omitempty"`
 	ServiceTier          string `json:"service_tier,omitempty"`
 	CostMicros           int64  `json:"cost_micros,omitempty"` // ledger currency (USD), 1e-6 units
 	CostKnown            bool   `json:"cost_known,omitempty"`
@@ -229,7 +230,7 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 	if c.sent != nil {
 		// Once the request is on the wire the upstream may bill it even if we never see
 		// a response, so record that moment for usage classification.
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { *c.sent = true }})
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { c.sent.Store(true) }})
 	}
 	if c.proto == model.ProtoGemini && c.path == "" && !validGeminiModel(c.model) {
 		return nil, fmt.Errorf("invalid gemini model name %q", c.model)
@@ -436,12 +437,10 @@ func usageFromJSON(proto string, raw []byte) (u convert.Usage, ok bool) {
 		var r struct {
 			ServiceTier string `json:"service_tier"`
 			Usage       *struct {
-				InputTokens        int `json:"input_tokens"`
-				OutputTokens       int `json:"output_tokens"`
-				TotalTokens        int `json:"total_tokens"`
-				InputTokensDetails struct {
-					CachedTokens int `json:"cached_tokens"`
-				} `json:"input_tokens_details"`
+				InputTokens        int                          `json:"input_tokens"`
+				OutputTokens       int                          `json:"output_tokens"`
+				TotalTokens        int                          `json:"total_tokens"`
+				InputTokensDetails convert.ResponseInputDetails `json:"input_tokens_details"`
 			} `json:"usage"`
 		}
 		if json.Unmarshal(raw, &r) != nil || r.Usage == nil {
@@ -449,6 +448,7 @@ func usageFromJSON(proto string, raw []byte) (u convert.Usage, ok bool) {
 		}
 		u.PromptTokens, u.CompletionTokens, u.TotalTokens = r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.TotalTokens
 		u.ServiceTier = r.ServiceTier
+		r.Usage.InputTokensDetails.ApplyWrites(&u)
 		if r.Usage.InputTokensDetails.CachedTokens > 0 {
 			u.PromptTokensDetails = &struct {
 				CachedTokens int `json:"cached_tokens"`
@@ -560,7 +560,7 @@ func usageFromJSON(proto string, raw []byte) (u convert.Usage, ok bool) {
 // dropUsageOnly removes OpenAI usage-only chunks that the client did not ask for.
 // It returns convert.ErrIncomplete when the stream ends without its terminal event and
 // an upstreamError when the upstream signalled a failure inside the stream.
-func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dropUsageOnly bool) (convert.Usage, bool, error) {
+func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dropUsageOnly bool, observe ...func([]byte) error) (convert.Usage, bool, error) {
 	var usage convert.Usage
 	known := false
 	done := false
@@ -685,7 +685,7 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 				}
 			}
 			switch evType {
-			case "response.completed", "response.incomplete":
+			case "response.completed", "response.incomplete", "response.cancelled", "response.canceled":
 				done = true
 			case "response.failed", "error":
 				var e struct {
@@ -703,17 +703,25 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 				}
 				upstreamErr = &upstreamError{msg: "upstream error event: " + msg}
 			}
-			if strings.HasSuffix(evType, "completed") || strings.HasSuffix(evType, "incomplete") || strings.Contains(data, `"usage"`) || strings.Contains(data, `"service_tier"`) {
+			if len(observe) > 0 && observe[0] != nil && (evType == "response.created" || evType == "response.queued" || done || evType == "response.failed") {
+				var env struct {
+					Response json.RawMessage `json:"response"`
+				}
+				if json.Unmarshal([]byte(data), &env) == nil && len(env.Response) > 0 {
+					if err := observe[0](env.Response); err != nil {
+						return usage, known, err
+					}
+				}
+			}
+			if done || strings.Contains(data, `"usage"`) || strings.Contains(data, `"service_tier"`) {
 				var e struct {
 					Response *struct {
 						ServiceTier string `json:"service_tier"`
 						Usage       *struct {
-							InputTokens        int `json:"input_tokens"`
-							OutputTokens       int `json:"output_tokens"`
-							TotalTokens        int `json:"total_tokens"`
-							InputTokensDetails struct {
-								CachedTokens int `json:"cached_tokens"`
-							} `json:"input_tokens_details"`
+							InputTokens        int                          `json:"input_tokens"`
+							OutputTokens       int                          `json:"output_tokens"`
+							TotalTokens        int                          `json:"total_tokens"`
+							InputTokensDetails convert.ResponseInputDetails `json:"input_tokens_details"`
 						} `json:"usage"`
 					} `json:"response"`
 				}
@@ -723,6 +731,7 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 					}
 					if e.Response.Usage != nil {
 						usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens = e.Response.Usage.InputTokens, e.Response.Usage.OutputTokens, e.Response.Usage.TotalTokens
+						e.Response.Usage.InputTokensDetails.ApplyWrites(&usage)
 						if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 							usage.PromptTokensDetails = &struct {
 								CachedTokens int `json:"cached_tokens"`
@@ -816,7 +825,7 @@ func fmtErr(err error) string {
 
 const (
 	ssePeekMaxBytes   = 64 << 10
-	ssePeekHeaderWait = 10 * time.Second
+	ssePeekHeaderWait = time.Second
 )
 
 // isCompleteSSEPayload reports whether a trimmed SSE data payload is complete enough to

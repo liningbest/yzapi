@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"strings"
+
+	"yzapi/internal/model"
 )
 
 // effortRank orders reasoning effort levels from lowest to highest.
@@ -87,7 +89,7 @@ func spliceSpan(req *request, sp byteSpan, replacement []byte) {
 	out = append(out, replacement...)
 	out = append(out, req.body[sp.end:]...)
 	req.body = out
-	if sc, err := scanRequestJSON(req.body); err == nil {
+	if sc, err := scanJSONFields(req.body, req.proto == model.ProtoOpenAIResponses || req.proto == model.ProtoOpenAIChat); err == nil {
 		req.scan = sc
 	}
 }
@@ -107,6 +109,9 @@ func effortExceeds(cur string, maxRank int) bool {
 // Fast path: returns nil immediately with 0 allocations when the group has no cap
 // or the request declares none of these fields.
 func enforceReasoningEffort(req *request) *GatewayError {
+	if req.codexPersistent {
+		return nil
+	}
 	if req == nil || req.group == nil || req.group.MaxReasoningEffort == "" || req.form != nil {
 		return nil
 	}

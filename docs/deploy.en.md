@@ -114,11 +114,12 @@ After creation, check in the compose details that the container status is `healt
 
 ### 3.3 Reverse proxy and HTTPS
 
-1Panel "Websites → Create Website → Reverse Proxy" (网站 → 创建网站 → 反向代理): enter your domain, proxy address `http://127.0.0.1:8080`. After creation open that website's "Config → Reverse Proxy → Edit" (配置 → 反向代理 → 编辑) and replace `location /` with the content of [deploy/1panel/proxy.conf](../deploy/1panel/proxy.conf). Three key points:
+1Panel "Websites → Create Website → Reverse Proxy" (网站 → 创建网站 → 反向代理): enter your domain, proxy address `http://127.0.0.1:8080`. After creation open that website's "Config → Reverse Proxy → Edit" (配置 → 反向代理 → 编辑) and replace `location /` with the content of [deploy/1panel/proxy.conf](../deploy/1panel/proxy.conf). Keep the actual address and port of your gateway in `proxy_pass`.
 
-- `proxy_buffering off`: otherwise streamed answers are accumulated and only emitted as a whole at the end.
-- `proxy_read_timeout 600s`: long answers are not cut off by the 60-second default timeout.
-- `client_max_body_size 64m`: multimodal or long-context request bodies.
+- Forward `Upgrade` and `Connection` during WebSocket handshakes. Omit these headers for regular HTTP and SSE.
+- Set `proxy_buffering off` to forward streamed content promptly.
+- `proxy_read_timeout 600s` allows up to 600 seconds of silence while reading from the gateway. Other proxies and clients have independent timeouts.
+- The sample sets `client_max_body_size 64m`. Check the gateway body limits as well for large uploads.
 
 Then request a Let's Encrypt certificate under "Websites → Certificates" (网站 → 证书) and enable HTTPS with forced redirect on the site.
 

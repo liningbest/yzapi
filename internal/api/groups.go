@@ -25,6 +25,9 @@ type userGroupIn struct {
 	BillingFactor *float64 `json:"billing_factor"`
 	// MoneyQuota: monthly billed-amount cap in the display currency (omitted = unchanged / none).
 	MoneyQuota            *float64 `json:"money_quota"`
+	AllowCodexPersistent  *bool    `json:"allow_codex_persistent"`
+	AllowPersistent       *bool    `json:"allow_persistent"`
+	PersistentMaxTokens   *int     `json:"persistent_max_tokens"`
 	MaxReasoningEffort    *string  `json:"max_reasoning_effort"`
 	ReasoningEffortAction *string  `json:"reasoning_effort_action"`
 }
@@ -72,8 +75,8 @@ func (s *Server) userGroupView(g *model.UserGroup, members int64) gin.H {
 		"token_quota": g.TokenQuota, "tokens_per_minute": g.TokensPerMinute, "requests_per_minute": g.RequestsPerMinute,
 		"is_default": g.IsDefault, "enabled": g.Enabled, "note": g.Note,
 		"billing_factor": gateway.NormalizeFactor(g.BillingFactor), "money_quota": s.quotaOut(g.MoneyQuotaMicros),
-		"money_used_month":     s.costOut(mu.BillMicros),
-		"max_reasoning_effort": g.MaxReasoningEffort, "reasoning_effort_action": g.ReasoningEffortAction,
+		"money_used_month":       s.costOut(mu.BillMicros),
+		"allow_codex_persistent": g.AllowCodexPersistent, "allow_persistent": g.AllowPersistent, "persistent_max_tokens": g.PersistentMaxTokens, "max_reasoning_effort": g.MaxReasoningEffort, "reasoning_effort_action": g.ReasoningEffortAction,
 		"model_group_ids": ids, "model_groups": mgs, "members_count": members, "tokens_used_month": mu.Tokens,
 		"created_at": g.CreatedAt, "updated_at": g.UpdatedAt}
 }
@@ -142,6 +145,9 @@ func validateUserGroup(in *userGroupIn) string {
 	}
 	if msg := checkMoneyQuota(in.MoneyQuota); msg != "" {
 		return msg
+	}
+	if in.PersistentMaxTokens != nil && (*in.PersistentMaxTokens < 0 || *in.PersistentMaxTokens > 128000) {
+		return "持续推理输出上限须在 0–128000 之间"
 	}
 	if in.MaxReasoningEffort != nil && !gateway.ValidReasoningEffort(*in.MaxReasoningEffort) {
 		return "推理强度上限必须为 low / medium / high / xhigh / max 或留空"
@@ -212,6 +218,15 @@ func (s *Server) createUserGroup(c *gin.Context) {
 	if in.MoneyQuota != nil {
 		g.MoneyQuotaMicros = s.pricer.FromDisplay(*in.MoneyQuota)
 	}
+	if in.AllowCodexPersistent != nil {
+		g.AllowCodexPersistent = *in.AllowCodexPersistent
+	}
+	if in.AllowPersistent != nil {
+		g.AllowPersistent = *in.AllowPersistent
+	}
+	if in.PersistentMaxTokens != nil {
+		g.PersistentMaxTokens = *in.PersistentMaxTokens
+	}
 	if in.MaxReasoningEffort != nil {
 		g.MaxReasoningEffort = strings.ToLower(strings.TrimSpace(*in.MaxReasoningEffort))
 	}
@@ -270,6 +285,15 @@ func (s *Server) updateUserGroup(c *gin.Context) {
 		}
 		if in.MoneyQuota != nil {
 			upd["money_quota_micros"] = s.pricer.FromDisplay(*in.MoneyQuota)
+		}
+		if in.AllowCodexPersistent != nil {
+			upd["allow_codex_persistent"] = *in.AllowCodexPersistent
+		}
+		if in.AllowPersistent != nil {
+			upd["allow_persistent"] = *in.AllowPersistent
+		}
+		if in.PersistentMaxTokens != nil {
+			upd["persistent_max_tokens"] = *in.PersistentMaxTokens
 		}
 		if in.MaxReasoningEffort != nil {
 			upd["max_reasoning_effort"] = strings.ToLower(strings.TrimSpace(*in.MaxReasoningEffort))

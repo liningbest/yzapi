@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { App, Button, Input, Popconfirm, Popover, Space, Tooltip, Typography } from 'antd';
+import { App, Button, Dropdown, Input, Popconfirm, Popover, Space, Tooltip, Typography } from 'antd';
 import {
   ArrowRightOutlined,
   CheckOutlined,
@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { accountsApi } from '@/api';
 import type { NormalizedError } from '@/api';
 import { NeutralTag } from '@/components';
@@ -35,6 +36,7 @@ export default function MappingsPopover({ account }: Props) {
   const { t } = useTranslation(['accounts', 'common']);
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ request_model: string; upstream_model: string }>({ request_model: '', upstream_model: '' });
@@ -70,6 +72,43 @@ export default function MappingsPopover({ account }: Props) {
     } catch (e) {
       setLatency((s) => ({ ...s, [k]: { status: 'fail', message: (e as NormalizedError).message } }));
     }
+  };
+
+  const [native, setNative] = useState<Record<string, LatencyState>>({});
+  const [probeKinds, setProbeKinds] = useState<Record<string, string>>({});
+  const probeNative = async (model: string, kind = 'function') => {
+    setProbeKinds(s => ({ ...s, [model]: kind }));
+    setNative(s => ({ ...s, [model]: { status: 'testing' } }));
+    try {
+      const r = await accountsApi.testModel(account.id, model, true, kind);
+      setNative(s => ({ ...s, [model]: r.ok ? { status: 'ok', ms: r.latency_ms } : { status: 'fail', message: r.message } }));
+    } catch (e) {
+      setNative(s => ({ ...s, [model]: { status: 'fail', message: (e as NormalizedError).message } }));
+    }
+  };
+  const renderNative = (model: string) => {
+    if (!account.protocols.includes('openai-responses')) return null;
+    const result = native[model];
+    const kinds = ['audio', 'video', ...(['magpie', 'cpa'].includes(account.responses_mode ?? '') ? ['codex_persistent'] : [])];
+    const label = kinds.includes(probeKinds[model]) ? t(`common:adminExt.cap_${probeKinds[model]}`) : 'Responses';
+    const ok = result?.status === 'ok';
+    const fail = result?.status === 'fail';
+    return (
+      <div>
+        <Tooltip title={fail ? result.message : label === 'Responses' ? t('common:adminExt.nativeProbeHint') : t('common:adminExt.probeScope')}>
+          <Button type="link" size="small" danger={fail} style={{ paddingInline: 0, fontSize: 12 }}
+            loading={result?.status === 'testing'} onClick={() => void probeNative(model)}>
+            {ok ? `${label} ✓ ${result.ms} ms` : fail ? `${label} · ${t('common:adminExt.nativeFailed')}` : t('common:adminExt.nativeProbe')}
+          </Button>
+        </Tooltip>
+        <Dropdown trigger={['click']} menu={{
+          items: kinds.map(key => ({ key, label: <Tooltip title={t('common:adminExt.probeScope')}>{t(`common:adminExt.cap_${key}`)}</Tooltip> })),
+          onClick: ({ key }) => void probeNative(model, key),
+        }}>
+          <Button size="small" type="link" disabled={result?.status === 'testing'}>{t('common:adminExt.probeMore')} ▾</Button>
+        </Dropdown>
+      </div>
+    );
   };
 
   const [cache, setCache] = useState<Record<string, { status: 'testing' | 'hit' | 'miss' | 'fail'; message?: string; detail?: string }>>({});
@@ -256,6 +295,7 @@ export default function MappingsPopover({ account }: Props) {
                     <span className="yz-mono" style={{ color: 'var(--yz-text-secondary)' }}>
                       {r.upstream_model}
                     </span>
+                    {canWrite && renderNative(r.upstream_model)}
                   </td>
                   <td style={cell}>
                     <Space size={4}>
@@ -264,7 +304,7 @@ export default function MappingsPopover({ account }: Props) {
                     </Space>
                   </td>
                   <td style={{ ...cell, whiteSpace: 'nowrap' }}>
-                    <Space size={0}>
+                    {canWrite && <Space size={0}>
                       <Tooltip title={t('accounts:mappings.test')}>
                         <Button
                           type="text"
@@ -296,7 +336,7 @@ export default function MappingsPopover({ account }: Props) {
                           <Button type="text" size="small" danger icon={<DeleteOutlined />} />
                         </Tooltip>
                       </Popconfirm>
-                    </Space>
+                    </Space>}
                   </td>
                 </tr>
               ),
@@ -305,7 +345,7 @@ export default function MappingsPopover({ account }: Props) {
           </tbody>
         </table>
       </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
+      {canWrite && <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
         <Button
           size="small"
           icon={<PlusOutlined />}
@@ -321,7 +361,7 @@ export default function MappingsPopover({ account }: Props) {
         <Button size="small" icon={<ThunderboltOutlined />} disabled={rows.length === 0} onClick={() => void testAll()}>
           {t('accounts:mappings.testAll')}
         </Button>
-      </div>
+      </div>}
     </div>
   );
 

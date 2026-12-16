@@ -150,7 +150,7 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
       title={
         <Space size={8}>
           <span>{t('logs:detail.title')}</span>
-          {log ? <ResultTag result={log.result} /> : null}
+          {log ? <ResultTag result={log.result} code={log.status_code} /> : null}
         </Space>
       }
     >
@@ -231,7 +231,7 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
             </Descriptions.Item>
             <Descriptions.Item label={t('common:common.cachedTokens')}>{tokensNode(log.cached_tokens)}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.result')}>
-              <ResultTag result={log.result} />
+              <ResultTag result={log.result} code={log.status_code} />
             </Descriptions.Item>
             <Descriptions.Item label={t('common:common.statusCode')}>
               <StatusCodeTag code={log.status_code} />
@@ -268,16 +268,24 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
             </Descriptions.Item>
             <Descriptions.Item label={t('common:common.totalLatency')}>{formatMs(log.latency_ms)}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.upstreamLatency')}>{formatMs(log.upstream_latency_ms)}</Descriptions.Item>
+            {log.failure_stage && (
+              <Descriptions.Item span={2} label={t('logs:diag.stage')}>
+                {t(`logs:stages.${log.failure_stage}`, { defaultValue: log.failure_stage })}
+              </Descriptions.Item>
+            )}
+            <Descriptions.Item label={t('logs:diag.upload')}>{formatMs(log.body_read_ms)}</Descriptions.Item>
             <Descriptions.Item label={t('logs:detail.queueWait')}>
               <Tooltip title={t('logs:detail.queueWaitHint')}>
                 <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>{formatMs(log.queue_wait_ms ?? 0)}</span>
               </Tooltip>
             </Descriptions.Item>
+            <Descriptions.Item label={t('logs:diag.header')}>{formatMs(log.header_wait_ms || undefined)}</Descriptions.Item>
             <Descriptions.Item label={t('logs:detail.firstByte')}>
               <Tooltip title={t('logs:detail.firstByteHint')}>
-                <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>{formatMs(log.first_byte_ms)}</span>
+                <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>{formatMs(log.first_byte_ms || undefined)}</span>
               </Tooltip>
             </Descriptions.Item>
+            <Descriptions.Item label={t('logs:diag.event')}>{formatMs(log.first_event_ms || undefined)}</Descriptions.Item>
             <Descriptions.Item label={t('logs:detail.firstContent')}>
               <Tooltip title={t('logs:detail.firstContentHint')}>
                 <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>{log.first_content_ms ? formatMs(log.first_content_ms) : '-'}</span>
@@ -316,7 +324,7 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
                     </Space>
                     <div style={{ marginTop: 4, fontSize: 12 }}>
                       <Space size={8} wrap>
-                        <StatusCodeTag code={a.status_code} />
+                        {a.status_code ? <StatusCodeTag code={a.status_code} /> : <Secondary>{t('logs:diag.noHeaders')}</Secondary>}
                         <Secondary>{formatMs(a.latency_ms)}</Secondary>
                         {a.error ? (
                           <Typography.Text type="danger" style={{ fontSize: 12, wordBreak: 'break-all' }}>

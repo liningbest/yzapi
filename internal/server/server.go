@@ -70,6 +70,19 @@ func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, mgmt *api.Server,
 	v1.GET("/models", gin.WrapF(gw.HandleModels))
 	v1.POST("/chat/completions", gin.WrapF(gw.HandleChat))
 	v1.POST("/responses", gin.WrapF(gw.HandleResponses))
+	v1.GET("/responses", gin.WrapF(gw.HandleResponsesWS))
+	v1.GET("/codex/models", gin.WrapF(gw.HandleCodexModels))
+	r.GET("/backend-api/codex/models", gin.WrapF(gw.HandleCodexModels))
+	v1.POST("/responses/compact", gin.WrapF(gw.HandleCompact))
+	v1.GET("/responses/:id", gin.WrapF(gw.HandleResource))
+	v1.DELETE("/responses/:id", gin.WrapF(gw.HandleResource))
+	v1.POST("/responses/:id/cancel", gin.WrapF(gw.HandleResource))
+	v1.GET("/responses/:id/input_items", gin.WrapF(gw.HandleResource))
+	v1.POST("/files", gin.WrapF(gw.HandleFiles))
+	v1.GET("/files", gin.WrapF(gw.HandleFiles))
+	v1.GET("/files/:id", gin.WrapF(gw.HandleResource))
+	v1.GET("/files/:id/content", gin.WrapF(gw.HandleResource))
+	v1.DELETE("/files/:id", gin.WrapF(gw.HandleResource))
 	v1.POST("/messages", gin.WrapF(gw.HandleMessages))
 	v1.POST("/messages/count_tokens", gin.WrapF(gw.HandleCountTokens))
 	v1.GET("/models/:id", gin.WrapF(gw.HandleModel))
@@ -110,6 +123,7 @@ func isDataPlanePath(p string) bool {
 		p == "/chat/completions" ||
 		p == "/messages" ||
 		p == "/messages/count_tokens" ||
+		p == "/backend-api/codex/models" ||
 		p == "/models"
 }
 

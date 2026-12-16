@@ -23,42 +23,53 @@ func (s byteSpan) valid() bool { return s.end > s.start }
 // jsonScan holds metadata extracted in a single pass over a JSON request body
 // without allocating a map[string]json.RawMessage.
 type jsonScan struct {
-	closeBrace           int // index of the root object's closing '}'
-	hasFields            bool
-	modelSpan            byteSpan // byte span of the JSON value for top-level "model" (including quotes)
-	model                string
-	hasModel             bool
-	stream               bool
-	streamOptionsSpan    byteSpan
-	includeUsage         bool
-	hasPrevRespID        bool
-	serviceTierSpan      byteSpan
-	reasoningSpan        byteSpan
-	effortSpan           byteSpan
-	thinkingSpan         byteSpan
-	outputConfigSpan     byteSpan
-	generationConfigSpan byteSpan
-	cacheControlSpan     byteSpan
-	hasCacheControl      bool
-	messagesSpan         byteSpan
-	inputSpan            byteSpan
-	contentsSpan         byteSpan
-	systemSpan           byteSpan
-	instructionsSpan     byteSpan
-	metadataSpan         byteSpan
-	promptCacheKey       string
-	sessionID            string
+	backgroundOptions                 byteSpan
+	closeBrace                        int // index of the root object's closing '}'
+	hasFields                         bool
+	modelSpan                         byteSpan // byte span of the JSON value for top-level "model" (including quotes)
+	model                             string
+	hasModel                          bool
+	stream                            bool
+	streamOptionsSpan                 byteSpan
+	includeUsage                      bool
+	hasPrevRespID                     bool
+	previousID                        string
+	explicitStore                     bool
+	background, noStore, audio, video bool
+	fileIDs                           []string
+	cacheOptions, tools, maxOutput    byteSpan
+	shortTTL, longTTL, defaultTTL     bool
+	serviceTierSpan                   byteSpan
+	reasoningSpan                     byteSpan
+	effortSpan                        byteSpan
+	thinkingSpan                      byteSpan
+	outputConfigSpan                  byteSpan
+	generationConfigSpan              byteSpan
+	cacheControlSpan                  byteSpan
+	hasCacheControl                   bool
+	messagesSpan                      byteSpan
+	inputSpan                         byteSpan
+	contentsSpan                      byteSpan
+	systemSpan                        byteSpan
+	instructionsSpan                  byteSpan
+	metadataSpan                      byteSpan
+	promptCacheKey                    string
+	sessionID                         string
 }
 
 // scanRequestJSON validates JSON syntax, rejects UTF-8 BOM and duplicate keys
 // at every nesting depth (preventing billing/allowlist smuggling), and records
 // top-level field byte spans for zero-copy passthrough and splice rewriting.
 func scanRequestJSON(b []byte) (jsonScan, error) {
+	return scanJSONFields(b, true)
+}
+
+func scanJSONFields(b []byte, references bool) (jsonScan, error) {
 	var res jsonScan
 	if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
 		return res, errJSONBOM
 	}
-	sc := jsonScanner{b: b}
+	sc := jsonScanner{b: b, result: &res, references: references}
 	sc.skipWS()
 	if sc.pos >= len(b) || b[sc.pos] != '{' {
 		return res, errInvalidJSON
@@ -73,9 +84,53 @@ func scanRequestJSON(b []byte) (jsonScan, error) {
 	return res, nil
 }
 
+// Follow only protocol fields. Schema examples, metadata and tool arguments
+// can contain arbitrary JSON with names identical to resource references.
+type referenceScope uint8
+
+const (
+	scopeNone referenceScope = iota
+	scopeItem
+	scopeContent
+	scopeTool
+	scopeContainer
+	scopeFile
+)
+
+func childScope(depth int, parent referenceScope, k rawKey) referenceScope {
+	switch {
+	case depth == 0:
+		if keyIs(k, "input") || keyIs(k, "messages") {
+			return scopeItem
+		}
+		if keyIs(k, "tools") {
+			return scopeTool
+		}
+	case parent == scopeItem:
+		if keyIs(k, "content") || keyIs(k, "output") {
+			return scopeContent
+		}
+	case parent == scopeTool:
+		if keyIs(k, "container") {
+			return scopeContainer
+		}
+		if keyIs(k, "tools") {
+			return scopeTool
+		}
+	case parent == scopeContent:
+		if keyIs(k, "file") || keyIs(k, "input_audio") || keyIs(k, "input_video_reference") {
+			return scopeFile
+		}
+	}
+	return scopeNone
+}
+
 type jsonScanner struct {
-	b   []byte
-	pos int
+	result     *jsonScan
+	scope      referenceScope
+	references bool
+	b          []byte
+	pos        int
 }
 
 const maxJSONDepth = 256
@@ -191,10 +246,52 @@ func (s *jsonScanner) scanObject(depth int, root *jsonScan) error {
 		s.pos++ // skip ':'
 		s.skipWS()
 		valStart := s.pos
+		parent := s.scope
+		if s.references {
+			s.scope = childScope(depth, parent, rk)
+		}
 		if err := s.scanValue(depth + 1); err != nil {
 			return err
 		}
+		s.scope = parent
 		valEnd := s.pos
+		if parent != scopeNone && s.result != nil {
+			switch {
+			case (parent == scopeItem || parent == scopeContent || parent == scopeFile) && keyIs(rk, "file_id") && s.b[valStart] == '"':
+				if len(s.result.fileIDs) >= 128 || valEnd-valStart > 1200 {
+					return errInvalidJSON
+				}
+				id, _ := decodeJSONStringFast(s.b[valStart:valEnd])
+				s.result.fileIDs = append(s.result.fileIDs, id)
+			case parent == scopeContainer && keyIs(rk, "file_ids") && s.b[valStart] == '[':
+				var ids []string
+				if valEnd-valStart > 128*1200 || json.Unmarshal(s.b[valStart:valEnd], &ids) != nil || len(ids)+len(s.result.fileIDs) > 128 {
+					return errInvalidJSON
+				}
+				s.result.fileIDs = append(s.result.fileIDs, ids...)
+			case (parent == scopeItem || parent == scopeContent) && keyIs(rk, "type") && valEnd-valStart < 128:
+				typ, _ := decodeJSONStringFast(s.b[valStart:valEnd])
+				if typ == "input_audio" {
+					s.result.audio = true
+				}
+				if typ == "input_video_reference" {
+					s.result.video = true
+				}
+			case keyIs(rk, "prompt_cache_breakpoint"):
+				var bp struct {
+					TTL string `json:"ttl"`
+				}
+				if json.Unmarshal(s.b[valStart:valEnd], &bp) == nil {
+					if bp.TTL == "12h" {
+						s.result.longTTL = true
+					} else if bp.TTL == "30m" {
+						s.result.shortTTL = true
+					} else {
+						s.result.defaultTTL = true
+					}
+				}
+			}
+		}
 
 		if depth == 0 && root != nil {
 			root.hasFields = true
@@ -266,7 +363,21 @@ func recordTopLevelField(root *jsonScan, rk rawKey, b []byte, start, end int) {
 				root.includeUsage = opts.IncludeUsage
 			}
 		}
+	case keyIs(rk, "background_options"):
+		root.backgroundOptions = byteSpan{start, end}
+	case keyIs(rk, "background"):
+		root.background = bytes.Equal(val, []byte("true"))
+	case keyIs(rk, "store"):
+		root.explicitStore = bytes.Equal(val, []byte("true"))
+		root.noStore = bytes.Equal(val, []byte("false"))
+	case keyIs(rk, "tools"):
+		root.tools = byteSpan{start, end}
+	case keyIs(rk, "max_output_tokens"):
+		root.maxOutput = byteSpan{start, end}
+	case keyIs(rk, "prompt_cache_options"):
+		root.cacheOptions = byteSpan{start, end}
 	case keyIs(rk, "previous_response_id"):
+		root.previousID, _ = decodeJSONStringFast(val)
 		if !bytes.Equal(val, []byte("null")) && !bytes.Equal(val, []byte(`""`)) {
 			root.hasPrevRespID = true
 		}

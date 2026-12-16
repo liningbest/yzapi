@@ -45,6 +45,9 @@ interface FormValues {
   note?: string;
   billing_factor: number;
   money_quota: number;
+  allow_codex_persistent?: boolean;
+  allow_persistent?: boolean;
+  persistent_max_tokens?: number;
   max_reasoning_effort?: string;
   reasoning_effort_action?: string;
 }
@@ -62,6 +65,9 @@ const DEFAULT_VALUES: FormValues = {
   note: '',
   billing_factor: 1,
   money_quota: 0,
+  allow_codex_persistent: false,
+  allow_persistent: false,
+  persistent_max_tokens: 0,
   max_reasoning_effort: '',
   reasoning_effort_action: 'downgrade',
 };
@@ -81,6 +87,9 @@ function toFormValues(g: UserGroup): FormValues {
     note: g.note,
     billing_factor: g.billing_factor ?? 1,
     money_quota: g.money_quota ?? 0,
+    allow_codex_persistent: g.allow_codex_persistent ?? false,
+    allow_persistent: g.allow_persistent ?? false,
+    persistent_max_tokens: g.persistent_max_tokens ?? 0,
     max_reasoning_effort: g.max_reasoning_effort ?? '',
     reasoning_effort_action: g.reasoning_effort_action || 'downgrade',
   };
@@ -181,6 +190,9 @@ export default function UserGroups() {
       note: v.note?.trim() ?? '',
       billing_factor: v.billing_factor ?? 1,
       money_quota: v.money_quota ?? 0,
+      allow_codex_persistent: v.allow_codex_persistent ?? false,
+      allow_persistent: v.allow_persistent ?? false,
+      persistent_max_tokens: v.persistent_max_tokens ?? 0,
       max_reasoning_effort: v.max_reasoning_effort ?? '',
       reasoning_effort_action: v.reasoning_effort_action || 'downgrade',
     };
@@ -490,6 +502,15 @@ export default function UserGroups() {
                 { value: 'max', label: 'max' },
               ]}
             />
+          </Form.Item>
+          <Form.Item name="allow_codex_persistent" valuePropName="checked" label="Codex Persistent" extra={t('common:adminExt.codexHint')}>
+            <Switch />
+          </Form.Item>
+          <Form.Item name="allow_persistent" valuePropName="checked" label={t('common:adminExt.persistent')} extra={t('common:adminExt.persistentHint')}>
+            <Switch />
+          </Form.Item>
+          <Form.Item name="persistent_max_tokens" label={t('common:adminExt.persistentLimit')} extra={t('common:adminExt.persistentLimitHint')}>
+            <InputNumber min={0} max={128000} precision={0} style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item
             name="reasoning_effort_action"

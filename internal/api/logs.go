@@ -229,6 +229,7 @@ func (s *Server) userLogs(c *gin.Context) {
 			"client_protocol": l.ClientProtocol, "stream": l.Stream, "client": l.Client, "client_ip": l.ClientIP,
 			"prompt_tokens": l.PromptTokens, "completion_tokens": l.CompletionTokens, "total_tokens": l.TotalTokens,
 			"cached_tokens": l.CachedTokens, "tokens_known": l.TokensKnown, "result": l.Result, "status_code": l.StatusCode,
+			"failure_stage": l.FailureStage, "body_read_ms": l.BodyReadMs, "first_event_ms": l.FirstEventMs,
 			"latency_ms": l.LatencyMs, "first_byte_ms": l.FirstByteMs, "first_content_ms": l.FirstContentMs, "queue_wait_ms": l.QueueWaitMs, "error": l.Error, "route_label": l.RouteLabel, "created_at": l.CreatedAt,
 			"usage_status": l.UsageStatus, "est_prompt_tokens": l.EstPromptTokens, "usage_corrected": l.UsageCorrected,
 			"cost": s.displayBill(&l), "cost_known": l.CostKnown, "cost_unverified": l.CostLedger == model.CostLedgerUnverified,

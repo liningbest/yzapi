@@ -45,6 +45,7 @@ func Builtin() []model.ModelPrice {
 	const old = "2026-06 参考价，2026-09 复核时官网已不再列出，未复核"
 	return []model.ModelPrice{
 		// OpenAI — developers.openai.com/api/docs/pricing, standard tier
+		{Pattern: "gpt-6.3-astra", Provider: "openai", Currency: "USD", Builtin: true, InputPerM: 8, OutputPerM: 40, CachedInputPerM: 0.4, CacheWritePerM: 10, CacheWrite1hPerM: 20, LongContextThreshold: 272000, LongContextMultiplier: 2, LongOutputMultiplier: 1.5, FastMultiplier: 2, Note: "OpenAI 2026-12-16"},
 		usd("gpt-6-astra", "openai", 10, 50, 1, 0, ""),
 		usd("gpt-5.6-sol", "openai", 4, 20, 0.4, 0, "促销价（至 2026-11-21）"),
 		usd("gpt-5.6-terra", "openai", 2, 12, 0.2, 0, ""),
@@ -222,6 +223,9 @@ func ResetBuiltin(db *gorm.DB) error {
 			// row again (the unique index allows one row per key).
 			if id, ok := have[priceKey(p.Provider, p.Pattern)]; ok {
 				upd := map[string]any{"input_per_m": p.InputPerM, "output_per_m": p.OutputPerM, "cached_input_per_m": p.CachedInputPerM,
+					"cache_write_1h_per_m": p.CacheWrite1hPerM, "long_context_threshold": p.LongContextThreshold,
+					"long_output_multiplier": p.LongOutputMultiplier, "long_context_multiplier": p.LongContextMultiplier,
+					"fast_multiplier": p.FastMultiplier, "ultrafast_multiplier": p.UltrafastMultiplier, "flex_multiplier": p.FlexMultiplier,
 					"cache_write_per_m": p.CacheWritePerM, "currency": p.Currency, "note": p.Note, "builtin": true, "enabled": true,
 					"source": "", "source_date": "", "edited": false, "updated_at": p.UpdatedAt}
 				if err := tx.Model(&model.ModelPrice{}).Where("id = ?", id).Updates(upd).Error; err != nil {
@@ -326,6 +330,11 @@ func (s *Service) Cost(provider, modelName string, prompt, completion, cached, c
 // CostDetailed extends Cost with long-TTL cache write pricing (1h/12h),
 // long-context tiered surcharges, and service_tier multipliers (fast/ultrafast/flex).
 func (s *Service) CostDetailed(provider, modelName string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier string) (int64, bool) {
+	return s.CostWindow(provider, modelName, prompt, completion, cached, cacheWrite, cacheWriteLong, serviceTier, "")
+}
+
+// CostWindow applies eligible background discounts before ledger rounding.
+func (s *Service) CostWindow(provider, modelName string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier, window string) (int64, bool) {
 	p, ok := s.Lookup(provider, modelName)
 	if !ok {
 		return 0, false
@@ -364,16 +373,22 @@ func (s *Service) CostDetailed(provider, modelName string, prompt, completion, c
 		writeLongPrice = writePrice
 	}
 	plain := prompt - cached - cacheWrite
-	amount := (float64(plain)*p.InputPerM +
+	inputCost := float64(plain)*p.InputPerM +
 		float64(cached)*p.CachedInputPerM +
 		float64(write5m)*writePrice +
-		float64(cacheWriteLong)*writeLongPrice +
-		float64(completion)*p.OutputPerM) / 1e6
-
-	// Long-context tiered surcharge when prompt exceeds configured threshold.
-	if p.LongContextThreshold > 0 && prompt > p.LongContextThreshold && p.LongContextMultiplier > 1 {
-		amount *= p.LongContextMultiplier
+		float64(cacheWriteLong)*writeLongPrice
+	outputCost := float64(completion) * p.OutputPerM
+	// Preserve the original all-token multiplier when no output override is set.
+	if p.LongContextThreshold > 0 && prompt > p.LongContextThreshold {
+		inputMult := max(1.0, p.LongContextMultiplier)
+		outputMult := p.LongOutputMultiplier
+		if outputMult == 0 {
+			outputMult = inputMult
+		}
+		inputCost *= inputMult
+		outputCost *= max(1.0, outputMult)
 	}
+	amount := (inputCost + outputCost) / 1e6
 	// Service-tier multiplier (fast / priority / ultrafast / flex).
 	switch strings.ToLower(strings.TrimSpace(serviceTier)) {
 	case "fast", "priority":
@@ -390,6 +405,23 @@ func (s *Service) CostDetailed(provider, modelName string, prompt, completion, c
 		}
 	}
 
+	if window != "" {
+		name := strings.ToLower(modelName[strings.LastIndex(modelName, "/")+1:])
+		switch strings.ToLower(strings.TrimSpace(serviceTier)) {
+		case "", "auto", "default", "standard":
+			for _, base := range []string{"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"} {
+				if name == base || strings.HasPrefix(name, base+"-20") {
+					switch window {
+					case "2h":
+						amount *= 0.7
+					case "8h":
+						amount *= 0.6
+					}
+					break
+				}
+			}
+		}
+	}
 	micros := math.Round(s.toLedger(amount, p.Currency) * 1e6)
 	if math.IsNaN(micros) || micros < 0 {
 		return 0, true

@@ -62,6 +62,10 @@
       "label": "流式空闲超时",
       "extra": "流式响应两次数据之间允许的最大空闲秒数，超时将中断连接。"
     },
+    "native_body_kb": {
+      "label": "Responses 与文件上传请求上限",
+      "extra": "0 表示沿用通用请求体上限。包含音视频和表单开销，仍受请求体总内存预算限制。"
+    },
     "max_body_kb": {
       "label": "最大请求体",
       "extra": "允许接收的请求体大小上限（KiB），超出返回 413。"
@@ -244,7 +248,7 @@
     "cached": "缓存读 /M",
     "cachedExtra": "命中提示缓存的输入 Token 单价",
     "cacheWrite": "缓存写 /M",
-    "cacheWriteExtra": "仅 Anthropic 计费，当前不单独计量，按输入价计入",
+    "cacheWriteExtra": "短时缓存写入，0 表示沿用输入单价。",
     "rowCurrency": "单价货币",
     "unit": "单价均为每百万 Token",
     "unitHint": "金额以美元记账，展示时按下方币种与汇率换算（历史记录一并换算，不会改标签）",

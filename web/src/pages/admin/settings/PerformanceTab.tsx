@@ -24,6 +24,7 @@ const FIELDS: FieldDef[] = [
   { name: 'request_timeout_sec', min: 1, max: 3600, unit: 'seconds' },
   { name: 'stream_idle_timeout_sec', min: 1, max: 3600, unit: 'seconds' },
   { name: 'max_body_kb', min: 1, unit: 'kib' },
+  { name: 'native_body_kb', min: 0, max: 131072, unit: 'kib' },
   { name: 'cooldown_sec', min: 0, max: 86400, unit: 'seconds' },
   { name: 'max_retries', min: 0, max: 20, unit: 'times' },
   { name: 'upstream_connect_timeout_sec', min: 1, max: 300, unit: 'seconds' },
@@ -109,7 +110,12 @@ export default function PerformanceTab({ data }: Props) {
             <Switch />
           </Form.Item>
         </Col>
-        <Col xs={24} lg={16}>
+        <Col xs={24} lg={8}>
+          <Form.Item name="pre_header_keepalive" label={t('common:adminExt.preHeader')} valuePropName="checked" extra={t('common:adminExt.preHeaderExtra')}>
+            <Switch />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={8}>
           <Form.Item
             name="upstream_gzip_hosts"
             label={t('common:adminExt.gzipHosts')}

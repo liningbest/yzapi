@@ -1174,7 +1174,7 @@ func (s *Store) cleanupCustomTasks(cutoff time.Time) {
 	settled := []string{model.TaskBillingBilled, model.TaskBillingAbandoned}
 	for i := 0; i < 100; i++ {
 		var ids []uint
-		if err := s.db.Model(&model.CustomTask{}).Where("created_at < ? AND billing_state IN ?", taskCutoff, settled).
+		if err := s.db.Model(&model.CustomTask{}).Where("created_at < ? AND billing_state IN ? AND NOT (native = ? AND endpoint = ?)", taskCutoff, settled, true, "/files").
 			Limit(5000).Pluck("id", &ids).Error; err != nil {
 			slog.Warn("custom task cleanup select failed", "err", err)
 			return

@@ -402,6 +402,9 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) *GatewayError {
 		return nil
 	}
 	taskID := extractAsyncTaskID(raw)
+	if req.proto == model.ProtoOpenAIResponses && taskID == "" {
+		return newErr(502, "missing_response_id", "Missing background response ID")
+	}
 	if taskID == "" {
 		// Nothing to bind: the attempt stays "unknown" (the upstream processed it).
 		slog.Warn("async task creation answer carries no task id", "path", req.endpointPath, "account", req.log.AccountName, "request_id", req.id)
@@ -417,19 +420,26 @@ func (g *Gateway) bindAsyncTask(req *request, raw []byte) *GatewayError {
 func (g *Gateway) bindTask(req *request, taskID string, raw []byte, parent *model.CustomTask) *GatewayError {
 	a := &req.attempts[len(req.attempts)-1]
 	status := extractAsyncTaskStatus(raw)
-	u, ok := usageFromAsyncJSON(raw)
 	task := g.newTaskRecord(req, taskID, status)
+	task.Native = req.proto == model.ProtoOpenAIResponses
+	task.LongCache = req.longCache
+	task.CompletionWindow = req.window
+	u, ok := taskUsage(task, raw)
 	if parent != nil {
 		task.Endpoint, task.AccountID, task.AccountName, task.Provider = parent.Endpoint, parent.AccountID, parent.AccountName, parent.Provider
 		task.APIKeyIndex, task.APIKeyHash = parent.APIKeyIndex, parent.APIKeyHash
 		task.RequestModel, task.UpstreamModel = parent.RequestModel, parent.UpstreamModel
 	}
-	switch classifyTaskAnswer(status, ok, u.TotalTokens) {
+	switch taskAnswerFor(task, status, ok, u.TotalTokens) {
 	case answerUsage:
 		a.UsageStatus = model.UsageConfirmed
 		a.PromptTokens, a.CompletionTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
 		if u.PromptTokensDetails != nil {
 			req.log.CachedTokens = int64(u.PromptTokensDetails.CachedTokens)
+		}
+		if task.Native {
+			setUsage(req, u, true, true)
+			task.CacheWriteTokens, task.CacheWriteLongTokens, task.ServiceTier = int64(u.CacheWriteTokens), int64(u.CacheWriteLongTokens), u.ServiceTier
 		}
 		task.BillingState, task.BillUsageStatus = model.TaskBillingPendingLog, model.UsageConfirmed
 		task.PromptTokens, task.CompletionTokens, task.CachedTokens = a.PromptTokens, a.CompletionTokens, req.log.CachedTokens
@@ -450,7 +460,11 @@ func (g *Gateway) bindTask(req *request, taskID string, raw []byte, parent *mode
 	if req.settleTask != nil {
 		g.priceCreationCharge(req, task)
 	}
+	if task.Native {
+		req.streamTask = task
+	}
 	if !g.insertTask(task) {
+		req.streamTask = nil
 		req.settleTask = nil
 		return ErrTaskStore
 	}
@@ -520,6 +534,16 @@ func (g *Gateway) insertTask(t *model.CustomTask) bool {
 	if err == nil {
 		return true
 	}
+	if t.Native {
+		// A duplicate ID is never permission to take over another key's binding.
+		var old model.CustomTask
+		if g.db.Where("user_id = ? AND endpoint = ? AND task_id = ?", t.UserID, t.Endpoint, t.TaskID).First(&old).Error != nil ||
+			!old.Native || old.TaskID != t.TaskID || old.APIKeyID != t.APIKeyID || old.AccountID != t.AccountID || old.APIKeyHash != t.APIKeyHash || old.RequestModel != t.RequestModel {
+			return false
+		}
+		*t = old
+		return true
+	}
 	var n int64
 	if cerr := g.db.Model(&model.CustomTask{}).Where("user_id = ? AND endpoint = ? AND task_id = ?", t.UserID, t.Endpoint, t.TaskID).
 		Count(&n).Error; cerr == nil && n > 0 {
@@ -573,10 +597,18 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 		g.fail(req, ErrTaskStore)
 		return
 	}
+	if task.Native != (req.proto == model.ProtoOpenAIResponses) || (task.Native && (task.APIKeyID != p.KeyID || task.TaskID != taskID)) {
+		g.fail(req, ErrEndpointNotFound)
+		return
+	}
+	if task.Native && req.r.Method == http.MethodDelete && task.BillingState != model.TaskBillingBilled {
+		g.fail(req, newErr(409, "response_unsettled", "Cancel or retrieve the response before deleting it"))
+		return
+	}
 	req.model = task.RequestModel
 	req.log.RequestModel, req.log.UpstreamModel = task.RequestModel, task.UpstreamModel
 	req.log.AccountID, req.log.AccountName, req.log.Provider = task.AccountID, task.AccountName, task.Provider
-	req.log.UpstreamProtocol = model.ProtoCustomJSON
+	req.log.UpstreamProtocol = req.proto
 
 	if p.KeyModels != nil && !p.KeyModels[task.RequestModel] {
 		g.fail(req, ErrKeyModelDenied)
@@ -652,7 +684,7 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	defer release()
 
 	up, ok := req.snap.Accounts[task.AccountID]
-	if !ok || !up.HasProtocol(model.ProtoCustomJSON) || !up.AsyncEndpoints[task.Endpoint] {
+	if !ok || !supportsTask(up, &task) {
 		// Never another account: the task exists only where it was created.
 		g.fail(req, ErrNoUpstream)
 		return
@@ -668,12 +700,18 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	// transport bounds the wait for headers and an idle reader bounds stalls.
 	ctx, cancel := context.WithCancel(req.r.Context())
 	defer cancel()
-	rec := attemptRecord{AccountID: up.ID, AccountName: up.Name, Provider: up.Provider, Protocol: model.ProtoCustomJSON,
+	rec := attemptRecord{AccountID: up.ID, AccountName: up.Name, Provider: up.Provider, Protocol: req.proto,
 		Model: task.UpstreamModel, UsageStatus: model.UsageNone}
 	t0 := time.Now()
-	resp, err := g.taskRequest(ctx, up, &task, req.r.Method, subpath, req.r.URL.RawQuery, body, contentType, req.r.Header)
+	stream := task.Native && endpoint == responsesPath && req.r.Method == http.MethodGet && req.r.URL.Query().Get("stream") == "true"
+	req.log.Stream = stream
+	resp, err := g.waitHeaders(req, stream, func() (*http.Response, error) {
+		return g.taskRequest(ctx, up, &task, req.r.Method, subpath, req.r.URL.RawQuery, body, contentType, req.r.Header)
+	})
 	rec.LatencyMs = time.Since(t0).Milliseconds()
 	if err != nil {
+		req.log.UpstreamLatencyMs = rec.LatencyMs
+		req.log.FailureStage = "wait_headers"
 		rec.Error = err.Error()
 		req.attempts = append(req.attempts, rec)
 		if req.r.Context().Err() != nil {
@@ -689,7 +727,6 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	defer resp.Body.Close()
 	rec.StatusCode = resp.StatusCode
 	req.attempts = append(req.attempts, rec)
-	req.log.FirstByteMs = time.Since(req.start).Milliseconds()
 	if resp.StatusCode >= 500 {
 		// Business 4xx (task gone, cannot cancel) never cools the account.
 		g.health.fail(up.ID, g.cooldown(), "task call: "+resp.Status)
@@ -703,14 +740,63 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	}
 	br := bufio.NewReader(rbody)
 	w := req.w
-	setUpstreamHeaders(w, up, task.UpstreamModel, model.ProtoCustomJSON)
+	setUpstreamHeaders(w, up, task.UpstreamModel, req.proto)
 	if resp.StatusCode == http.StatusTooManyRequests {
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
 			w.Header().Set("Retry-After", ra)
 		}
 	}
 
-	if looksJSON(resp.Header.Get("Content-Type"), br) {
+	if task.Native && endpoint == responsesPath && req.r.Method == http.MethodGet && subpath == "" && resp.StatusCode == 200 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/event-stream") {
+		req.log.Stream = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(200)
+		flush := func() {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+		flush()
+		var dst io.Writer = w
+		if sec := g.settings.Get().Performance.SSEKeepaliveSec; sec > 0 {
+			kw := newKeepaliveWriter(w, flush, time.Duration(sec)*time.Second)
+			defer kw.Close()
+			dst, flush = kw, kw.Flush
+		}
+		dst = &firstContentWriter{w: dst, proto: req.proto, onFirst: func() { req.log.FirstContentMs = max(1, time.Since(req.start).Milliseconds()) }}
+		in := &streamInput{Reader: br, req: req}
+		out := &streamOutput{dst: dst, input: in, cancel: cancel}
+		_, _, streamErr := passthroughStream(in, out, func() {
+			if !out.failed {
+				flush()
+			}
+		}, req.proto, false, func(raw []byte) error {
+			if task.BillingState == model.TaskBillingPending || task.BillingState == model.TaskBillingAbandoned {
+				g.trySettleAsyncTask(&task, raw)
+			}
+			return nil
+		})
+		req.log.UpstreamLatencyMs = time.Since(t0).Milliseconds()
+		if streamErr != nil || out.failed {
+			req.log.FailureStage = req.streamFailureStage()
+		}
+		if out.failed {
+			req.wrote = true
+			g.fail(req, newErr(499, "client_disconnected", "client disconnected"))
+			return
+		}
+		g.finishTaskCall(req, 200, streamErr)
+		return
+	}
+	if task.Native && req.r.Method == http.MethodDelete && ((resp.StatusCode >= 200 && resp.StatusCode < 300) || resp.StatusCode == 404) {
+		if err := g.db.Delete(&task).Error; err != nil {
+			g.fail(req, ErrTaskStore)
+			return
+		}
+	}
+	if !(task.Native && subpath == "/content") && looksJSON(resp.Header.Get("Content-Type"), br) {
 		raw, rerr := io.ReadAll(io.LimitReader(br, maxTaskJSONBytes))
 		req.log.UpstreamLatencyMs = time.Since(t0).Milliseconds()
 		if rerr != nil {
@@ -719,6 +805,10 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			switch {
+			case task.Native:
+				if endpoint == responsesPath && (subpath == "" && req.r.Method == http.MethodGet || subpath == "/cancel") {
+					g.trySettleAsyncTask(&task, raw)
+				}
 			case req.r.Method == http.MethodGet && subpath == "":
 				g.trySettleAsyncTask(&task, raw)
 			case req.r.Method == http.MethodPost && subpath != "":
@@ -878,6 +968,13 @@ func (g *Gateway) taskRequest(ctx context.Context, up *Upstream, task *model.Cus
 		r.Header.Set("Content-Type", contentType)
 	}
 	apiKey := up.resolveTaskKey(task.APIKeyHash, task.APIKeyIndex)
+	if task.Native {
+		var found bool
+		apiKey, _, _, found = up.nativeKey(task)
+		if !found {
+			return nil, errors.New("original API key is no longer configured")
+		}
+	}
 	r.Header.Set("User-Agent", "yzapi-gateway/1.0")
 	if up.AuthHeader == "x-api-key" {
 		r.Header.Set("x-api-key", apiKey)
@@ -906,9 +1003,12 @@ var settleableStates = []string{model.TaskBillingPending, model.TaskBillingAband
 // winner writes the settlement log. Non-terminal answers only refresh the status.
 func (g *Gateway) trySettleAsyncTask(task *model.CustomTask, raw []byte) {
 	status := extractAsyncTaskStatus(raw)
-	u, ok := usageFromAsyncJSON(raw)
+	if task.Native && extractAsyncTaskID(raw) != task.TaskID {
+		return
+	}
+	u, ok := taskUsage(task, raw)
 	now := time.Now()
-	ans := classifyTaskAnswer(status, ok, u.TotalTokens)
+	ans := taskAnswerFor(task, status, ok, u.TotalTokens)
 	if ans == answerRunning {
 		if status != "" && status != task.Status {
 			g.db.Model(&model.CustomTask{}).Where("id = ? AND billing_state IN ?", task.ID, settleableStates).
@@ -921,6 +1021,9 @@ func (g *Gateway) trySettleAsyncTask(task *model.CustomTask, raw []byte) {
 	upd := map[string]any{"status": status, "next_poll_at": nil, "updated_at": now}
 	switch ans {
 	case answerUsage:
+		if task.Native {
+			upd["cache_write_tokens"], upd["cache_write_long_tokens"], upd["service_tier"] = u.CacheWriteTokens, u.CacheWriteLongTokens, u.ServiceTier
+		}
 		cached := int64(0)
 		if u.PromptTokensDetails != nil {
 			cached = int64(u.PromptTokensDetails.CachedTokens)
@@ -997,6 +1100,12 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 		}
 		attempt := attemptRecord{AccountID: task.AccountID, AccountName: task.AccountName, Provider: task.Provider,
 			Protocol: model.ProtoCustomJSON, Model: task.UpstreamModel, StatusCode: http.StatusOK, UsageStatus: usage}
+		if task.Native {
+			l.APIType, l.ClientProtocol, l.UpstreamProtocol = model.TypeText, model.ProtoOpenAIResponses, model.ProtoOpenAIResponses
+			l.CacheWriteTokens = task.CacheWriteTokens
+			attempt.CompletionWindow = task.CompletionWindow
+			attempt.Protocol, attempt.CacheWriteTokens, attempt.CacheWriteLongTokens, attempt.ServiceTier = model.ProtoOpenAIResponses, task.CacheWriteTokens, task.CacheWriteLongTokens, task.ServiceTier
+		}
 		if usage == model.UsageConfirmed {
 			attempt.PromptTokens, attempt.CompletionTokens = task.PromptTokens, task.CompletionTokens
 		}
@@ -1050,4 +1159,36 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 		return
 	}
 	task.BillingState = model.TaskBillingBilled
+}
+
+func supportsTask(up *Upstream, t *model.CustomTask) bool {
+	if !t.Native {
+		return up.HasProtocol(model.ProtoCustomJSON) && up.AsyncEndpoints[t.Endpoint]
+	}
+	if t.Endpoint == filesPath && !up.feature("files") || t.Endpoint == responsesPath && !up.feature("storage") && !up.feature("background") {
+		return false
+	}
+	_, _, _, found := up.nativeKey(t)
+	return found && up.HasProtocol(model.ProtoOpenAIResponses)
+}
+
+func taskUsage(t *model.CustomTask, raw []byte) (convert.Usage, bool) {
+	if !t.Native {
+		return usageFromAsyncJSON(raw)
+	}
+	u, ok := usageFromJSON(model.ProtoOpenAIResponses, raw)
+	if u.TotalTokens == 0 {
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
+	}
+	if t.LongCache && !u.CacheWriteSplit {
+		u.CacheWriteLongTokens = u.CacheWriteTokens
+	}
+	return u, ok
+}
+
+func taskAnswerFor(t *model.CustomTask, status string, known bool, total int) taskAnswer {
+	if t.Native && status == "incomplete" {
+		status = "completed"
+	}
+	return classifyTaskAnswer(status, known, total)
 }

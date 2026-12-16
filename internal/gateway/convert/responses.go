@@ -181,12 +181,10 @@ func responsesContentToChat(raw json.RawMessage) json.RawMessage {
 // ---------------------------------------------------------------------------
 
 type respUsage struct {
-	InputTokens        int `json:"input_tokens"`
-	OutputTokens       int `json:"output_tokens"`
-	TotalTokens        int `json:"total_tokens"`
-	InputTokensDetails struct {
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"input_tokens_details"`
+	InputTokens         int                  `json:"input_tokens"`
+	OutputTokens        int                  `json:"output_tokens"`
+	TotalTokens         int                  `json:"total_tokens"`
+	InputTokensDetails  ResponseInputDetails `json:"input_tokens_details"`
 	OutputTokensDetails struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"output_tokens_details"`
@@ -643,6 +641,7 @@ func ResponsesToChatResponse(raw []byte, model string) (*ChatResponse, error) {
 		Choices: []ChatChoice{{Index: 0, Message: msg, FinishReason: &fr}}}
 	if in.Usage != nil {
 		out.Usage = &Usage{PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.TotalTokens, ServiceTier: in.ServiceTier}
+		in.Usage.InputTokensDetails.ApplyWrites(out.Usage)
 		if in.Usage.InputTokensDetails.CachedTokens > 0 {
 			out.Usage.PromptTokensDetails = &struct {
 				CachedTokens int `json:"cached_tokens"`
@@ -755,6 +754,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 				}
 				if e.Response.Usage != nil {
 					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
+					e.Response.Usage.InputTokensDetails.ApplyWrites(usage)
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {
 							CachedTokens int `json:"cached_tokens"`
@@ -781,6 +781,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			if e.Response != nil {
 				if e.Response.Usage != nil {
 					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
+					e.Response.Usage.InputTokensDetails.ApplyWrites(usage)
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {
 							CachedTokens int `json:"cached_tokens"`

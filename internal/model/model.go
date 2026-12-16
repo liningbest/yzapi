@@ -165,7 +165,10 @@ type UserGroup struct {
 	BillingFactor float64 `gorm:"not null;default:1" json:"billing_factor"`
 	// MoneyQuotaMicros caps the group's billed amount per calendar month, in the ledger
 	// currency (USD micros); 0 = none.
-	MoneyQuotaMicros int64 `gorm:"not null;default:0" json:"money_quota_micros"`
+	MoneyQuotaMicros     int64 `gorm:"not null;default:0" json:"money_quota_micros"`
+	AllowCodexPersistent bool  `gorm:"not null;default:false" json:"allow_codex_persistent"`
+	AllowPersistent      bool  `gorm:"not null;default:false" json:"allow_persistent"`
+	PersistentMaxTokens  int   `gorm:"not null;default:0" json:"persistent_max_tokens"`
 	// MaxReasoningEffort caps client reasoning_effort / reasoning.effort for members of
 	// this group ("" = unlimited, or low|medium|high|xhigh|max). ReasoningEffortAction
 	// controls whether requests exceeding the cap are "downgrade"d (default) or "reject"ed.
@@ -191,13 +194,15 @@ type ModelGroup struct {
 
 // Account is an upstream provider account (账号池).
 type Account struct {
-	ID          uint   `gorm:"primaryKey" json:"id"`
-	Name        string `gorm:"size:64;uniqueIndex:uq_accounts_name" json:"name"` // the create idempotency key
-	Provider    string `gorm:"size:32;index" json:"provider"`
-	AccountType string `gorm:"size:32" json:"account_type"`
-	Type        string `gorm:"size:16;index" json:"type"`
-	BaseURL     string `gorm:"size:512" json:"base_url"`
-	APIKeyEnc   string `gorm:"size:1024" json:"-"`
+	ResponsesMode     string     `gorm:"size:16;not null;default:''" json:"responses_mode"`
+	ResponsesFeatures StringList `gorm:"type:text" json:"responses_features"`
+	ID                uint       `gorm:"primaryKey" json:"id"`
+	Name              string     `gorm:"size:64;uniqueIndex:uq_accounts_name" json:"name"` // the create idempotency key
+	Provider          string     `gorm:"size:32;index" json:"provider"`
+	AccountType       string     `gorm:"size:32" json:"account_type"`
+	Type              string     `gorm:"size:16;index" json:"type"`
+	BaseURL           string     `gorm:"size:512" json:"base_url"`
+	APIKeyEnc         string     `gorm:"size:1024" json:"-"`
 	// APIKeysEnc stores an optional encrypted JSON []string of additional API keys for
 	// round-robin pooling and per-key cooldown within one account.
 	APIKeysEnc string         `gorm:"type:text" json:"-"`
@@ -309,11 +314,15 @@ type CallLog struct {
 	//                     streams this interleaves upstream reads and client writes
 	//   ClientWriteMs     time spent blocked in Write/Flush towards the client (streams);
 	//                     UpstreamLatencyMs - ClientWriteMs approximates pure upstream wait
-	UpstreamLatencyMs int64 `json:"upstream_latency_ms"`
-	FirstByteMs       int64 `json:"first_byte_ms"` // upstream response headers arrived (from request start; includes queueing and earlier attempts)
-	ClientWriteMs     int64 `json:"client_write_ms"`
-	QueueWaitMs       int64 `gorm:"not null;default:0" json:"queue_wait_ms"`    // time spent waiting for gateway / group / key concurrency slots
-	FirstContentMs    int64 `gorm:"not null;default:0" json:"first_content_ms"` // first event with generated content (text, thinking or tool call) written to the client; non-stream: body written
+	BodyReadMs        int64  `gorm:"not null;default:0" json:"body_read_ms"`   // request body read only, excludes admission
+	HeaderWaitMs      int64  `gorm:"not null;default:0" json:"header_wait_ms"` // last HTTP attempt only
+	FirstEventMs      int64  `gorm:"not null;default:0" json:"first_event_ms"` // first upstream data event from request start
+	FailureStage      string `gorm:"not null;default:''" json:"failure_stage"`
+	UpstreamLatencyMs int64  `json:"upstream_latency_ms"`
+	FirstByteMs       int64  `json:"first_byte_ms"` // upstream response headers arrived (from request start; includes queueing and earlier attempts)
+	ClientWriteMs     int64  `json:"client_write_ms"`
+	QueueWaitMs       int64  `gorm:"not null;default:0" json:"queue_wait_ms"`    // time spent waiting for gateway / group / key concurrency slots
+	FirstContentMs    int64  `gorm:"not null;default:0" json:"first_content_ms"` // first event with generated content (text, thinking or tool call) written to the client; non-stream: body written
 	// Estimated cost in the ledger currency (USD), micro-units (1e-6), summed over attempts
 	// and frozen at record time; the API converts to the display currency. CostKnown is
 	// false when any attempt with tokens had no price or any attempt's usage is unknown /
@@ -405,6 +414,7 @@ type ModelPrice struct {
 	// LongContextThreshold / LongContextMultiplier apply a tiered multiplier when
 	// prompt tokens exceed the threshold (e.g. 200000 tokens -> 2.0x); 0 disables.
 	LongContextThreshold  int64   `gorm:"not null;default:0" json:"long_context_threshold"`
+	LongOutputMultiplier  float64 `gorm:"not null;default:0" json:"long_output_multiplier"`
 	LongContextMultiplier float64 `gorm:"not null;default:0" json:"long_context_multiplier"`
 	// Service-tier multipliers applied when the response reports fast / ultrafast / flex.
 	FastMultiplier      float64 `gorm:"not null;default:0" json:"fast_multiplier"`
@@ -620,7 +630,7 @@ type CustomTask struct {
 	ID            uint   `gorm:"primaryKey" json:"id"`
 	UserID        uint   `gorm:"not null;uniqueIndex:uq_custom_tasks_user_ep_tid;index:idx_custom_tasks_user_active,priority:1" json:"user_id"`
 	Endpoint      string `gorm:"size:128;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"endpoint"`
-	TaskID        string `gorm:"size:191;not null;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"task_id"`
+	TaskID        string `gorm:"size:191;not null;index:idx_task_reference;uniqueIndex:uq_custom_tasks_user_ep_tid" json:"task_id"`
 	AccountID     uint   `gorm:"not null;index" json:"account_id"`
 	AccountName   string `gorm:"size:64" json:"account_name"`
 	APIKeyIndex   int    `gorm:"not null;default:0" json:"-"`
@@ -636,9 +646,16 @@ type CustomTask struct {
 	// BillFactor is the caller's price coefficient frozen when the task was created.
 	BillFactor float64 `gorm:"not null;default:0" json:"bill_factor"`
 
-	BillingState    string `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
-	BillRequestID   string `gorm:"size:40" json:"bill_request_id"`
-	BillUsageStatus string `gorm:"size:12" json:"bill_usage_status"` // confirmed | unknown
+	BillingState         string `gorm:"size:16;not null;default:pending;index:idx_custom_tasks_reconcile,priority:1;index:idx_custom_tasks_user_active,priority:2" json:"billing_state"`
+	BillRequestID        string `gorm:"size:40" json:"bill_request_id"`
+	BillUsageStatus      string `gorm:"size:12" json:"bill_usage_status"` // confirmed | unknown
+	CacheWriteTokens     int64  `gorm:"not null;default:0"`
+	CacheWriteLongTokens int64  `gorm:"not null;default:0"`
+	CompletionWindow     string `gorm:"size:12"`
+	LongCache            bool   `gorm:"not null;default:false"`
+	ServiceTier          string `gorm:"size:32"`
+	FileMetadata         JSON   `gorm:"type:text" json:"-"`
+	Native               bool   `gorm:"not null;default:false"`
 	// BillSnapshot freezes the priced charge of a task settled on its creation request's
 	// log (cost, bill, ledger and the priced attempts), so a settlement the reconciler
 	// writes again after a lost log charges what the original did, whatever the price

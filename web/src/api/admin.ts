@@ -29,6 +29,7 @@ import type {
   ListResponse,
   LogFilters,
   LogListParams,
+  LogDiagnostics,
   ModelGroup,
   ModelGroupInput,
   OverviewLive,
@@ -100,8 +101,8 @@ export const accountsApi = {
     post<{ models: string[]; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
   test: (body: AccountInput) => post<AccountTestResult>(`${A}/accounts/test`, body, { skipErrorToast: true }),
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
-  testModel: (id: number, model: string) =>
-    post<AccountTestResult>(`${A}/accounts/${id}/test-model`, { model }, { skipErrorToast: true }),
+  testModel: (id: number, model: string, native_probe = false, probe_kind?: string) =>
+    post<AccountTestResult>(`${A}/accounts/${id}/test-model`, { model, native_probe, probe_kind }, { skipErrorToast: true }),
   updateMappings: (id: number, mappings: ModelMapping[]) => put<Account>(`${A}/accounts/${id}/mappings`, { mappings }),
 };
 
@@ -182,6 +183,7 @@ export const logsApi = {
   list: (params: LogListParams) => get<ListResponse<CallLog>>(`${A}/logs`, params),
   get: (id: number) => get<CallLog>(`${A}/logs/${id}`),
   body: (id: number) => get<LogBodyResponse>(`${A}/logs/${id}/body`, undefined, { skipErrorToast: true }),
+  diagnostics: (params: LogListParams) => get<LogDiagnostics>(`${A}/logs/diagnostics`, params),
   filters: () => get<LogFilters>(`${A}/logs/filters`),
 };
 

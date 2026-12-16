@@ -188,6 +188,8 @@ export interface Account {
   extra_api_keys_masked?: string[];
   key_count?: number;
   protocols: Protocol[];
+  responses_mode?: string;
+  responses_features?: string[];
   mappings: ModelMapping[];
   test_model: string;
   priority: number;
@@ -218,6 +220,8 @@ export interface AccountInput {
   api_key?: string;
   extra_api_keys?: string[];
   protocols: Protocol[];
+  responses_mode?: string;
+  responses_features?: string[];
   mappings: ModelMapping[];
   test_model?: string;
   priority: number;
@@ -351,6 +355,9 @@ export interface UserGroup {
   /** Monthly billed-amount cap in the display currency (0 = none). */
   money_quota: number;
   money_used_month: number;
+  allow_codex_persistent?: boolean;
+  allow_persistent?: boolean;
+  persistent_max_tokens?: number;
   max_reasoning_effort?: string;
   reasoning_effort_action?: string;
   created_at: string;
@@ -368,6 +375,9 @@ export interface UserGroupInput {
   note?: string;
   billing_factor: number;
   money_quota: number;
+  allow_codex_persistent?: boolean;
+  allow_persistent?: boolean;
+  persistent_max_tokens?: number;
   max_reasoning_effort?: string;
   reasoning_effort_action?: string;
 }
@@ -647,6 +657,10 @@ export interface CallLog {
   client_write_ms?: number;
   /** Upstream response headers arrived, from request start (includes queueing and earlier attempts). */
   first_byte_ms: number;
+  body_read_ms?: number;
+  header_wait_ms?: number;
+  first_event_ms?: number;
+  failure_stage?: string;
   /** First event carrying generated content written to the client, from request start. */
   first_content_ms?: number;
   /** Time spent waiting for gateway / group / key concurrency slots. */
@@ -675,6 +689,31 @@ export interface LogListParams extends PageParams, RangeParams {
   client_ip?: string;
   sort?: string;
   q?: string;
+}
+
+export interface LogDiagnostics {
+  stages: Array<{
+    stage: string;
+    total: number;
+    under10: number;
+    from10: number;
+    near60: number;
+    from65: number;
+    from120: number;
+  }>;
+  accounts: Array<{
+    account_id: number;
+    account_name: string;
+    calls: number;
+    disconnects: number;
+    headers: number;
+    header_avg: number;
+    slow_headers: number;
+    events: number;
+    event_avg: number;
+    contents: number;
+    content_avg: number;
+  }>;
 }
 
 export interface LogBodyResponse {
@@ -764,6 +803,7 @@ export interface UsageParams extends RangeParams {
 export interface BasicSettings {
   base_url: string;
   log_retention_days: number;
+  native_responses_models: string;
   protocol_conversion: boolean;
   site_name: string;
   reasoning_to_content?: boolean;
@@ -776,6 +816,7 @@ export interface PerformanceSettings {
   request_timeout_sec: number;
   stream_idle_timeout_sec: number;
   max_body_kb: number;
+  native_body_kb: number;
   cooldown_sec: number;
   max_retries: number;
   upstream_connect_timeout_sec: number;
@@ -784,6 +825,7 @@ export interface PerformanceSettings {
   vector_timeout_sec: number;
   max_inflight_async_tasks_per_user: number;
   sse_keepalive_sec?: number;
+  pre_header_keepalive?: boolean;
   disable_upstream_retry?: boolean;
   retry_backoff_ms?: number;
   upstream_gzip_hosts?: string;
@@ -857,6 +899,7 @@ export interface ModelPrice {
   cache_write_per_m: number;
   cache_write_1h_per_m?: number;
   long_context_threshold?: number;
+  long_output_multiplier?: number;
   long_context_multiplier?: number;
   fast_multiplier?: number;
   ultrafast_multiplier?: number;

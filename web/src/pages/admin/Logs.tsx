@@ -12,6 +12,7 @@ import { useTableQuery } from '@/hooks/useTableQuery';
 import type { CallLog, LogResult } from '@/types';
 import { MODEL_TYPES } from '@/utils/constants';
 import { formatMs, formatNumber, formatTokens, shortId, formatMoney } from '@/utils/format';
+import LogDiagnosticsButton from './logs/LogDiagnosticsButton';
 import LogDetailDrawer from './logs/LogDetailDrawer';
 
 interface Filters {
@@ -31,7 +32,7 @@ interface Filters {
 }
 
 const RESULTS: LogResult[] = ['success', 'client_error', 'upstream_error', 'blocked', 'rate_limited'];
-const STATUS_CODES = [200, 400, 401, 403, 404, 429, 500, 502, 503, 504];
+const STATUS_CODES = [200, 400, 401, 403, 404, 429, 499, 500, 502, 503, 504];
 
 function Small({ children, secondary }: { children: React.ReactNode; secondary?: boolean }) {
   return (
@@ -224,7 +225,7 @@ export default function Logs() {
       title: t('common:common.result'),
       dataIndex: 'result',
       width: 110,
-      render: (v: LogResult) => <ResultTag result={v} />,
+      render: (v: LogResult, r) => <ResultTag result={v} code={r.status_code} />,
     },
     {
       title: t('common:common.statusCode'),
@@ -281,9 +282,12 @@ export default function Logs() {
         title={t('logs:title')}
         subtitle={t('logs:subtitle')}
         extra={
-          <Button icon={<ReloadOutlined />} onClick={() => void list.refetch()} loading={list.isFetching}>
-            {t('common:action.refresh')}
-          </Button>
+          <Space wrap>
+            <LogDiagnosticsButton params={queryParams} />
+            <Button icon={<ReloadOutlined />} onClick={() => void list.refetch()} loading={list.isFetching}>
+              {t('common:action.refresh')}
+            </Button>
+          </Space>
         }
       />
       <Card className="yz-card">

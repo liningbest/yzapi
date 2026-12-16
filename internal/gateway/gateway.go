@@ -73,18 +73,19 @@ type Gateway struct {
 	settings *settings.Store
 	logs     *logstore.Store
 
-	snap     snapshotHolder
-	keys     *keyCache
-	health   *healthTracker
-	sticky   *stickyStore
-	quota    *quotaTracker
-	balance  *balanceTracker
-	windows  *windowTracker
-	gate     *gate
-	groups   *counterMap
-	rates    *rateLimiter
-	apikeys  *counterMap
-	accounts *counterMap
+	snap          snapshotHolder
+	keys          *keyCache
+	health        *healthTracker
+	sticky        *stickyStore
+	quota         *quotaTracker
+	balance       *balanceTracker
+	windows       *windowTracker
+	gate          *gate
+	groups        *counterMap
+	rates         *rateLimiter
+	wsConnections wsConnections
+	apikeys       *counterMap
+	accounts      *counterMap
 
 	transport    atomic.Pointer[config.SafeTransport]
 	client       atomic.Pointer[http.Client]
@@ -143,6 +144,9 @@ type Pricer interface {
 
 // DetailedPricer is an optional extension of Pricer that supports long-TTL cache
 // write pricing, long-context tiered surcharges, and service_tier multipliers.
+type WindowPricer interface {
+	CostWindow(provider, name string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier, window string) (int64, bool)
+}
 type DetailedPricer interface {
 	Pricer
 	CostDetailed(provider, model string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier string) (micros int64, known bool)

@@ -37,7 +37,7 @@ function TokenCell({ log, inLabel, outLabel }: { log: CallLog; inLabel: string; 
 }
 
 export default function Logs() {
-  const { t } = useTranslation(['console', 'common']);
+  const { t } = useTranslation(['console', 'common', 'logs']);
   const mobile = useIsMobile();
   const tq = useTableQuery<Filters>({});
   const { range, setRange, params: rangeParams } = useRange('24h');
@@ -124,7 +124,7 @@ export default function Logs() {
       title: t('console:logs.columns.result'),
       dataIndex: 'result',
       width: 110,
-      render: (v: LogResult) => <ResultTag result={v} />,
+      render: (v: LogResult, r) => <ResultTag result={v} code={r.status_code} />,
     },
     {
       title: t('console:logs.columns.statusCode'),
@@ -312,12 +312,19 @@ export default function Logs() {
                 )}
               </Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.result')}>
-                <ResultTag result={selected.result} />
+                <ResultTag result={selected.result} code={selected.status_code} />
               </Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.statusCode')}>
                 <span className="yz-mono">{selected.status_code || '-'}</span>
               </Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.latency')}>{formatMs(selected.latency_ms)}</Descriptions.Item>
+              {selected.failure_stage && (
+                <Descriptions.Item label={t('logs:diag.stage')}>
+                  {t(`logs:stages.${selected.failure_stage}`, { defaultValue: selected.failure_stage })}
+                </Descriptions.Item>
+              )}
+              <Descriptions.Item label={t('logs:diag.upload')}>{formatMs(selected.body_read_ms)}</Descriptions.Item>
+              <Descriptions.Item label={t('logs:diag.event')}>{formatMs(selected.first_event_ms || undefined)}</Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.firstByte')}>
                 {selected.first_byte_ms ? formatMs(selected.first_byte_ms) : '-'}
               </Descriptions.Item>

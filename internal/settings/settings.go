@@ -17,9 +17,10 @@ import (
 )
 
 type Basic struct {
-	BaseURL            string `json:"base_url"`
-	LogRetentionDays   int    `json:"log_retention_days"`
-	ProtocolConversion bool   `json:"protocol_conversion"`
+	BaseURL               string `json:"base_url"`
+	LogRetentionDays      int    `json:"log_retention_days"`
+	NativeResponsesModels string `json:"native_responses_models"`
+	ProtocolConversion    bool   `json:"protocol_conversion"`
 	// ReasoningToContent: when a response is converted to OpenAI Chat format, put the
 	// upstream's thinking inside the assistant content as <think>…</think> instead of
 	// the non-standard reasoning_content field, for clients that only render content.
@@ -33,6 +34,7 @@ type Performance struct {
 	QueueTimeoutSec      int `json:"queue_timeout_sec"`
 	RequestTimeoutSec    int `json:"request_timeout_sec"`
 	StreamIdleTimeout    int `json:"stream_idle_timeout_sec"`
+	NativeBodyKB         int `json:"native_body_kb"`
 	MaxBodyKB            int `json:"max_body_kb"`
 	CooldownSec          int `json:"cooldown_sec"`
 	MaxRetries           int `json:"max_retries"`
@@ -46,6 +48,8 @@ type Performance struct {
 	// SSEKeepaliveSec sends periodic SSE comment heartbeats (": keepalive\n\n") while
 	// an upstream stream is silent so reverse proxies do not drop long-thinking calls; 0 disables.
 	SSEKeepaliveSec int `json:"sse_keepalive_sec"`
+	// Opt in only behind proxies known to support informational responses.
+	PreHeaderKeepalive bool `json:"pre_header_keepalive"`
 	// DisableUpstreamRetry stops failover retries across accounts when true (global switch).
 	DisableUpstreamRetry bool `json:"disable_upstream_retry"`
 	// RetryBackoffMs is the base wait before retrying another upstream account (0 = immediate).
@@ -149,10 +153,11 @@ func Defaults() All {
 	return All{
 		Backup: Backup{Enabled: false, HourLocal: 3, KeepCount: 7},
 		Basic: Basic{
-			BaseURL:            "http://127.0.0.1:8080/v1",
-			LogRetentionDays:   30,
-			ProtocolConversion: true,
-			SiteName:           "YZ AI Gateway",
+			BaseURL:               "http://127.0.0.1:8080/v1",
+			LogRetentionDays:      30,
+			ProtocolConversion:    true,
+			NativeResponsesModels: "gpt-6.3-astra",
+			SiteName:              "YZ AI Gateway",
 		},
 		Performance: Performance{
 			MaxConcurrency:       512,

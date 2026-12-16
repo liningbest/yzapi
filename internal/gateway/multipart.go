@@ -128,3 +128,47 @@ func (f *multipartBody) encode(upstreamModel string) ([]byte, error) {
 var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
 
 func escapeQuotes(s string) string { return quoteEscaper.Replace(s) }
+
+// validateUpload inspects the buffered multipart body without making another
+// full copy of a potentially large recording. Forward the original boundary.
+func validateUpload(body []byte, ct string) *GatewayError {
+	_, params, err := mime.ParseMediaType(ct)
+	invalid := newErr(400, "invalid_upload", "Expected one file and purpose=user_data")
+	if err != nil || params["boundary"] == "" {
+		return invalid
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	seen := map[string]bool{}
+	for {
+		p, err := mr.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return invalid
+		}
+		name := p.FormName()
+		if seen[name] || p.Header.Get("Content-Transfer-Encoding") != "" {
+			return invalid
+		}
+		seen[name] = true
+		switch name {
+		case "file":
+			n, err := io.Copy(io.Discard, p)
+			if err != nil || n == 0 || p.FileName() == "" {
+				return invalid
+			}
+		case "purpose", "expires_after[anchor]", "expires_after[seconds]":
+			data, err := io.ReadAll(io.LimitReader(p, 128))
+			if err != nil || len(data) == 128 || p.FileName() != "" || name == "purpose" && string(data) != "user_data" {
+				return invalid
+			}
+		default:
+			return invalid
+		}
+	}
+	if !seen["file"] || !seen["purpose"] {
+		return invalid
+	}
+	return nil
+}

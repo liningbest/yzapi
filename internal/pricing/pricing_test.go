@@ -148,3 +148,37 @@ func TestSeedAndReset(t *testing.T) {
 		t.Fatalf("reset must restore reference price, got %v", p.OutputPerM)
 	}
 }
+
+func TestAstraLongContextAndFast(t *testing.T) {
+	s, _, _ := testSvc(t)
+	for _, c := range []struct {
+		input int64
+		tier  string
+		want  int64
+	}{
+		{272000, "", 272000*8 + 40},
+		{272001, "", 272001*16 + 60},
+		{272001, "fast", 2 * (272001*16 + 60)},
+	} {
+		got, ok := s.CostDetailed("openai", "gpt-6.3-astra", c.input, 1, 0, 0, 0, c.tier)
+		if !ok || got != c.want {
+			t.Fatalf("%+v: %d %v", c, got, ok)
+		}
+	}
+}
+
+func TestAstraWindowAndOutputFloor(t *testing.T) {
+	s, db, _ := testSvc(t)
+	if err := db.Model(&model.ModelPrice{}).Where("provider=?", "openai").Update("long_output_multiplier", 0.5).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.CostDetailed("openai", "gpt-6.3-astra", 272001, 1, 0, 0, 0, ""); got != 272001*16+40 {
+		t.Fatal(got)
+	}
+	if got, _ := s.CostWindow("openai", "gpt-6.3-astra", 100, 0, 0, 0, 0, "fast", "2h"); got != 1600 {
+		t.Fatal(got)
+	}
+}

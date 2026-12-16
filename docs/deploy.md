@@ -112,11 +112,12 @@ chown -R 10001:10001 /opt/1panel/apps/yzapi
 
 ### 3.3 反向代理与 HTTPS
 
-1Panel「网站 → 创建网站 → 反向代理」：域名填你的域名，代理地址 `http://127.0.0.1:8080`。创建后进入该网站「配置 → 反向代理 → 编辑」，把 `location /` 换成 [deploy/1panel/proxy.conf](../deploy/1panel/proxy.conf) 的内容。关键三点：
+1Panel「网站 → 创建网站 → 反向代理」：域名填你的域名，代理地址 `http://127.0.0.1:8080`。创建后进入该网站「配置 → 反向代理 → 编辑」，把 `location /` 换成 [deploy/1panel/proxy.conf](../deploy/1panel/proxy.conf) 的内容，保留当前实例的实际 `proxy_pass` 地址和端口。请核对以下设置。
 
-- `proxy_buffering off`：否则流式回答会整段攒到结束才吐出。
-- `proxy_read_timeout 600s`：长回答不被 60 秒默认超时切断。
-- `client_max_body_size 64m`：多模态或长上下文请求体。
+- WebSocket 握手时透传 `Upgrade` 与 `Connection`，普通 HTTP 和 SSE 省略这两个头。
+- 使用 `proxy_buffering off` 让流式内容及时到达客户端。
+- `proxy_read_timeout 600s` 将等待网关响应数据的最长空闲时间设为 600 秒。其他代理和客户端仍有各自的超时限制。
+- 示例中的 `client_max_body_size 64m` 限制请求体大小。上传较大文件时也要核对网关的请求体上限。
 
 然后在「网站 → 证书」申请 Let's Encrypt 证书并在站点开启 HTTPS 与强制跳转。
 

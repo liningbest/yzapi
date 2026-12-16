@@ -119,7 +119,7 @@ func (g *Gateway) reconcileTask(ctx context.Context, task *model.CustomTask) {
 		return
 	}
 	up, ok := g.snap.get().Accounts[task.AccountID]
-	if !ok || !up.AsyncEndpoints[task.Endpoint] {
+	if !ok || !supportsTask(up, task) {
 		// Only a deleted account ends tracking; a disabled account or a removed path may
 		// come back, so the task just waits for the next round (or the 72h limit).
 		var acc model.Account

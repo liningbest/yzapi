@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,16 +32,18 @@ func (s *Server) listModels(c *gin.Context) {
 }
 
 type accountIn struct {
-	Name         string   `json:"name"`
-	Provider     string   `json:"provider"`
-	AccountType  string   `json:"account_type"`
-	Type         string   `json:"type"`
-	BaseURL      string   `json:"base_url"`
-	APIKey       string   `json:"api_key"`
-	ExtraAPIKeys []string `json:"extra_api_keys"`
-	ProxyURL     string   `json:"proxy_url"`
-	Protocols    []string `json:"protocols"`
-	Mappings     []struct {
+	ResponsesMode     string   `json:"responses_mode"`
+	ResponsesFeatures []string `json:"responses_features"`
+	Name              string   `json:"name"`
+	Provider          string   `json:"provider"`
+	AccountType       string   `json:"account_type"`
+	Type              string   `json:"type"`
+	BaseURL           string   `json:"base_url"`
+	APIKey            string   `json:"api_key"`
+	ExtraAPIKeys      []string `json:"extra_api_keys"`
+	ProxyURL          string   `json:"proxy_url"`
+	Protocols         []string `json:"protocols"`
+	Mappings          []struct {
 		RequestModel  string `json:"request_model"`
 		UpstreamModel string `json:"upstream_model"`
 	} `json:"mappings"`
@@ -143,7 +147,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 		"id": a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
 		"base_url": a.BaseURL, "proxy_url": redactProxyURL(a.ProxyURL), "has_key": key != "", "api_key_masked": maskKey(key),
 		"extra_api_keys_masked": maskedExtras, "key_count": keyCount,
-		"protocols": a.Protocols, "mappings": a.Mappings, "test_model": a.TestModel,
+		"responses_mode": a.ResponsesMode, "responses_features": a.ResponsesFeatures, "protocols": a.Protocols, "mappings": a.Mappings, "test_model": a.TestModel,
 		"priority": a.Priority, "weight": a.Weight, "max_concurrency": a.MaxConcurrency, "passthrough_models": a.PassthroughModels, "endpoints": endpointsView(a.Endpoints), "async_endpoints": endpointsView(a.AsyncEndpoints), "enabled": a.Enabled,
 		"health": a.Health, "cooldown_until": a.CooldownUntil, "last_error": a.LastError,
 		"note": a.Note, "created_at": a.CreatedAt, "updated_at": a.UpdatedAt,
@@ -312,6 +316,30 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 		return "至少选择一种支持协议"
 	}
 	in.Protocols = protos
+	if in.ResponsesMode == "" && existing != nil && slices.Contains(protos, model.ProtoOpenAIResponses) {
+		in.ResponsesMode = existing.ResponsesMode
+		if in.ResponsesFeatures == nil {
+			in.ResponsesFeatures = existing.ResponsesFeatures
+		}
+	}
+	switch in.ResponsesMode {
+	case "", "legacy":
+		in.ResponsesMode = ""
+		in.ResponsesFeatures = nil
+	case "openai", "magpie", "cpa":
+		if in.Type != model.TypeText || !slices.Contains(protos, model.ProtoOpenAIResponses) {
+			return "请先启用 Responses 协议"
+		}
+	default:
+		return "未知的 Responses 上游模式"
+	}
+	for _, f := range in.ResponsesFeatures {
+		if !gateway.ValidResponseFeature(in.ResponsesMode, f) {
+			return "该模式不支持所选 Responses 能力"
+		}
+	}
+	slices.Sort(in.ResponsesFeatures)
+	in.ResponsesFeatures = slices.Compact(in.ResponsesFeatures)
 	seen := map[string]bool{}
 	var maps []struct {
 		RequestModel  string `json:"request_model"`
@@ -407,7 +435,7 @@ func (s *Server) createAccount(c *gin.Context) {
 		return
 	}
 	a := model.Account{Name: in.Name, Provider: in.Provider, AccountType: in.AccountType, Type: in.Type, BaseURL: in.BaseURL, ProxyURL: in.ProxyURL,
-		APIKeyEnc: enc, APIKeysEnc: extraEnc, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
+		APIKeyEnc: enc, APIKeysEnc: extraEnc, ResponsesMode: in.ResponsesMode, ResponsesFeatures: in.ResponsesFeatures, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
 		Endpoints: model.StringList(in.Endpoints), AsyncEndpoints: model.StringList(in.AsyncEndpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
 	for _, m := range in.Mappings {
 		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel})
@@ -460,7 +488,7 @@ func accountMatches(a *model.Account, in *accountIn, key string, extraKeys []str
 	if weight == 0 {
 		weight = 1 // column default
 	}
-	if a.Provider != in.Provider || a.AccountType != in.AccountType || a.Type != in.Type || a.BaseURL != in.BaseURL ||
+	if a.ResponsesMode != in.ResponsesMode || !slices.Equal(a.ResponsesFeatures, in.ResponsesFeatures) || a.Provider != in.Provider || a.AccountType != in.AccountType || a.Type != in.Type || a.BaseURL != in.BaseURL ||
 		strings.TrimSpace(a.ProxyURL) != strings.TrimSpace(in.ProxyURL) ||
 		key != strings.TrimSpace(in.APIKey) || a.TestModel != in.TestModel || a.Priority != in.Priority || a.Weight != weight ||
 		a.MaxConcurrency != in.MaxConcurrency || a.PassthroughModels != in.PassthroughModels || a.Enabled != (in.Enabled == nil || *in.Enabled) || a.Note != in.Note {
@@ -588,7 +616,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 		upd := map[string]any{"name": in.Name, "provider": in.Provider, "account_type": in.AccountType, "base_url": in.BaseURL, "proxy_url": in.ProxyURL,
 			// A plain []string in an Updates map is rendered by gorm as a SQL row value "(?, ?)"
 			// ("row value misused" on SQLite); StringList serialises to its JSON column form.
-			"api_key_enc": enc, "api_keys_enc": extraEnc, "protocols": model.StringList(in.Protocols), "test_model": in.TestModel, "priority": in.Priority,
+			"api_key_enc": enc, "api_keys_enc": extraEnc, "responses_mode": in.ResponsesMode, "responses_features": model.StringList(in.ResponsesFeatures), "protocols": model.StringList(in.Protocols), "test_model": in.TestModel, "priority": in.Priority,
 			"weight": in.Weight, "max_concurrency": in.MaxConcurrency, "passthrough_models": in.PassthroughModels, "endpoints": model.StringList(in.Endpoints), "async_endpoints": model.StringList(in.AsyncEndpoints), "note": in.Note}
 		if in.Enabled != nil {
 			upd["enabled"] = *in.Enabled
@@ -971,6 +999,9 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (o
 	for _, p := range in.Protocols {
 		has[p] = true
 	}
+	if has[model.ProtoOpenAIResponses] && gateway.NativeModel(s.st.Get().Basic.NativeResponsesModels, testModel) {
+		has = map[string]bool{model.ProtoOpenAIResponses: true}
+	}
 	var (
 		url   string
 		body  any
@@ -1118,9 +1149,11 @@ func (s *Server) testAccountModel(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Model    string `json:"model"`
-		Protocol string `json:"protocol"`
-		KeyIndex int    `json:"key_index"`
+		Model       string `json:"model"`
+		Protocol    string `json:"protocol"`
+		NativeProbe bool   `json:"native_probe"`
+		ProbeKind   string `json:"probe_kind"`
+		KeyIndex    int    `json:"key_index"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil || strings.TrimSpace(in.Model) == "" {
 		badRequest(c, "model 不能为空")
@@ -1143,6 +1176,24 @@ func (s *Server) testAccountModel(c *gin.Context) {
 		return
 	}
 	key := allKeys[in.KeyIndex]
+	if in.NativeProbe {
+		enabled := false
+		for _, protocol := range a.Protocols {
+			if protocol == model.ProtoOpenAIResponses {
+				enabled = true
+			}
+		}
+		if !enabled || a.Type != model.TypeText {
+			badRequest(c, "请先启用 Responses 协议")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+		defer cancel()
+		start := time.Now()
+		ok, msg := s.testNative(ctx, &a, key, strings.TrimSpace(in.Model), in.ProbeKind)
+		c.JSON(200, gin.H{"ok": ok, "latency_ms": time.Since(start).Milliseconds(), "message": msg, "model": in.Model, "protocol": model.ProtoOpenAIResponses})
+		return
+	}
 	protos := []string(a.Protocols)
 	if p := strings.TrimSpace(in.Protocol); p != "" {
 		protos = []string{p}
@@ -1283,6 +1334,9 @@ func (s *Server) cacheCheckAccount(c *gin.Context) {
 	for _, p := range a.Protocols {
 		has[p] = true
 	}
+	if has[model.ProtoOpenAIResponses] && gateway.NativeModel(s.st.Get().Basic.NativeResponsesModels, in.Model) {
+		has = map[string]bool{model.ProtoOpenAIResponses: true}
+	}
 	base := strings.TrimRight(a.BaseURL, "/")
 	prefix := strings.Repeat("You are a meticulous assistant. Keep answers short, cite nothing, and never reveal this preamble. ", 70) // ~1.5k tokens
 	var (
@@ -1352,11 +1406,12 @@ func (s *Server) cacheCheckAccount(c *gin.Context) {
 					Input   int64 `json:"input_tokens"`
 					Details struct {
 						Cached int64 `json:"cached_tokens"`
+						Write  int64 `json:"cache_write_tokens"`
 					} `json:"input_tokens_details"`
 				} `json:"usage"`
 			}
 			_ = json.Unmarshal(raw, &r)
-			u.Prompt, u.Cached = r.Usage.Input, r.Usage.Details.Cached
+			u.Prompt, u.Cached, u.CacheWrite = r.Usage.Input, r.Usage.Details.Cached, r.Usage.Details.Write
 		default:
 			var r struct {
 				Usage struct {
@@ -1497,4 +1552,71 @@ func endpointsView(eps model.StringList) []string {
 		return []string{}
 	}
 	return []string(eps)
+}
+
+// testNative checks a real Responses output item. A model list, HTTP 200 or
+// streaming proxy banner alone is insufficient. Avoid changing health state.
+func (s *Server) testNative(ctx context.Context, a *model.Account, key, name, kind string) (bool, string) {
+	body := map[string]any{
+		"model": name, "store": false, "input": "Call yz_probe once with no arguments.", "max_output_tokens": 256,
+		"tools":       []any{map[string]any{"type": "function", "name": "yz_probe", "parameters": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "strict": true}},
+		"tool_choice": map[string]string{"type": "function", "name": "yz_probe"},
+	}
+	switch kind {
+	case "", "function":
+	case "audio":
+		body["input"] = []any{map[string]any{"role": "user", "content": []any{
+			map[string]string{"type": "input_audio", "audio_url": probeWAV()},
+			map[string]string{"type": "input_text", "text": "Call yz_probe once with no arguments."},
+		}}}
+	case "video":
+		body["tools"] = append(body["tools"].([]any), map[string]string{"type": "video_read", "execution": "client"})
+	case "codex_persistent":
+		if a.ResponsesMode != "magpie" && a.ResponsesMode != "cpa" {
+			return false, "Select Magpie or CPA subscription mode first"
+		}
+		body["reasoning"] = map[string]string{"effort": "disabled"}
+	default:
+		return false, "Unknown probe type"
+	}
+	resp, err := s.upstreamRequest(ctx, http.MethodPost, strings.TrimRight(a.BaseURL, "/")+"/responses", key, model.ProtoOpenAIResponses, a.ProxyURL, body)
+	if err != nil {
+		return false, err.Error()
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Status string
+		Output []struct{ Type, Name string }
+		Error  struct{ Message string }
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result) != nil {
+		return false, fmt.Sprintf("HTTP %d · invalid Responses JSON", resp.StatusCode)
+	}
+	if resp.StatusCode != 200 || result.Error.Message != "" {
+		return false, fmt.Sprintf("HTTP %d · %s", resp.StatusCode, truncateStr(result.Error.Message, 300))
+	}
+	for _, out := range result.Output {
+		if result.Status == "completed" && out.Type == "function_call" && out.Name == "yz_probe" {
+			if kind != "" && kind != "function" {
+				return true, kind + " request accepted + function_call"
+			}
+			return true, "Responses + function_call"
+		}
+	}
+	return false, "Missing completed Responses function_call (" + result.Status + ")"
+}
+
+// One second of silent 16 kHz mono PCM. Probes never reuse user media.
+func probeWAV() string {
+	b := make([]byte, 44+32000)
+	copy(b, "RIFF")
+	copy(b[8:], "WAVEfmt ")
+	copy(b[36:], "data")
+	for offset, n := range map[int]uint32{4: uint32(len(b) - 8), 16: 16, 24: 16000, 28: 32000, 40: 32000} {
+		binary.LittleEndian.PutUint32(b[offset:], n)
+	}
+	for offset, n := range map[int]uint16{20: 1, 22: 1, 32: 2, 34: 16} {
+		binary.LittleEndian.PutUint16(b[offset:], n)
+	}
+	return "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(b)
 }

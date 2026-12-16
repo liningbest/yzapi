@@ -48,6 +48,7 @@ type priceIn struct {
 	CacheWritePerM        float64 `json:"cache_write_per_m"`
 	CacheWrite1hPerM      float64 `json:"cache_write_1h_per_m"`
 	LongContextThreshold  int64   `json:"long_context_threshold"`
+	LongOutputMultiplier  float64 `json:"long_output_multiplier"`
 	LongContextMultiplier float64 `json:"long_context_multiplier"`
 	FastMultiplier        float64 `json:"fast_multiplier"`
 	UltrafastMultiplier   float64 `json:"ultrafast_multiplier"`
@@ -66,7 +67,7 @@ func validatePrice(in *priceIn) string {
 	if msg := pricing.ValidateRow(&r); msg != "" {
 		return msg
 	}
-	if in.CacheWrite1hPerM < 0 || in.LongContextThreshold < 0 || in.LongContextMultiplier < 0 ||
+	if in.CacheWrite1hPerM < 0 || in.LongContextThreshold < 0 || in.LongOutputMultiplier < 0 || in.LongContextMultiplier < 0 ||
 		in.FastMultiplier < 0 || in.UltrafastMultiplier < 0 || in.FlexMultiplier < 0 {
 		return "扩展计费参数不能为负数"
 	}
@@ -132,7 +133,7 @@ func (s *Server) createPrice(c *gin.Context) {
 	disabled := in.Enabled != nil && !*in.Enabled // decided before Create: gorm writes default:true back into the struct
 	p := model.ModelPrice{Pattern: in.Pattern, Provider: in.Provider, InputPerM: in.InputPerM, OutputPerM: in.OutputPerM,
 		CachedInputPerM: in.CachedInputPerM, CacheWritePerM: in.CacheWritePerM, CacheWrite1hPerM: in.CacheWrite1hPerM,
-		LongContextThreshold: in.LongContextThreshold, LongContextMultiplier: in.LongContextMultiplier,
+		LongContextThreshold: in.LongContextThreshold, LongOutputMultiplier: in.LongOutputMultiplier, LongContextMultiplier: in.LongContextMultiplier,
 		FastMultiplier: in.FastMultiplier, UltrafastMultiplier: in.UltrafastMultiplier, FlexMultiplier: in.FlexMultiplier,
 		Currency: in.Currency, Enabled: !disabled, Note: in.Note}
 	if err := createWithEnabled(s.db, &p, disabled); err != nil {
@@ -169,7 +170,7 @@ func (s *Server) updatePrice(c *gin.Context) {
 	}
 	upd := map[string]any{"pattern": in.Pattern, "provider": in.Provider, "input_per_m": in.InputPerM, "output_per_m": in.OutputPerM,
 		"cached_input_per_m": in.CachedInputPerM, "cache_write_per_m": in.CacheWritePerM, "cache_write_1h_per_m": in.CacheWrite1hPerM,
-		"long_context_threshold": in.LongContextThreshold, "long_context_multiplier": in.LongContextMultiplier,
+		"long_context_threshold": in.LongContextThreshold, "long_output_multiplier": in.LongOutputMultiplier, "long_context_multiplier": in.LongContextMultiplier,
 		"fast_multiplier": in.FastMultiplier, "ultrafast_multiplier": in.UltrafastMultiplier, "flex_multiplier": in.FlexMultiplier,
 		"currency": in.Currency, "note": in.Note, "edited": true}
 	if in.Enabled != nil {

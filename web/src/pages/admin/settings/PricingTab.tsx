@@ -87,6 +87,7 @@ export default function PricingTab({ data }: Props) {
             cache_write_1h_per_m: 0,
             long_context_threshold: 0,
             long_context_multiplier: 0,
+            long_output_multiplier: 0,
             fast_multiplier: 0,
             ultrafast_multiplier: 0,
             flex_multiplier: 0,
@@ -216,7 +217,7 @@ export default function PricingTab({ data }: Props) {
       >
         <Form<ModelPriceInput> form={editForm} layout="vertical">
           <Form.Item name="pattern" label={t('settings:pricing.pattern')} extra={t('settings:pricing.patternExtra')} rules={[{ required: true, message: t('common:common.required') }]}>
-            <Input className="yz-mono" placeholder="gpt-6-astra" />
+            <Input className="yz-mono" placeholder="gpt-6.3-astra" />
           </Form.Item>
           <Row gutter={16}>
             <Col span={12}>
@@ -263,6 +264,11 @@ export default function PricingTab({ data }: Props) {
             </Col>
             <Col span={8}>
               <Form.Item name="long_context_multiplier" label={t('common:adminExt.priceLongMult')}>
+                <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="long_output_multiplier" label={t('common:adminExt.priceLongOutput')} tooltip={t('common:adminExt.priceLongOutputHint')}>
                 <InputNumber min={0} step={0.1} style={{ width: '100%' }} />
               </Form.Item>
             </Col>

@@ -26,11 +26,16 @@ type Event struct {
 
 // SSEReader yields events from an SSE stream.
 type SSEReader struct {
-	r *bufio.Reader
+	r     *bufio.Reader
+	first func()
 }
 
 func NewSSEReader(r io.Reader) *SSEReader {
-	return &SSEReader{r: bufio.NewReaderSize(r, 64*1024)}
+	s := &SSEReader{r: bufio.NewReaderSize(r, 64*1024)}
+	if observer, ok := r.(interface{ OnFirstSSEData() }); ok {
+		s.first = observer.OnFirstSSEData
+	}
+	return s
 }
 
 // readLine reads up to '\n' with a hard cap of maxSSEEventBytes so a malformed or hostile
@@ -56,6 +61,15 @@ func (s *SSEReader) readLine() (string, error) {
 
 // Next returns the next event or io.EOF.
 func (s *SSEReader) Next() (Event, error) {
+	ev, err := s.next()
+	if s.first != nil && err == nil && strings.TrimSpace(ev.Data) != "" {
+		s.first()
+		s.first = nil
+	}
+	return ev, err
+}
+
+func (s *SSEReader) next() (Event, error) {
 	var ev Event
 	var data []string
 	dataBytes := 0

@@ -100,6 +100,10 @@ func eventHasContent(proto string, raw []byte) bool {
 			data += strings.TrimSpace(line[5:])
 		}
 	}
+	return payloadHasContent(proto, event, data)
+}
+
+func payloadHasContent(proto, event, data string) bool {
 	if data == "" || data == "[DONE]" {
 		return false
 	}

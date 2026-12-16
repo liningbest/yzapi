@@ -76,6 +76,15 @@ export default function BasicTab({ data }: Props) {
       <Row gutter={[24, 0]}>
         <Col xs={24} lg={12}>
           <Form.Item
+            name="native_responses_models"
+            label={t('common:adminExt.nativeModels')}
+            extra={t('common:adminExt.nativeHint')}
+          >
+            <Input className="yz-mono" placeholder="gpt-6.3-astra" />
+          </Form.Item>
+        </Col>
+        <Col xs={24} lg={12}>
+          <Form.Item
             name="reasoning_to_content"
             label={t('settings:basic.reasoningToContent.label')}
             extra={t('settings:basic.reasoningToContent.extra')}
