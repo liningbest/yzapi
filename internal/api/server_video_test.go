@@ -170,7 +170,10 @@ func TestGenericProbesAndPresetChange(t *testing.T) {
 		if !strings.Contains(string(b), `"effort":"disabled"`) {
 			t.Error("missing Codex Persistent parameter")
 		}
-		fmt.Fprint(w, `{"status":"completed","output":[{"type":"function_call","name":"yz_probe"}]}`)
+		var req struct{ Input string }
+		json.Unmarshal(b, &req)
+		code := strings.TrimPrefix(req.Input, "Call yz_probe exactly once with this code: ")
+		fmt.Fprintf(w, `{"status":"completed","output":[{"type":"function_call","name":"yz_probe","call_id":"call1","arguments":%q}]}`, fmt.Sprintf(`{"code":%q}`, code))
 	}))
 	defer up.Close()
 	s := auditServer(t)

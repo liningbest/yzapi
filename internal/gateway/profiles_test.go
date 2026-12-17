@@ -208,3 +208,35 @@ func TestWebSocketCancelOnlyCurrentResponse(t *testing.T) {
 		t.Fatal(log.CostMicros)
 	}
 }
+
+func TestLegacyCapabilityPatchPreservesConversionAndCatalog(t *testing.T) {
+	up := jsonUpstream(200, `{}`)
+	defer up.Close()
+	e := newE2EAccounts(t, nativeSpec(up.URL))
+	const name = "gpt-6.3-astra"
+	for _, patch := range []model.StringList{nil, {"+websocket"}, {"+websocket", "-video"}} {
+		if err := e.db.Model(&model.ModelMapping{}).Where("request_model=?", name).Update("responses_features", patch).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := e.g.Reload(); err != nil {
+			t.Fatal(err)
+		}
+		u := e.g.Snapshot().UpstreamsFor(name)[0]
+		r := request{proto: model.ProtoOpenAIResponses}
+		r.scan.audio = true
+		if !u.supportsRequest(&r, model.ProtoOpenAIChat, name) || u.feature(name, "websocket") != (len(patch) > 0) {
+			t.Fatal(patch, u.MappingFeatures)
+		}
+		r.scan.video = true
+		if u.supportsRequest(&r, model.ProtoOpenAIChat, name) != (len(patch) < 2) {
+			t.Fatal("unexpected video behavior", patch)
+		}
+		req := httptest.NewRequest("GET", "/v1/codex/models", nil)
+		req.Header.Set("Authorization", "Bearer "+e.key)
+		w := httptest.NewRecorder()
+		e.g.HandleCodexModels(w, req)
+		if w.Code != 200 || strings.Contains(w.Body.String(), name) {
+			t.Fatal(w.Body.String())
+		}
+	}
+}

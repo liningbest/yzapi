@@ -89,6 +89,14 @@ export const providersApi = {
   models: () => get<RoutableModel[]>(`${A}/models`),
 };
 
+export interface CapabilityCheck {
+  revision: string;
+  enabled: string[];
+  key_count: number;
+  latency_ms: number;
+  result: { status: 'verified' | 'unknown' | 'unsupported'; reason: string; http?: number; cleanup_failed?: boolean; proof?: string };
+}
+
 export const accountsApi = {
   list: (params: AccountListParams) => get<ListResponse<Account>>(`${A}/accounts`, params),
   get: (id: number) => get<Account>(`${A}/accounts/${id}`),
@@ -103,6 +111,11 @@ export const accountsApi = {
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
   testModel: (id: number, model: string, native_probe = false, probe_kind?: string) =>
     post<AccountTestResult>(`${A}/accounts/${id}/test-model`, { model, native_probe, probe_kind }, { skipErrorToast: true, timeout: probe_kind === 'server_video' || probe_kind === 'cpa_video' ? 165_000 : 60_000 }),
+  checkCapability: async (id: number, mapping_id: number, kind: string, key_index: number, revision: string, signal: AbortSignal) =>
+    (await http.post<CapabilityCheck>(`${A}/accounts/${id}/test-capability`, { mapping_id, kind, key_index, revision },
+      { signal, skipErrorToast: true, timeout: kind === 'server_video' ? 165_000 : 60_000 } as object)).data,
+  applyCapabilities: (id: number, mapping_id: number, revision: string, changes: Record<string, boolean>, proofs: Record<string, string[]>) =>
+    patch<{ ok: boolean }>(`${A}/accounts/${id}/mapping-capabilities`, { mapping_id, revision, changes, proofs }),
   updateMappings: (id: number, mappings: ModelMapping[]) => put<Account>(`${A}/accounts/${id}/mappings`, { mappings }),
 };
 

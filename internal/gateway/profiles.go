@@ -54,12 +54,31 @@ func defaultResponseFeature(mode, f string) bool {
 }
 
 func (u *Upstream) feature(name, f string) bool {
-	features := u.MappingFeatures[name]
-	if len(features) == 0 {
-		if u.ResponsesMode == "" || len(u.ResponsesFeatures) == 0 {
-			return defaultResponseFeature(u.ResponsesMode, f)
+	return EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f)
+}
+
+// Signed entries patch inherited features. Unsigned lists (including "basic")
+// are the original complete overrides and must keep their existing semantics.
+func InheritsResponseFeatures(features []string) bool {
+	return len(features) == 0 || len(features[0]) > 0 && (features[0][0] == '+' || features[0][0] == '-')
+}
+
+func (u *Upstream) legacyPassthrough(name string) bool {
+	return u.ResponsesMode == "" && InheritsResponseFeatures(u.MappingFeatures[name])
+}
+
+// EffectiveResponseFeature also drives the admin probe diff, including legacy inheritance.
+func EffectiveResponseFeature(mode string, account, features []string, f string) bool {
+	if InheritsResponseFeatures(features) {
+		for _, entry := range features {
+			if len(entry) > 1 && entry[1:] == f {
+				return entry[0] == '+'
+			}
 		}
-		features = u.ResponsesFeatures
+		if mode == "" || len(account) == 0 {
+			return defaultResponseFeature(mode, f)
+		}
+		features = account
 	}
 	return slices.Contains(features, f) || f == ServerVideoFeature && slices.Contains(features, "cpa_video")
 }
@@ -92,10 +111,11 @@ func (u *Upstream) supportsRequest(r *request, proto, name string) bool {
 	if r.scan.hasPrevRespID && (r.ws == nil || r.ws.lastID != r.scan.previousID) && !u.feature(name, "storage") {
 		return false
 	}
-	if u.ResponsesMode == "" && len(u.MappingFeatures[name]) == 0 {
+	legacy := u.legacyPassthrough(name)
+	if legacy && len(u.MappingFeatures[name]) == 0 {
 		return true
 	}
-	if proto != model.ProtoOpenAIResponses && (r.scan.audio || r.scan.video || r.scan.explicitStore || r.scan.cacheOptions.valid()) {
+	if !legacy && proto != model.ProtoOpenAIResponses && (r.scan.audio || r.scan.video || r.scan.explicitStore || r.scan.cacheOptions.valid()) {
 		return false
 	}
 	if r.scan.audio && !u.feature(name, "audio") {
@@ -112,7 +132,7 @@ func (u *Upstream) supportsRequest(r *request, proto, name string) bool {
 	if r.scan.explicitStore && !u.feature(name, "storage") && !r.asyncCreate {
 		return false
 	}
-	return proto == model.ProtoOpenAIResponses || !r.nativeOnly
+	return legacy || proto == model.ProtoOpenAIResponses || !r.nativeOnly
 }
 
 // HandleCodexModels advertises only configured, visible Responses mappings.
@@ -137,7 +157,7 @@ func (g *Gateway) HandleCodexModels(w http.ResponseWriter, r *http.Request) {
 		}
 		var selected *Upstream
 		for _, up := range snap.UpstreamsFor(m.Name) {
-			if !up.HasProtocol(model.ProtoOpenAIResponses) || up.ResponsesMode == "" && len(up.MappingFeatures[m.Name]) == 0 {
+			if !up.HasProtocol(model.ProtoOpenAIResponses) || up.legacyPassthrough(m.Name) {
 				continue
 			}
 			// Mappings are priority ordered. Prefer the first usable Persistent

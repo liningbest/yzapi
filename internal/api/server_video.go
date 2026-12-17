@@ -3,16 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"regexp"
 	"strings"
-	"time"
 
 	"yzapi/internal/gateway"
 	"yzapi/internal/model"
@@ -25,97 +24,131 @@ var videoClip []byte
 
 var clipColors = regexp.MustCompile(`(?i)^\W*blue\W+yellow\W+magenta\W*$`)
 
-func (s *Server) probeServerVideo(ctx context.Context, a *model.Account, key, name string) (ok bool, msg string) {
-	base := strings.TrimRight(a.BaseURL, "/")
+func (p *capabilityProbe) upload(name, mime string, data []byte) (string, capabilityResult) {
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
-	if err := form.WriteField("purpose", "user_data"); err != nil {
-		return false, err.Error()
+	if form.WriteField("purpose", "user_data") != nil {
+		return "", unconfirmed("invalid")
 	}
 	part, err := form.CreatePart(textproto.MIMEHeader{
-		"Content-Disposition": {`form-data; name="file"; filename="probe.mp4"`},
-		"Content-Type":        {"video/mp4"},
+		"Content-Disposition": {`form-data; name="file"; filename="` + name + `"`},
+		"Content-Type":        {mime},
 	})
 	if err != nil {
-		return false, err.Error()
+		return "", unconfirmed("invalid")
 	}
-	if _, err = part.Write(videoClip); err != nil {
-		return false, err.Error()
+	if _, err = part.Write(data); err != nil || form.Close() != nil {
+		return "", unconfirmed("invalid")
 	}
-	if err = form.Close(); err != nil {
-		return false, err.Error()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/files", &buf)
+	req, err := http.NewRequestWithContext(p.ctx, "POST", p.base+"/files", &buf)
 	if err != nil {
-		return false, err.Error()
+		return "", unconfirmed("invalid")
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("x-api-key", key)
+	req.Header.Set("Authorization", "Bearer "+p.key)
+	req.Header.Set("x-api-key", p.key)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	upload, err := s.gw.HTTPClientForProxy(strings.TrimSpace(a.ProxyURL)).Do(req)
-	if err != nil {
-		return false, "Upload: " + err.Error()
+	raw, r := p.read(p.s.gw.HTTPClientForProxy(strings.TrimSpace(p.proxy)).Do(req))
+	if r.Status != "" {
+		return "", r
 	}
-	var file struct {
-		ID    string
-		Error struct{ Message string }
+	var file probeResponse
+	if json.Unmarshal(raw, &file) != nil || file.Error != nil || !gateway.ValidFileID(file.ID) {
+		return "", unconfirmed("invalid")
 	}
-	err = json.NewDecoder(io.LimitReader(upload.Body, 64<<10)).Decode(&file)
-	upload.Body.Close()
-	if err != nil || upload.StatusCode/100 != 2 || !gateway.ValidFileID(file.ID) {
-		return false, fmt.Sprintf("Upload HTTP %d · expected a valid file ID from POST /files · %s", upload.StatusCode, truncateStr(file.Error.Message, 200))
+	return file.ID, r
+}
+
+func (p *capabilityProbe) files() capabilityResult {
+	token := rand.Text()
+	id, r := p.upload("probe.txt", "text/plain", []byte(token))
+	if r.Status != "" {
+		return r
 	}
-	defer func() {
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		del, err := s.upstreamRequest(clean, http.MethodDelete, base+"/files/"+file.ID, key, model.ProtoOpenAIResponses, a.ProxyURL, nil)
-		if err == nil {
-			del.Body.Close()
-		}
-		if err != nil || del.StatusCode/100 != 2 {
-			msg += " · temporary clip cleanup failed"
-		}
-	}()
+	path := "/files/" + id
+	defer p.cleanup("DELETE", path)
+	meta, r := p.request("GET", path, nil)
+	if r.Status != "" {
+		return r
+	}
+	if meta.ID != id {
+		return unconfirmed("mismatch")
+	}
+	data, r := p.read(p.s.upstreamRequest(p.ctx, "GET", p.base+path+"/content", p.key, model.ProtoOpenAIResponses, p.proxy, nil))
+	// Some providers allow model access but prohibit downloading user_data.
+	// Never treat generic permission, network or content errors as that policy.
+	restricted := (r.HTTP == 400 || r.HTTP == 403) &&
+		strings.Contains(strings.ToLower(p.detail), "not allowed to download files of purpose") &&
+		strings.Contains(strings.ToLower(p.detail), "user_data")
+	if r.Status != "" && !restricted {
+		return r
+	}
+	if !restricted && string(data) != token {
+		return unconfirmed("mismatch")
+	}
+	out, r := p.complete(p.body(probeInput(map[string]string{"type": "input_file", "file_id": id}, "Read the attached file and reply with only its exact contents.")))
+	if r.Status != "" {
+		return r
+	}
+	if out.text() != token {
+		return unconfirmed("mismatch")
+	}
+	if restricted {
+		return capabilityResult{Status: "verified", Reason: "downloadRestricted"}
+	}
+	return verified()
+}
+
+func (p *capabilityProbe) serverVideo() capabilityResult {
+	id, r := p.upload("probe.mp4", "video/mp4", videoClip)
+	if r.Status != "" {
+		return r
+	}
+	defer p.cleanup("DELETE", "/files/"+id)
 	body := map[string]any{
-		"model": name, "store": false, "stream": false,
+		"model": p.name, "store": false, "stream": false,
 		"tools": []any{map[string]string{"type": "video_read", "execution": "server"}},
-		"input": []any{map[string]any{"role": "user", "content": []any{
-			map[string]string{"type": "input_video_reference", "execution": "server", "file_id": file.ID},
-			map[string]string{"type": "input_text", "text": "Use video_read to inspect seconds 0 to 6 at 2 fps. Reply with exactly the three English color names in chronological order, separated by commas."},
-		}}},
+		"input": probeInput(map[string]string{"type": "input_video_reference", "execution": "server", "file_id": id}, "Use video_read to inspect seconds 0 to 6 at 2 fps. Reply with exactly the three English color names in chronological order, separated by commas."),
 	}
-	resp, err := s.upstreamRequest(ctx, http.MethodPost, base+"/responses", key, model.ProtoOpenAIResponses, a.ProxyURL, body)
-	if err != nil {
-		return false, err.Error()
+	raw, r := p.read(p.s.upstreamRequest(p.ctx, "POST", p.base+"/responses", p.key, model.ProtoOpenAIResponses, p.proxy, body))
+	if r.Status != "" {
+		return r
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	var result struct {
-		Status string
-		Error  struct{ Message string }
-		Output []struct {
-			Type    string
-			Content []struct{ Type, Text string }
-		}
-	}
-	if err != nil || json.Unmarshal(raw, &result) != nil || resp.StatusCode != 200 || result.Status != "completed" {
-		return false, fmt.Sprintf("Responses HTTP %d · %s · %s", resp.StatusCode, result.Status, truncateStr(result.Error.Message, 300))
+	var out probeResponse
+	if json.Unmarshal(raw, &out) != nil || out.Error != nil || out.Status != "completed" {
+		return unconfirmed("incomplete")
 	}
 	if !gateway.HasVideoRead(raw) {
-		return false, "Missing completed server video_read_call"
+		return unconfirmed("noProof")
 	}
-	var text strings.Builder
-	for _, out := range result.Output {
-		if out.Type == "message" {
-			for _, part := range out.Content {
-				if part.Type == "output_text" {
-					text.WriteString(part.Text)
-				}
-			}
+	if !clipColors.MatchString(out.text()) {
+		return unconfirmed("mismatch")
+	}
+	return verified()
+}
+
+// Keep the original single-probe API and result shape.
+func (s *Server) probeServerVideo(ctx context.Context, a *model.Account, key, name string) (bool, string) {
+	p := capabilityProbe{s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: key, name: name, kind: gateway.ServerVideoFeature}
+	r := p.run()
+	ok := r.Status == "verified"
+	msg := "Server video_read · blue, yellow, magenta"
+	if !ok {
+		msg = "Server video_read · " + r.Reason
+		if r.Reason == "mismatch" {
+			msg = "Video read completed but color sequence mismatch"
+		}
+		if r.Reason == "noProof" {
+			msg = "Missing completed server video_read_call"
+		}
+		if p.detail != "" {
+			msg += " · " + p.detail
+		}
+		if r.HTTP != 0 {
+			msg += fmt.Sprintf(" · HTTP %d", r.HTTP)
 		}
 	}
-	if !clipColors.MatchString(text.String()) {
-		return false, "Video read completed but color sequence mismatch: " + truncateStr(text.String(), 120)
+	if r.CleanupFailed {
+		msg += " · temporary clip cleanup failed"
 	}
-	return true, "Server video_read · blue, yellow, magenta"
+	return ok, msg
 }

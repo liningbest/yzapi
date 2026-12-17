@@ -13,6 +13,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { isWriteAdmin, useAuthStore } from '@/stores/auth';
+import CapabilityDialog from './CapabilityDialog';
 import MappingFeatures from './MappingFeatures';
 import { accountsApi } from '@/api';
 import type { NormalizedError } from '@/api';
@@ -39,6 +40,7 @@ export default function MappingsPopover({ account }: Props) {
   const qc = useQueryClient();
   const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [open, setOpen] = useState(false);
+  const [checking, setChecking] = useState<ModelMapping | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModelMapping>({ request_model: '', upstream_model: '' });
   const [adding, setAdding] = useState(false);
@@ -77,7 +79,7 @@ export default function MappingsPopover({ account }: Props) {
 
   const [native, setNative] = useState<Record<string, LatencyState & { kind: string; detail?: string }>>({});
   const renderNative = (row: ModelMapping) => {
-    if (!account.protocols.includes('openai-responses')) return null;
+    if (account.type !== 'text' || !account.protocols.includes('openai-responses')) return null;
     const id = JSON.stringify([row.request_model, row.upstream_model]);
     const result = native[id];
     const kinds = ['function', 'audio', 'video', 'server_video', 'codex_persistent'];
@@ -112,6 +114,12 @@ export default function MappingsPopover({ account }: Props) {
     const testing = result?.status === 'testing';
     return (
       <div>
+        {row.id && <Button size="small" type="link" style={{ paddingInline: 0, fontSize: 12 }}
+          disabled={testing || !!editing || adding || saveMut.isPending}
+          onClick={() => { setChecking(row); setOpen(false); }}>
+          {t('common:capCheck.title')}
+        </Button>}
+        <br />
         <Tooltip title={fail ? result.message : ok && kind === 'server_video' ? result.detail : hint(kind)}>
           <Button type="link" size="small" danger={fail} style={{ paddingInline: 0, fontSize: 12 }}
             loading={testing} onClick={() => run(kind)}>
@@ -279,22 +287,22 @@ export default function MappingsPopover({ account }: Props) {
   );
 
   const content = (
-    <div style={{ width: 640 }}>
-      <div style={{ maxHeight: 360, overflow: 'auto', border: '1px solid var(--yz-border)', borderRadius: 6 }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+    <div style={{ width: 'min(640px, calc(100vw - 56px))' }}>
+      <div style={{ maxHeight: 'min(360px, 55dvh)', overflow: 'auto', border: '1px solid var(--yz-border)', borderRadius: 6 }}>
+        <table style={{ width: '100%', minWidth: canWrite ? 610 : 480, borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr>
               <th style={{ ...head, textAlign: 'left', width: 155 }}>{t('accounts:form.requestModel')}</th>
               <th style={{ ...head, width: 28 }} />
               <th style={{ ...head, textAlign: 'left' }}>{t('accounts:form.upstreamModel')}</th>
               <th style={{ ...head, textAlign: 'left', width: 110 }}>{t('accounts:mappings.latency')}</th>
-              <th style={{ ...head, textAlign: 'left', width: 120 }}>{t('accounts:columns.actions')}</th>
+              {canWrite && <th style={{ ...head, textAlign: 'left', width: 120 }}>{t('accounts:columns.actions')}</th>}
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 && !adding ? (
               <tr>
-                <td colSpan={5} style={{ ...cell, textAlign: 'center', color: 'var(--yz-text-tertiary)' }}>
+                <td colSpan={canWrite ? 5 : 4} style={{ ...cell, textAlign: 'center', color: 'var(--yz-text-tertiary)' }}>
                   {t('accounts:mappings.empty')}
                 </td>
               </tr>
@@ -327,8 +335,8 @@ export default function MappingsPopover({ account }: Props) {
                       {renderCache(r)}
                     </Space>
                   </td>
-                  <td style={{ ...cell, whiteSpace: 'nowrap' }}>
-                    {canWrite && <Space size={0}>
+                  {canWrite && <td style={{ ...cell, whiteSpace: 'nowrap' }}>
+                    <Space size={0}>
                       <Tooltip title={t('accounts:mappings.test')}>
                         <Button
                           type="text"
@@ -360,8 +368,8 @@ export default function MappingsPopover({ account }: Props) {
                           <Button type="text" size="small" danger icon={<DeleteOutlined />} />
                         </Tooltip>
                       </Popconfirm>
-                    </Space>}
-                  </td>
+                    </Space>
+                  </td>}
                 </tr>
               ),
             )}
@@ -390,29 +398,35 @@ export default function MappingsPopover({ account }: Props) {
   );
 
   return (
-    <Popover
-      title={
-        <span>
-          {t('accounts:mappings.title')}
-          <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
-            {account.name}
-          </Typography.Text>
-        </span>
-      }
-      trigger="click"
-      placement="bottomLeft"
-      open={open}
-      onOpenChange={(v) => {
-        setOpen(v);
-        if (!v) {
-          setEditing(null);
-          setAdding(false);
+    <>
+      <Popover
+        title={
+          <span>
+            {t('accounts:mappings.title')}
+            <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+              {account.name}
+            </Typography.Text>
+          </span>
         }
-      }}
-      content={content}
-      destroyTooltipOnHide
-    >
-      <NeutralTag style={{ cursor: 'pointer' }}>{t('accounts:modelsCount', { count: rows.length })}</NeutralTag>
-    </Popover>
+        trigger="click"
+        placement="bottom"
+        autoAdjustOverflow
+        styles={{ root: { maxWidth: 'calc(100vw - 24px)', overflowWrap: 'anywhere' } }}
+        open={open}
+        onOpenChange={(v) => {
+          setOpen(v);
+          if (!v) {
+            setEditing(null);
+            setAdding(false);
+          }
+        }}
+        content={content}
+        destroyTooltipOnHide
+      >
+        <NeutralTag style={{ cursor: 'pointer' }}>{t('accounts:modelsCount', { count: rows.length })}</NeutralTag>
+      </Popover>
+      {checking && canWrite && <CapabilityDialog account={account} mapping={checking}
+        onClose={() => { setChecking(null); setOpen(true); }} />}
+    </>
   );
 }

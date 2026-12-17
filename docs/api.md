@@ -310,7 +310,7 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 所有预设均可使用相同的模型能力和专项检测。展开「模型映射 → 模型能力」，勾选「单独配置此映射」。切换预设保留自定义映射，未自定义的映射跟随预设。升级时无需重新配置账号。若要移除旧账号级覆盖，在账号编辑页勾选「清除旧账号能力设置，恢复当前预设」并保存。已单独配置的映射不变。
 
-- 管理 API 的 `mappings[].responses_features` 为完整白名单。`["basic"]` 仅保留基础请求，`[]` 恢复继承。更新同名映射时省略该字段会保留原值。未覆盖的映射和透传模型沿用旧账号的 `responses_features`，账号也未配置时使用预设默认值。
+- 管理 API 的 `mappings[].responses_features` 支持完整白名单和增量设置。普通名称列表表示完整白名单。增量设置如 `["+websocket","-video"]` 只修改这两项，其他项继续继承。两种格式不能混用，增量设置只用于映射。`["basic"]` 仅保留基础请求，`[]` 恢复继承。更新同名映射时省略该字段会保留原值。未覆盖的映射和透传模型沿用旧账号的 `responses_features`，账号也未配置时使用预设默认值。
 - 可选项为 `websocket`、`compact`、`audio`、`video`、`server_video`、`storage`、`files`、`cache`、`background` 和 `codex_persistent`。原有 `video` 保留原生视频工具的转发逻辑。`server_video` 只在具体映射上显式启用，兼容旧名 `cpa_video`。二者可同时勾选。
 - 例如 Magpie 和 CPA 都映射 `gpt-6.3-astra`，Magpie 优先级数字更小。Magpie 没有文件上传或视频暂存能力，仅在 CPA 该映射设置 `["websocket","compact","audio","codex_persistent","server_video"]` 时，MP4 上传选 CPA。两边都启用时，按原有优先级、权重和会话规则在符合条件的账号中选择。普通请求继续使用原有策略。模型组先展开候选模型，再按各自映射检查能力和资源归属。没有可用候选时返回 `503 no_available_upstream`。
 
@@ -320,9 +320,29 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 - 上游握手失败时按重试设置和账号优先级尝试其他可用账号。全部握手失败时返回 `ws_upgrade_failed`。上游握手故障和生成中断触发冷却，客户端断开不惩罚上游。生成请求发出后不会自动重放。`response.canceled` 和 `response.cancelled` 都按终态用量结算。
 - 单实例最多同时保持 512 条 WebSocket 连接，每用户 16 条、每个 Key 8 条，空闲连接也计入。全局、组和 Key 的并发设置若更低，优先使用更低值。每分钟最多允许每个 Key 60 次、每组 600 次握手，配置了更低的 RPM 时按低值执行。连接和生成分别计数，超过限制在升级前返回 HTTP 429。浏览器握手保留同源检查。
 - 启用 ES 正文归档时，按回合保存上游响应帧，以换行分隔，沿用现有响应字节上限及截断标记。
-- 启用 Responses 的文本账号都支持专项检测。写入管理员可调用 `POST /api/admin/accounts/:id/test-model`，传入上游 `model`、`native_probe:true` 和 `probe_kind`。除下述 `server_video` 外，可选 `function`、`audio`、`video` 或 `codex_persistent`。默认使用主密钥发起可能计费的函数请求，后三种分别附加静音 WAV、客户端 `video_read` 工具或 Codex 持续推理参数。成功仅说明请求被接受且函数调用完成，不能确认中转是否保留参数、模型的媒体理解效果或持续推理时长。检测不自动更改配置。
+- 启用 Responses 的文本账号都支持专项检测。写入管理员可调用 `POST /api/admin/accounts/:id/test-model`，传入上游 `model`、`native_probe:true` 和 `probe_kind`。除下述 `server_video` 外，可选 `function`、`audio`、`video` 或 `codex_persistent`。专项检测使用主密钥，可能产生费用。函数、音频和客户端视频使用下表的验证方式。持续推理专项检测仅检查携带该参数的函数调用能否完成，不能确认中转是否保留参数或实际推理时长。检测不自动更改配置。
 
 价格规则参考 [OpenAI 定价](https://developers.openai.com/api/docs/pricing)、[缓存写入明细](https://developers.openai.com/api/docs/guides/prompt-caching)和[后台模式](https://developers.openai.com/api/docs/guides/background)。订阅通道按网关单价估算的金额不代表实际订阅账单。
+
+### 一键检测并配置
+
+写入管理员在「账号池 → 模型数量 → 一键检测并配置」选择一条已保存的映射。仅启用了 Responses 的文本账号提供此入口。检测直接使用该账号的上游模型、代理和各个 Key，不经过下游的模型组、鉴权配额、计费或健康调度。自定义 JSON、火山方舟异步任务、图像、向量和仅 Chat 账号不会参与。此处无法验证中转内部轮换的每个订阅，也不能代替客户端到网关的反代测试。
+
+点击「开始检测」后，每个 Key 顺序执行基础函数调用和 10 项能力检测。部分项目会多次调用模型、上传合成文件、存储响应或创建后台任务，可能产生上游费用。网关会尝试清理已获得有效 ID 的临时资源，清理异常会显示提示。停止检测不会撤销已经发出的请求。
+
+| 项目 | 通过依据 |
+|---|---|
+| Responses 与压缩 | 指定函数准确回传随机口令。压缩结果须包含加密压缩项，续接后能复述原口令。若原口令仍以明文保留，结果为无法确认 |
+| WebSocket 与存储续接 | 分别在同一连接完成两轮口令复述，或保存、查询并引用响应 ID 复述口令 |
+| 音频与文件 | 识别随机五位语音数字。文件需通过上传、元数据查询、下载比对及模型读取随机文本。若上游明确禁止下载 `user_data` 原件，模型读取成功会单独标注下载受限，不默认勾选 |
+| 视频 | 客户端工具发送视频引用，检查读帧调用的 `video_id` 是否一致，无法证明画面理解。服务端视频要求完成读帧且颜色顺序正确 |
+| 缓存写入与后台任务 | 检查 30 分钟写入明细和重复请求的缓存命中。后台任务需从排队或执行中轮询至完成并匹配内容 |
+| Codex 持续推理 | 仅接受参数仍为「无法确认」，需实测后手动设置 |
+
+只有全部 Key 验证通过且没有已知限制的新增能力才默认勾选。全部明确拒绝的能力可手动勾选关闭。超时、限流、缺少证据或各 Key 结论不一致时保留现状。兼容模式下原本继承的映射仅记录确认的增减项，保留原协议转换和 Codex 目录行为。已有增量设置继续按增量更新。其他映射应用后使用独立配置，其余能力按当前生效值保留。只检测或关闭窗口不会改配置。原「专项检测」仍可用于单项快速检查，结果不会用于一键应用。
+
+- `POST /api/admin/accounts/:id/test-capability` 发送 `{mapping_id,kind,key_index,revision}`，`kind` 为 `function` 或上述 10 个能力名之一，Key 序号从 0 开始。首次不传 `revision`，后续沿用返回值。响应包含 `revision`、`enabled`、`key_count`、`latency_ms` 及 `result`。状态为 `verified`、`unsupported` 或 `unknown`，尚未检测的项目在界面标为未检测。
+- `PATCH /api/admin/accounts/:id/mapping-capabilities` 发送 `{mapping_id,revision,changes,proofs}`。`changes` 按能力名指定布尔值，`proofs` 按能力名提供所有 Key 的 `result.proof` 数组，顺序与 Key 序号一致。结果有效期 1 小时，账号或映射变化、结果缺失或过期返回 409，需要重新检测。手动配置仍可使用已有的映射编辑接口。
 
 ### 服务端视频读帧
 

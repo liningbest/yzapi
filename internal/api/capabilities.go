@@ -1,0 +1,249 @@
+package api
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"yzapi/internal/gateway"
+	"yzapi/internal/model"
+	"yzapi/internal/provider"
+)
+
+var capabilities = []string{"websocket", "compact", "audio", "video", "server_video", "storage", "files", "cache", "background", "codex_persistent"}
+
+type capabilityTarget struct {
+	MappingID uint   `json:"mapping_id"`
+	Revision  string `json:"revision"`
+}
+
+var staleProbe = errors.New("account or mapping changed; run the checks again")
+
+// Include the credentials, proxy and inherited settings in the comparison without
+// sending them to the browser. Mapping edits can leave Account.UpdatedAt unchanged.
+func (t capabilityTarget) load(db *gorm.DB, id uint, lock bool) (*model.Account, *model.ModelMapping, string, error) {
+	var a model.Account
+	var m model.ModelMapping
+	if t.MappingID == 0 {
+		return nil, nil, "", gorm.ErrRecordNotFound
+	}
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := db.Session(&gorm.Session{}).First(&a, id).Error; err != nil {
+		return nil, nil, "", err
+	}
+	if a.Type != model.TypeText || !slices.Contains(a.Protocols, model.ProtoOpenAIResponses) {
+		return nil, nil, "", gorm.ErrRecordNotFound
+	}
+	if err := db.Session(&gorm.Session{}).Where("account_id = ?", id).First(&m, t.MappingID).Error; err != nil {
+		return nil, nil, "", err
+	}
+	raw, _ := json.Marshal([]any{a.ID, a.UpdatedAt.UTC(), a.BaseURL, a.ProxyURL, a.Provider, a.Protocols, a.ResponsesMode, a.ResponsesFeatures, a.APIKeyEnc, a.APIKeysEnc, m})
+	rev := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if (lock || t.Revision != "") && t.Revision != rev {
+		return nil, nil, "", staleProbe
+	}
+	return &a, &m, rev, nil
+}
+
+func capabilityError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, staleProbe), errors.Is(err, gorm.ErrRecordNotFound):
+		fail(c, 409, "mapping_changed", staleProbe.Error())
+	default:
+		serverError(c, err)
+	}
+}
+
+func enabledCapabilities(a *model.Account, m *model.ModelMapping) []string {
+	out := []string{}
+	for _, f := range capabilities {
+		if gateway.EffectiveResponseFeature(a.ResponsesMode, a.ResponsesFeatures, m.ResponsesFeatures, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Bind evidence to the exact credentials and mapping without persisting probe
+// history. Every key must agree, even when a client sends only part of a run.
+func (s *Server) capabilityProof(rev, kind string, key int, enabled bool, at int64) string {
+	mac := hmac.New(sha256.New, s.auth.secret)
+	fmt.Fprintf(mac, "mapping-probe-v1/%s/%s/%d/%t/%d", rev, kind, key, enabled, at)
+	return fmt.Sprintf("%d.%x", at, mac.Sum(nil))
+}
+
+func (s *Server) capabilityKeys(a *model.Account) ([]string, error) {
+	key, err := s.cipher.Decrypt(a.APIKeyEnc)
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{}
+	if key != "" {
+		keys = append(keys, key)
+	}
+	if a.APIKeysEnc != "" {
+		extra := s.decryptExtraKeys(a.APIKeysEnc)
+		if len(extra) == 0 {
+			return nil, errors.New("unable to load upstream key pool")
+		}
+		keys = append(keys, extra...)
+	}
+	if len(keys) == 0 {
+		keys = append(keys, "")
+	}
+	return keys, nil
+}
+
+// Each call tests a single mapping, key and capability. The client can show
+// progress, cancel, and use separate timeout budgets even behind a reverse proxy.
+func (s *Server) testCapability(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		capabilityTarget
+		Kind     string `json:"kind"`
+		KeyIndex int    `json:"key_index"`
+	}
+	if c.ShouldBindJSON(&in) != nil || (in.Kind != "function" && !slices.Contains(capabilities, in.Kind)) || in.KeyIndex < 0 {
+		badRequest(c, "invalid probe")
+		return
+	}
+	a, m, rev, err := in.load(s.db, id, false)
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	keys, err := s.capabilityKeys(a)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if in.KeyIndex >= len(keys) {
+		badRequest(c, "invalid key index")
+		return
+	}
+	timeout := 45 * time.Second
+	if in.Kind == "server_video" {
+		timeout = 150 * time.Second
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	defer cancel()
+	preset, _ := provider.Get(a.Provider)
+	p := &capabilityProbe{authHeader: preset.AuthHeader, s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: keys[in.KeyIndex], name: m.UpstreamModel, kind: in.Kind}
+	result := p.run()
+	if result.CleanupFailed && result.Status == "verified" {
+		result.Status = "unknown"
+		result.Reason = "cleanup"
+	}
+	if in.Kind != "function" && (result.Status == "verified" || result.Status == "unsupported") {
+		result.Proof = s.capabilityProof(rev, in.Kind, in.KeyIndex, result.Status == "verified", time.Now().Unix())
+	}
+	c.JSON(200, gin.H{"revision": rev, "enabled": enabledCapabilities(a, m), "key_count": len(keys), "result": result, "latency_ms": time.Since(start).Milliseconds()})
+}
+
+// Apply only the explicitly selected differences to this row. Do not replace
+// siblings or rewrite a preset just because a check ran.
+func (s *Server) applyCapabilities(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		capabilityTarget
+		Changes map[string]bool     `json:"changes"`
+		Proofs  map[string][]string `json:"proofs"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.Revision == "" || len(in.Changes) == 0 {
+		badRequest(c, "expected capability changes")
+		return
+	}
+	for f := range in.Changes {
+		if !slices.Contains(capabilities, f) {
+			badRequest(c, "invalid capability")
+			return
+		}
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		a, m, _, err := in.load(tx, id, true)
+		if err != nil {
+			return err
+		}
+		keys, err := s.capabilityKeys(a)
+		if err != nil {
+			return err
+		}
+		now := time.Now().Unix()
+		for f, on := range in.Changes {
+			proofs := in.Proofs[f]
+			if len(proofs) != len(keys) {
+				return staleProbe
+			}
+			for i, proof := range proofs {
+				raw, _, _ := strings.Cut(proof, ".")
+				at, parseErr := strconv.ParseInt(raw, 10, 64)
+				if parseErr != nil || at < now-3600 || at > now+60 || !hmac.Equal([]byte(proof), []byte(s.capabilityProof(in.Revision, f, i, on, at))) {
+					return staleProbe
+				}
+			}
+		}
+		// An inherited legacy mapping must remain in compatibility mode.
+		// Keep existing full overrides, including the old cpa_video spelling.
+		current := enabledCapabilities(a, m)
+		features := slices.Clone(m.ResponsesFeatures)
+		patch := gateway.InheritsResponseFeatures(features) && (a.ResponsesMode == "" || len(features) > 0)
+		if !patch && len(features) == 0 {
+			features = append(model.StringList{"basic"}, current...)
+		}
+		changed := false
+		for f, next := range in.Changes {
+			if slices.Contains(current, f) == next {
+				continue
+			}
+			changed = true
+			if patch {
+				features = slices.DeleteFunc(features, func(old string) bool { return len(old) > 1 && old[1:] == f })
+				if gateway.EffectiveResponseFeature(a.ResponsesMode, a.ResponsesFeatures, nil, f) != next {
+					sign := "-"
+					if next {
+						sign = "+"
+					}
+					features = append(features, sign+f)
+				}
+			} else if next {
+				features = append(features, f)
+			} else {
+				features = slices.DeleteFunc(features, func(old string) bool { return gateway.CanonicalResponseFeature(old) == f })
+			}
+		}
+		if !changed {
+			return nil
+		}
+		if !patch && len(features) == 0 {
+			features = model.StringList{"basic"}
+		}
+		slices.Sort(features)
+		return tx.Model(m).Update("responses_features", features).Error
+	})
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	if s.reloadRuntimes(c, "gateway") {
+		c.JSON(200, gin.H{"ok": true})
+	}
+}

@@ -47,7 +47,15 @@ func (m *mappingIn) normalizeFeatures(existing *model.Account) string {
 			}
 		}
 	}
+	patch := gateway.InheritsResponseFeatures(m.ResponsesFeatures)
 	for _, f := range m.ResponsesFeatures {
+		if patch {
+			if len(f) < 2 || (f[0] != '+' && f[0] != '-') || f[1:] == "basic" || f[1:] == "cpa_video" ||
+				(f[0] == '+' && slices.Contains(m.ResponsesFeatures, "-"+f[1:])) {
+				return m.RequestModel + " 的映射包含无效或冲突的 Responses 能力变更"
+			}
+			f = f[1:]
+		}
 		if !gateway.ValidResponseFeature(f) {
 			return m.RequestModel + " 的映射包含不支持的 Responses 能力"
 		}
@@ -1572,61 +1580,47 @@ func endpointsView(eps model.StringList) []string {
 // testNative checks a real Responses output item. A model list, HTTP 200 or
 // streaming proxy banner alone is insufficient. Avoid changing health state.
 func (s *Server) testNative(ctx context.Context, a *model.Account, key, name, kind string) (bool, string) {
-	body := map[string]any{
-		"model": name, "store": false, "input": "Call yz_probe once with no arguments.", "max_output_tokens": 256,
-		"tools":       []any{map[string]any{"type": "function", "name": "yz_probe", "parameters": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, "strict": true}},
-		"tool_choice": map[string]string{"type": "function", "name": "yz_probe"},
-	}
-	switch gateway.CanonicalResponseFeature(kind) {
-	case gateway.ServerVideoFeature:
+	kind = gateway.CanonicalResponseFeature(kind)
+	if kind == gateway.ServerVideoFeature {
 		return s.probeServerVideo(ctx, a, key, name)
-	case "", "function":
-	case "audio":
-		body["input"] = []any{map[string]any{"role": "user", "content": []any{
-			map[string]string{"type": "input_audio", "audio_url": probeWAV()},
-			map[string]string{"type": "input_text", "text": "Call yz_probe once with no arguments."},
-		}}}
-	case "video":
-		body["tools"] = append(body["tools"].([]any), map[string]string{"type": "video_read", "execution": "client"})
+	}
+	if kind == "" {
+		kind = "function"
+	}
+	p := capabilityProbe{s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: key, name: name, kind: kind}
+	var result capabilityResult
+	switch kind {
+	case "function", "audio", "video":
+		result = p.run()
 	case "codex_persistent":
-		body["reasoning"] = map[string]string{"effort": "disabled"}
+		// Legacy quick test reports parameter acceptance only.
+		result = p.function(true)
 	default:
 		return false, "Unknown probe type"
 	}
-	resp, err := s.upstreamRequest(ctx, http.MethodPost, strings.TrimRight(a.BaseURL, "/")+"/responses", key, model.ProtoOpenAIResponses, a.ProxyURL, body)
-	if err != nil {
-		return false, err.Error()
-	}
-	defer resp.Body.Close()
-	var result struct {
-		Status string
-		Output []struct{ Type, Name string }
-		Error  struct{ Message string }
-	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result) != nil {
-		return false, fmt.Sprintf("HTTP %d · invalid Responses JSON", resp.StatusCode)
-	}
-	if resp.StatusCode != 200 || result.Error.Message != "" {
-		return false, fmt.Sprintf("HTTP %d · %s", resp.StatusCode, truncateStr(result.Error.Message, 300))
-	}
-	for _, out := range result.Output {
-		if result.Status == "completed" && out.Type == "function_call" && out.Name == "yz_probe" {
-			if kind != "" && kind != "function" {
-				return true, kind + " request accepted + function_call"
-			}
-			return true, "Responses + function_call"
+	if result.Status == "verified" {
+		if kind == "codex_persistent" {
+			return true, "reasoning.effort accepted + function_call"
 		}
+		return true, "Responses · " + kind
 	}
-	return false, "Missing completed Responses function_call (" + result.Status + ")"
+	msg := result.Reason
+	if p.detail != "" {
+		msg = p.detail
+	}
+	if result.HTTP != 0 {
+		msg = fmt.Sprintf("HTTP %d · %s", result.HTTP, msg)
+	}
+	return false, msg
 }
 
-// One second of silent 16 kHz mono PCM. Probes never reuse user media.
-func probeWAV() string {
-	b := make([]byte, 44+32000)
+func pcmWAV(pcm []byte) string {
+	b := make([]byte, 44+len(pcm))
+	copy(b[44:], pcm)
 	copy(b, "RIFF")
 	copy(b[8:], "WAVEfmt ")
 	copy(b[36:], "data")
-	for offset, n := range map[int]uint32{4: uint32(len(b) - 8), 16: 16, 24: 16000, 28: 32000, 40: 32000} {
+	for offset, n := range map[int]uint32{4: uint32(len(b) - 8), 16: 16, 24: 16000, 28: 32000, 40: uint32(len(pcm))} {
 		binary.LittleEndian.PutUint32(b[offset:], n)
 	}
 	for offset, n := range map[int]uint16{20: 1, 22: 1, 32: 2, 34: 16} {

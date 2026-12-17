@@ -1,7 +1,7 @@
 import { Checkbox, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 
-const featureOptions = [
+export const featureOptions = [
   'websocket', 'compact', 'audio', 'video', 'server_video',
   'storage', 'files', 'cache', 'background', 'codex_persistent',
 ];
@@ -12,6 +12,10 @@ function defaults(mode?: string) {
   if (mode === 'magpie' || mode === 'cpa') return ['websocket', 'compact', 'audio', 'codex_persistent'];
   const http = ['compact', 'audio', 'video', 'storage', 'files', 'cache', 'background'];
   return mode === 'openai' ? ['websocket', ...http] : http;
+}
+
+export function inheritsFeatures(value?: string[]) {
+  return !value?.length || /^[+-]/.test(value[0]);
 }
 
 interface Props {
@@ -25,12 +29,16 @@ export default function MappingFeatures({ mode, inherited, value, onChange }: Pr
   const { t } = useTranslation('common');
   const override = Boolean(value?.length);
   const preset = inherited?.length ? inherited : defaults(mode);
-  const selected = [...new Set((override ? value! : preset)
+  const patch = override && inheritsFeatures(value);
+  const base = [...new Set(preset.filter(f => f !== 'basic').map(f => f === 'cpa_video' ? 'server_video' : f))];
+  const selected = patch ? featureOptions.filter(f =>
+    value!.includes('+' + f) || (base.includes(f) && !value!.includes('-' + f))
+  ) : [...new Set((override ? value! : preset)
     .filter(f => f !== 'basic')
     .map(f => f === 'cpa_video' ? 'server_video' : f))];
   const label = (f: string) => t(`adminExt.cap_${f}`);
   const summary = selected.length ? selected.map(label).join(' · ') : t('adminExt.basicOnly');
-  const source = override ? t('adminExt.mappingCustom') : inherited?.length ? t('adminExt.oldDefault') : t('adminExt.modeDefault');
+  const source = patch ? t('capCheck.partial') : override ? t('adminExt.mappingCustom') : inherited?.length ? t('adminExt.oldDefault') : t('adminExt.modeDefault');
   return (
     <details style={{ fontSize: 12, lineHeight: 1.65, overflowWrap: 'anywhere' }}>
       <summary style={{ cursor: 'pointer', color: override ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
@@ -43,8 +51,10 @@ export default function MappingFeatures({ mode, inherited, value, onChange }: Pr
         {override && onChange ? <>
           <Checkbox.Group value={selected} style={{ display: 'flex', gap: '4px 10px' }}
             options={featureOptions.map(f => ({ value: f, label: label(f) }))}
-            onChange={next => onChange(['basic', ...next])} />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.featureHint')}</Typography.Text>
+            onChange={next => onChange(patch
+              ? featureOptions.filter(f => next.includes(f) !== base.includes(f)).map(f => (next.includes(f) ? '+' : '-') + f)
+              : ['basic', ...next])} />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t(patch ? 'capCheck.patchHint' : 'adminExt.featureHint')}</Typography.Text>
         </> : !override && <span>{summary}</span>}
         {((override && onChange) || selected.includes('server_video')) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.serverVideoHint')}</Typography.Text>}
       </div>
