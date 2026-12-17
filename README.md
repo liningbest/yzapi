@@ -5,7 +5,7 @@
 <h1 align="center">YZ AI Gateway</h1>
 
 <p align="center">
-  A self-hosted AI gateway for teams. Give each member one API key and manage model routing, access and costs in one place.
+  A self-hosted AI gateway and LLM proxy for internal teams and customer-facing API services.
 </p>
 
 <p align="center">
@@ -29,11 +29,16 @@
 
 <p align="center"><sub>Usage by model over 30 days. All screenshots use demo data. Click an image for a larger view.</sub></p>
 
-Connect Claude Code, Codex, OpenCode and Gemini CLI to one gateway. Members copy client settings from the user console. Admins can rotate upstream keys, change model mappings and set budgets centrally. The UI ships in **one Go binary** with SQLite by default and optional PostgreSQL.
+Connect Claude Code, Codex, OpenCode, Gemini CLI and your own apps to OpenAI, Claude and Gemini through one gateway. Each user gets a gateway API key. Provider credentials stay on the server.
 
-- **Connect providers.** Use OpenAI Chat, Responses, Anthropic Messages and Gemini. The gateway translates common chat requests between protocols. Native tools and stateful requests need a compatible upstream.
-- **Manage access and spend.** Grant model access by group and set monthly limits per member or group. Compare estimated cost with billed amounts and break down usage by client, account or model.
-- **Investigate slow calls.** Check account health and concurrency, then inspect each attempt for queue time, upstream headers and first content. Filter HTTP 499 disconnects by the stage where they occurred.
+| Use case | What you can do |
+|---|---|
+| **Internal teams** | Grant model access by project, set monthly budgets per user and track usage and estimated costs by user, model or client. |
+| **Customer-facing APIs** | Offer self-service or invite-only registration. Set model access and billing rates by group. Customers can redeem prepaid credits, pay by usage and review charges in the user console. |
+
+The gateway supports OpenAI Chat Completions, Responses, Anthropic Messages and Gemini. It translates common chat requests across protocols. Native tools and stateful requests require a compatible upstream. Map one model name to multiple providers, route requests by capability and compare estimated costs with user charges. Inspect individual attempts to diagnose slow requests and HTTP 499 disconnects.
+
+The admin and user consoles ship in **one Go binary** with SQLite by default and optional PostgreSQL.
 
 <details>
 <summary>View the live dashboard with account health, group concurrency and token trends</summary>
@@ -92,10 +97,12 @@ make run   # run locally with ./data as the data directory
 1. In **Accounts**, select a provider, enter its key, map a model name to an upstream model and test the connection.
 2. In **Model Groups**, put models in the order the gateway should try them.
 3. In **User Groups**, set concurrency, token quotas and access to model groups.
-4. In **Users**, create members and assign them to groups.
-5. In **Settings → Basic**, set the public base URL members will use, e.g. `https://gateway.example.com/v1`.
+4. Create accounts in **Users** and assign them to groups. To allow sign-ups, enable public operation mode and self-registration in **Settings → Operation / SSO**. You can require an invite code.
+5. In **Settings → Basic**, set the gateway URL users will connect to, such as `https://gateway.example.com/v1`.
 
-Members sign in to the user console, create their own key, and copy the config for their tool from the setup guide.
+Users can sign in to the console, create an API key and copy the configuration for their tool from the setup guide.
+
+For **usage-based billing**, check model prices and group billing factors before enabling prepaid balances. You can issue redemption codes and set 5-hour and 24-hour spending limits. Send a test request and compare the estimated cost with the amount charged to the test user.
 
 [![User console with the gateway URL, smart routing, model groups and individual models](docs/screenshots/models-en.png)](docs/screenshots/models-en.png)
 
@@ -103,7 +110,7 @@ Members sign in to the user console, create their own key, and copy the config f
 
 Map one model name to multiple accounts. For example, map `gpt-6.3-astra` to both Magpie and CPA and give Magpie higher priority. Ordinary chat goes to Magpie when healthy. If Magpie has no file upload capability and the CPA mapping has verified server video support enabled, eligible MP4 uploads for this model go to CPA. Requests referencing that file stay on the original account and key.
 
-In **Accounts → Model mappings**, run the relevant probes and enable verified capabilities on each mapping. Probes may incur charges and never change settings automatically. Existing accounts and mappings without overrides keep their settings. Model groups retain their configured order.
+In **Accounts**, click the model count and select **Check and configure** on a saved Responses text mapping. Review the evidence for each key and confirm the changes you want to apply. You can also run individual probes. Checks may incur provider charges. Model groups retain their configured order.
 
 [![One mapping with custom capabilities and one inheriting the preset](docs/screenshots/mapping-en.png)](docs/screenshots/mapping-en.png)
 
