@@ -15,6 +15,7 @@ type GatewayError struct {
 	Type    string `json:"type"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Param   string `json:"param,omitempty"`
 }
 
 func (e *GatewayError) Error() string { return e.Message }
@@ -101,25 +102,56 @@ func geminiStatus(status int) string {
 	return "INTERNAL"
 }
 
+const publicUpstreamMessage = "Request failed. Check the request ID with the service operator before retrying."
+
+var (
+	errorIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	errorFieldPath  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+|\[[0-9]+\])*$`)
+)
+
+// Rebuild the client envelope. Upstream messages, debug objects, request IDs
+// and other arbitrary fields may contain operator or credential information.
+func publicRejection(status int, raw []byte) *GatewayError {
+	e := newErr(status, "upstream_rejected", publicUpstreamMessage)
+	if status >= 500 {
+		return e
+	}
+	e.Message = "The request was rejected. Check the request parameters."
+	var body struct {
+		Error struct{ Type, Code, Param string }
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return e
+	}
+	detail := body.Error
+	if errorIdentifier.MatchString(detail.Type) {
+		e.Type = detail.Type
+	}
+	if errorIdentifier.MatchString(detail.Code) {
+		e.Code = detail.Code
+	}
+	if len(detail.Param) <= 128 && errorFieldPath.MatchString(detail.Param) {
+		e.Param = detail.Param
+	}
+	return e
+}
+
 // writeErrorProto writes e in the error shape of the client's wire protocol.
 func writeErrorProto(w http.ResponseWriter, proto string, e *GatewayError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(e.Status)
-	var body any
+	detail := map[string]any{"message": e.Message}
+	body := map[string]any{"error": detail}
 	switch proto {
 	case model.ProtoGemini:
-		body = map[string]any{
-			"error": map[string]any{"code": e.Status, "message": e.Message, "status": geminiStatus(e.Status)},
-		}
+		detail["code"], detail["status"] = e.Status, geminiStatus(e.Status)
 	case model.ProtoAnthropicMessages:
-		body = map[string]any{
-			"type":  "error",
-			"error": map[string]any{"type": e.Type, "message": e.Message},
-		}
+		body["type"], detail["type"] = "error", e.Type
 	default:
-		body = map[string]any{
-			"error": map[string]any{"message": e.Message, "type": e.Type, "code": e.Code, "param": nil},
-		}
+		detail["type"], detail["code"], detail["param"] = e.Type, e.Code, nil
+	}
+	if e.Param != "" {
+		detail["param"] = e.Param
 	}
 	_ = json.NewEncoder(w).Encode(body)
 }

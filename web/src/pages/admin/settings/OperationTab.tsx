@@ -128,6 +128,10 @@ export default function OperationTab({ data }: Props) {
           </Col>
         </Row>
 
+        <Form.Item name="show_upstream_info" label={t('portal.upstream')} extra={t('portal.upstreamHint')} valuePropName="checked">
+          <Switch />
+        </Form.Item>
+
         <Row gutter={[24, 0]}>
           <Col xs={24} md={8}>
             <Form.Item name="initial_balance_micros" label={t('operation.initialBalance')} extra={t('operation.initialBalanceExtra')}>

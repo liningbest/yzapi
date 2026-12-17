@@ -991,6 +991,7 @@ export interface BackupList {
 }
 
 export interface OperationSettings {
+  show_upstream_info?: boolean;
   public_mode: boolean;
   allow_registration: boolean;
   require_invite_code: boolean;
@@ -1100,11 +1101,31 @@ export interface SystemInfo {
 }
 
 // ---------- User console ----------
+export interface BalanceEntry {
+  at: string;
+  kind: 'initial' | 'adjust' | 'redeem' | 'spend';
+  amount: number;
+  model?: string;
+  request_id?: string;
+  partial?: boolean;
+}
+
+export interface ModelProfile {
+  features: string[];
+  verified: string[];
+  context?: number;
+}
+
 export interface UserModel {
+  persistent?: boolean;
+  persistent_max_tokens?: number;
+  protocols?: string[];
+  profiles?: ModelProfile[];
+  rates?: { low: number[]; high: number[]; currency: string };
   name: string;
   type: ModelType;
   kind: ModelKind;
-  provider: string;
+  provider?: string;
   models?: string[];
   /** Custom (non-chat JSON) models: client paths under /v1 on which the model is called. */
   endpoints?: string[];
@@ -1176,6 +1197,10 @@ export interface UserLogParams extends PageParams, RangeParams {
 }
 
 export interface MyGroup {
+  personal_only?: boolean;
+  shared_limits?: boolean;
+  window_5h?: number;
+  window_24h?: number;
   id: number;
   name: string;
   max_concurrency: number;

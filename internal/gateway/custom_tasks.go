@@ -750,7 +750,7 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 	}
 	br := bufio.NewReader(rbody)
 	w := req.w
-	setUpstreamHeaders(w, up, task.UpstreamModel, req.proto)
+	g.setUpstreamHeaders(w, up, task.UpstreamModel, req.proto)
 	if resp.StatusCode == http.StatusTooManyRequests {
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
 			w.Header().Set("Retry-After", ra)
@@ -805,6 +805,15 @@ func (g *Gateway) handleCustomTask(req *request, endpoint, taskID, subpath strin
 			g.fail(req, ErrTaskStore)
 			return
 		}
+	}
+	// Apply the same policy to polling, cancellation and file downloads.
+	// Keep the delete/404 cleanup above even when the client error is redacted.
+	if resp.StatusCode >= 400 && g.settings.Get().Operation.PublicMode {
+		raw, _ := io.ReadAll(io.LimitReader(br, 64<<10))
+		req.log.UpstreamLatencyMs = time.Since(t0).Milliseconds()
+		writeErrorProto(w, req.proto, publicRejection(resp.StatusCode, raw))
+		g.finishTaskCall(req, resp.StatusCode, nil)
+		return
 	}
 	if !(task.Native && subpath == "/content") && looksJSON(resp.Header.Get("Content-Type"), br) {
 		raw, rerr := io.ReadAll(io.LimitReader(br, maxTaskJSONBytes))

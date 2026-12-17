@@ -6,9 +6,11 @@ import { useTranslation } from 'react-i18next';
 import { userApi } from '@/api';
 import { PageHeader, SectionTitle } from '@/components';
 import type { UserModel } from '@/types';
+import { useSearchParams } from 'react-router-dom';
+import { responseExamples } from './models/responseExamples';
 import { apiRoot } from './models/ApiDocModal';
 
-type ClientKey = 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | 'cline' | 'sdk' | 'images' | 'custom';
+type ClientKey = 'responses' | 'embedding' | 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | 'cline' | 'sdk' | 'images' | 'custom';
 
 const KEY = '<YOUR_API_KEY>';
 
@@ -17,18 +19,24 @@ const KEY = '<YOUR_API_KEY>';
 export default function Guide() {
   const { t } = useTranslation(['console', 'common']);
   const { message } = App.useApp();
+  const [params] = useSearchParams();
+  const requested = params.get('model') ?? '';
   const models = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
   const root = apiRoot(models.data?.base_url ?? '');
   const textModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'text').map((m) => m.name), [models.data]);
   const imageModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'image' && m.kind === 'model').map((m) => m.name), [models.data]);
-  const imageModel = imageModels[0] ?? 'gpt-image-2.5';
+  const imageModel = imageModels.includes(requested) ? requested : imageModels[0] ?? 'gpt-image-2.5';
+  const embeddings = (models.data?.models ?? []).filter(m => m.type === 'embedding');
+  const embedding = embeddings.find(m => m.name === requested)?.name ?? embeddings[0]?.name ?? 'text-embedding-3-small';
   const customModels = useMemo(
     () => (models.data?.models ?? []).filter((m) => m.type === 'custom' && m.kind === 'model' && (m.endpoints?.length ?? 0) + (m.async_endpoints?.length ?? 0) > 0),
     [models.data],
   );
   const [model, setModel] = useState<string>('');
-  const chosen = model || textModels[0] || 'gpt-5.5';
-  const [tab, setTab] = useState<ClientKey>('claude-code');
+  const chosen = model || (textModels.includes(requested) ? requested : textModels[0]) || 'gpt-5.5';
+  const selected = models.data?.models.find(m => m.name === chosen && m.type === 'text');
+  const initial = params.get('tab') || '';
+  const [tab, setTab] = useState<ClientKey>(['responses','images','custom','embedding','sdk','gemini-cli'].includes(initial) ? initial as ClientKey : 'claude-code');
 
   const copy = (text: string) =>
     void import('@/utils/clipboard')
@@ -39,6 +47,14 @@ export default function Guide() {
 
   const snippets: Record<ClientKey, { steps: string[]; blocks: { title: string; code: string }[] }> = useMemo(
     () => ({
+      responses: responseExamples(root, selected, key => t('common:portal.' + key)),
+      embedding: { steps: [t('common:portal.step1')], blocks: [{ title: 'Python · Embeddings', code: [
+        'import os, requests',
+        'r = requests.post(' + JSON.stringify(root + '/v1/embeddings') + ',',
+        '    headers={"Authorization":"Bearer " + os.environ["YZAPI_API_KEY"]},',
+        '    json={"model":' + JSON.stringify(embedding) + ',"input":"Hello"})',
+        'r.raise_for_status()', 'print(r.json())',
+      ].join('\n') }] },
       'claude-code': {
         steps: [t('console:guide.claudeCode.s1'), t('console:guide.claudeCode.s2'), t('console:guide.claudeCode.s3')],
         blocks: [
@@ -291,11 +307,11 @@ export default function Guide() {
         };
       })(),
     }),
-    [root, chosen, customModels, imageModels, imageModel, t],
+    [root, chosen, selected, embedding, customModels, imageModels, imageModel, t],
   );
 
   const current = snippets[tab];
-  const items = (['claude-code', 'codex', 'opencode', 'gemini-cli', 'cline', 'sdk', 'images', 'custom'] as ClientKey[]).map((k) => ({ key: k, label: t(`console:guide.tabs.${k}`) }));
+  const items = (['claude-code', 'codex', 'opencode', 'gemini-cli', 'cline', 'sdk', 'responses', 'embedding', 'images', 'custom'] as ClientKey[]).map((k) => ({ key: k, label: t(`console:guide.tabs.${k}`) }));
 
   return (
     <div>
@@ -308,10 +324,10 @@ export default function Guide() {
               {root || '-'}
             </Typography.Text>
           </span>
-          <span>
+          {!['images','custom','embedding'].includes(tab) && <span>
             <Typography.Text type="secondary">{t('console:guide.model')}：</Typography.Text>
             <Select size="small" showSearch style={{ minWidth: 220 }} value={chosen} onChange={setModel} options={textModels.map((m) => ({ value: m, label: m }))} loading={models.isLoading} />
-          </span>
+          </span>}
         </Space>
         <Alert type="info" showIcon style={{ marginTop: 12 }} message={t('console:guide.keyHint')} />
       </Card>

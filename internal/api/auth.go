@@ -292,6 +292,14 @@ func cur(c *gin.Context) *model.User {
 	return u.(*model.User)
 }
 
+func (s *Server) sessionUser(u *model.User) gin.H {
+	v := userView(u)
+	if s.st.Get().Operation.PublicMode {
+		delete(v, "note")
+	}
+	return v
+}
+
 func userView(u *model.User) gin.H {
 	gn := ""
 	if u.Group != nil {
@@ -382,7 +390,7 @@ func (s *Server) login(c *gin.Context) {
 		return
 	}
 	u.LastLoginAt = &now
-	c.JSON(200, gin.H{"token": tok, "user": userView(&u)})
+	c.JSON(200, gin.H{"token": tok, "user": s.sessionUser(&u)})
 }
 
 // logout invalidates every token of the user (session_version bump) so a leaked or
@@ -398,7 +406,7 @@ func (s *Server) logout(c *gin.Context) {
 }
 
 func (s *Server) me(c *gin.Context) {
-	c.JSON(200, userView(cur(c)))
+	c.JSON(200, s.sessionUser(cur(c)))
 }
 
 func validPassword(pw string) string {

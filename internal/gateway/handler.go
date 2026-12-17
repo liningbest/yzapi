@@ -114,12 +114,21 @@ func (g *Gateway) clientIP(r *http.Request) string {
 }
 
 func (g *Gateway) fail(req *request, e *GatewayError) {
+	// Preserve diagnostics in the admin log without putting provider, URL or
+	// transport details into gateway-generated public errors.
+	clientError := e
+	if g.settings.Get().Operation.PublicMode {
+		switch e.Code {
+		case "upstream_failed", "upstream_rejected", "upstream_read_failed", "server_video_failed", "conversion_failed":
+			clientError = newErr(e.Status, e.Code, publicUpstreamMessage)
+		}
+	}
 	if req.ws != nil {
-		wsError(req.r.Context(), req.ws.client, e)
+		wsError(req.r.Context(), req.ws.client, clientError)
 		req.wrote = true
 	}
 	if !req.wrote {
-		writeErrorProto(req.w, req.proto, e)
+		writeErrorProto(req.w, req.proto, clientError)
 		req.wrote = true
 	}
 	req.log.StatusCode = e.Status
@@ -848,7 +857,7 @@ func (g *Gateway) HandleModels(w http.ResponseWriter, r *http.Request) {
 		if p.KeyModels != nil && !p.KeyModels[mi.Name] {
 			continue
 		}
-		out = append(out, modelEntry(mi, snap.BuiltAt))
+		out = append(out, g.visibleModelEntry(mi, snap.BuiltAt))
 	}
 	// Both list envelopes: OpenAI reads object/data, the Anthropic SDK reads data/has_more.
 	w.Header().Set("Content-Type", "application/json")
@@ -1295,17 +1304,21 @@ func (g *Gateway) forward(req *request, cands []string) {
 					probeSettled = true
 					req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
 					req.log.UpstreamModel, req.log.UpstreamProtocol = upstreamModel, proto
-					if proto == req.proto && json.Valid(raw) {
-						setUpstreamHeaders(req.w, up, upstreamModel, proto)
+					if g.settings.Get().Operation.PublicMode {
+						g.setUpstreamHeaders(req.w, up, upstreamModel, proto)
+						writeErrorProto(req.w, req.proto, publicRejection(resp.StatusCode, raw))
+					} else if proto == req.proto && json.Valid(raw) {
+						g.setUpstreamHeaders(req.w, up, upstreamModel, proto)
 						req.w.Header().Set("Content-Type", "application/json")
 						req.w.WriteHeader(resp.StatusCode)
 						_, _ = req.w.Write(raw)
-						req.wrote = true
-						req.log.StatusCode, req.log.Error, req.log.Result = resp.StatusCode, msg, "client_error"
-						g.finish(req)
+					} else {
+						g.fail(req, newErr(resp.StatusCode, "upstream_rejected", sanitizeUpstreamError(msg)))
 						return true
 					}
-					g.fail(req, newErr(resp.StatusCode, "upstream_rejected", sanitizeUpstreamError(msg)))
+					req.wrote = true
+					req.log.StatusCode, req.log.Error, req.log.Result = resp.StatusCode, msg, "client_error"
+					g.finish(req)
 					return true
 				}
 
@@ -1363,7 +1376,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 					g.sticky.set(skey, up.ID)
 				}
 				probeSettled = true
-				setUpstreamHeaders(req.w, up, upstreamModel, proto)
+				g.setUpstreamHeaders(req.w, up, upstreamModel, proto)
 				g.relay(req, resp, proto, dropUsage, cancel, t0, prePeeked)
 				return true
 			}()
@@ -1493,9 +1506,15 @@ func applyBill(l *model.CallLog, factor float64) {
 
 // setUpstreamHeaders tells the client which upstream actually served the request, so
 // client-side troubleshooting does not need the admin log.
-func setUpstreamHeaders(w http.ResponseWriter, up *Upstream, upstreamModel, proto string) {
+func (g *Gateway) setUpstreamHeaders(w http.ResponseWriter, up *Upstream, upstreamModel, proto string) {
 	h := w.Header()
-	h.Set("X-Upstream-Account", up.Name)
+	op := g.settings.Get().Operation
+	if op.HideUpstream() {
+		return
+	}
+	if !op.PublicMode {
+		h.Set("X-Upstream-Account", up.Name)
+	}
 	h.Set("X-Upstream-Model", upstreamModel)
 	h.Set("X-Upstream-Protocol", proto)
 }

@@ -1,8 +1,16 @@
-import { Card, Tooltip, Typography } from 'antd';
-import { AppstoreOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Card, Space, Tag, Tooltip, Typography } from 'antd';
+import { ApiOutlined, AppstoreOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { KindTag, ProviderAvatar, TypeTag } from '@/components';
 import type { UserModel } from '@/types';
+
+import { Link } from 'react-router-dom';
+import { money } from '../BalanceControls';
+
+const protocols: Record<string, string> = {
+  'openai-completions': 'Chat', 'openai-responses': 'Responses', 'anthropic-messages': 'Messages',
+  'gemini-generate': 'Gemini', 'openai-images': 'Images', 'openai-embeddings': 'Embeddings', 'custom-json': 'JSON',
+};
 
 interface Props {
   model: UserModel;
@@ -38,12 +46,18 @@ export default function ModelCard({ model }: Props) {
   const isGateway = model.kind === 'virtual' || model.kind === 'group';
   const groupModels = model.models ?? [];
 
+  const { rates, profiles = [] } = model;
+  const query = '?model=' + encodeURIComponent(model.name);
+  const canChat = !model.protocols || model.protocols.includes('openai-completions');
+  const responses = model.protocols?.includes('openai-responses');
+  const tab = model.type === 'custom' ? 'custom' : model.type === 'image' ? 'images' : model.type === 'embedding' ? 'embedding' :
+    responses ? 'responses' : canChat ? 'sdk' : model.protocols?.includes('gemini-generate') ? 'gemini-cli' : 'claude-code';
   return (
     <Card hoverable className="yz-card" styles={{ body: { padding: 14 } }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
         {model.kind === 'virtual' || model.kind === 'group' ? (
           <GatewayAvatar kind={model.kind} />
-        ) : (
+        ) : !model.provider ? <ApiOutlined style={{ fontSize: 22 }} /> : (
           <ProviderAvatar provider={model.provider} size={AVATAR_SIZE} />
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -83,6 +97,33 @@ export default function ModelCard({ model }: Props) {
           </Tooltip>
         ) : null}
       </div>
+      <Space wrap size={[4, 4]} style={{ marginTop: 10 }}>
+        {model.protocols?.map(p => <Tag key={p} style={{ margin: 0 }}>{protocols[p] || p}</Tag>)}
+      </Space>
+      <div style={{ fontSize: 12, margin: '12px 0' }}>
+        {rates ? <>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('common:portal.unit')} · {rates.currency}</Typography.Text>
+          {['input', 'output', 'cached'].map((label, i) => <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+            <span>{t('common:portal.' + label)}</span>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{money(rates.low[i], rates.currency, 'rate')}
+              {rates.high[i] !== rates.low[i] && ' – ' + money(rates.high[i], rates.currency, 'rate')}</span>
+          </div>)}
+        </> : <Typography.Text type="secondary">{t('common:portal.noRate')}</Typography.Text>}
+      </div>
+      {profiles.map((p, i) => <div key={i} style={{ borderTop: '1px solid var(--yz-border)', padding: '8px 0', fontSize: 12 }}>
+        <div style={{ marginBottom: 5 }}>Responses {profiles.length > 1 && ' · ' + (i + 1)}
+          {p.context && ' · ' + t('common:portal.context', { n: p.context.toLocaleString() })}</div>
+        <Space size={[4, 4]} wrap>
+          {p.features.map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0 }}>
+            {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}
+          </Tag>)}
+          {model.persistent && p.features.includes('background') && <Tag color="blue">{t('common:portal.persistent')}</Tag>}
+        </Space>
+      </div>)}
+      <Space style={{ marginTop: 10 }} size={18}>
+        {model.type === 'text' && (canChat || responses) && <Link to={'/console/playground' + query}>{t('common:nav.playground')}</Link>}
+        <Link to={'/console/guide' + query + '&tab=' + tab}>{t('common:nav.guide')}</Link>
+      </Space>
     </Card>
   );
 }

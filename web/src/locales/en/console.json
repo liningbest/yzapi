@@ -30,7 +30,21 @@
       "responses": "OpenAI Responses compatible",
       "messages": "Anthropic Messages compatible",
       "embeddings": "OpenAI Embeddings compatible",
-      "images": "OpenAI Images compatible"
+      "images": "OpenAI Images compatible",
+      "ws": "Responses WebSocket",
+      "compact": "Compact context",
+      "resume": "Retrieve or resume a stream",
+      "cancel": "Cancel a background request",
+      "items": "List inputs",
+      "remove": "Delete a response",
+      "upload": "Upload a file",
+      "listFiles": "List this key’s files",
+      "fileInfo": "File metadata",
+      "download": "Download a file",
+      "deleteFile": "Delete a file",
+      "edit": "Edit images",
+      "variation": "Image variations",
+      "count": "Count input tokens"
     },
     "example": "Example",
     "exampleHint": "Chat Completions example — replace $YZ_API_KEY with your API Key.",
@@ -196,7 +210,7 @@
     "model": "Default model",
     "keyHint": "An API key is shown only once, when it is created; if you did not save it, create a new one under “API Keys” and come back. Every client uses the same URL and key.",
     "orShell": "Or set environment variables in your shell",
-    "protocolNote": "Claude Code speaks the Anthropic protocol, Codex the Responses protocol, Gemini CLI the native Gemini protocol, everything else OpenAI Chat; the gateway converts by the account behind the model, and same-protocol routes have the least overhead.",
+    "protocolNote": "Use the protocols listed in the model catalog. Conversion may omit tools or media.",
     "tabs": {
       "claude-code": "Claude Code",
       "codex": "Codex",
@@ -205,7 +219,9 @@
       "cline": "Cline / Roo Code",
       "sdk": "curl / SDK",
       "images": "Images",
-      "custom": "Custom endpoints / TypeSafe"
+      "custom": "Custom endpoints / TypeSafe",
+      "responses": "Responses",
+      "embedding": "Embeddings"
     },
     "claudeCode": {
       "s1": "Put the env block below into ~/.claude/settings.json (create it if missing)",
@@ -215,7 +231,7 @@
     "codex": {
       "s1": "Append the block below to ~/.codex/config.toml",
       "s2": "Export YZAPI_API_KEY in your shell",
-      "s3": "Start codex; the model can be any text model from the Models page"
+      "s3": "Start Codex with a Responses model. Check native support before using tools."
     },
     "opencode": {
       "s1": "Write the block below to ~/.config/opencode/opencode.json",

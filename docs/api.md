@@ -85,7 +85,7 @@
 - `GET /api/admin/accounts/:id`
 - `PUT /api/admin/accounts/:id` 同 POST；`base_url` 未变更时 `api_key` 为空或 `"******"` 表示沿用，变更 `base_url` 时必须显式提供新 `api_key`（即使 `skip_test:true` 也不允许沿用已存密钥）。`type` 不可修改。
 - 调度顺序：先按 `priority` 从小到大分层，同一层内按 `weight`（1–1000，默认 1）加权随机排序，因此权重 5 与 95 并列即 5% 灰度。账号冷却到期后进入半开状态：只放行一个探测请求，成功即恢复，失败则按退避延长冷却，其余请求在探测期间仍视该账号不可用。
-- 数据面成功响应带 `X-Upstream-Account` / `X-Upstream-Model` / `X-Upstream-Protocol` 头，指明实际服务的账号、上游模型与协议。
+- 团队模式下，数据面成功响应带 `X-Upstream-Account` / `X-Upstream-Model` / `X-Upstream-Protocol` 头，指明实际服务的账号、上游模型与协议。
 - `DELETE /api/admin/accounts/:id`；被向量服务引用时返回 409。
 - `PATCH /api/admin/accounts/:id/enabled` `{enabled}`
 - `POST /api/admin/accounts/:id/reset-health` → 清除冷却
@@ -212,7 +212,12 @@
 - `GET /api/admin/system/info` → `{version, go_version, db_driver, uptime_sec, started_at, data_dir}`
 
 ## 用户中心 `/api/user/*`（任意登录用户）
-- `GET /api/user/models` → `{base_url, models:[{name,type,kind,provider}]}`（仅本人用户组可用的模型）；`custom` 类型的模型另带 `endpoints:[]`（可调用它的 `/v1/<路径>` 列表，取自映射了该模型的启用账号的并集，用户中心接入指引据此生成示例）与 `async_endpoints:[]`（异步任务路径，同样取并集），异步模型另带 `task_kind`：按**上游模型名**判定的请求格式，`"3d"`（Seed3D：图片输入、必填 `geometry_quality`）或 `"video"`（Seedance：文字提示词，可附图片），其他上游不返回该字段；只返回类型，不暴露上游模型名。用户中心接入指引据此按类型给出创建 / 轮询 / 取消示例，用户只有异步模型时不再显示 TypeSafe 示例。
+- 开启 `operation.public_mode` 后，用户中心隐藏组内用量和组配额、成员选路顺序、管理员备注、原始日志报错及路由标签。`operation.show_upstream_info` 默认关闭，开启后可查看供应商、上游模型和模型及协议响应头。公开模式始终隐藏网关账号响应头。上游 HTTP 拒绝响应使用通用提示，按协议保留格式合规的错误类型、错误码和参数路径。显示上游信息不会开启原始 HTTP 错误透传。成功的原生响应和流内事件仍可能包含上游标识。
+- 模型目录增加 `protocols`、可选的匿名 Responses 能力组合 `profiles` 和可选的 `rates`。每个组合独立展示。兼容模式不会把默认透传当作能力声明，增量配置只展示显式开启的能力。仅当本实例最近一小时内同一组合的所有候选及其全部密钥都通过相应管理端专项检测，才在 `verified` 标记该能力。重启后清空检测记录。专项检测不能保证实际可用性和模型效果，浏览目录不会触发检测。
+- `rates.low` 和 `rates.high` 按输入、输出、缓存读取的顺序给出每百万 Token 的用户标准价格区间，币种为 `rates.currency`。个人计费倍率优先于用户组倍率。动态路由或缺少价格时可能不提供报价。长上下文、服务档位、缓存写入、多次尝试和后台折扣可能改变费用，实际按已记录用量计费。
+- 对外运营时 `GET /api/user/group` 返回 `personal_only:true`、个人用量和配额、共享限制提示 `shared_limits`、滚动消费上限和单密钥并发限制。下方完整组视图仅适用于团队模式。
+- `GET /api/user/balance/history?kind=credits|spend&page=1&page_size=15` 仅返回本人的明细、总条数和显示币种。入账包括保留的兑换记录和升级后随注册赠额、人工调账同一事务写入的记录。消费包括最近 7 天已结算的预付费扣款，使用负金额并附请求 ID。结算可能稍晚于余额更新。金额按当前显示汇率换算，缺失的历史不会推算补录。
+- `GET /api/user/models` → `{base_url, models:[{name,type,kind,provider?,protocols,profiles?,rates?}]}`（仅本人用户组可用的模型）；`custom` 类型的模型另带 `endpoints:[]`（可调用它的 `/v1/<路径>` 列表，取自映射了该模型的启用账号的并集，用户中心接入指引据此生成示例）与 `async_endpoints:[]`（异步任务路径，同样取并集），异步模型另带 `task_kind`：按**上游模型名**判定的请求格式，`"3d"`（Seed3D：图片输入、必填 `geometry_quality`）或 `"video"`（Seedance：文字提示词，可附图片），其他上游不返回该字段；只返回类型，不暴露上游模型名。用户中心接入指引据此按类型给出创建 / 轮询 / 取消示例，用户只有异步模型时不再显示 TypeSafe 示例。
 - `GET /api/user/keys` → `[{id,name,prefix,suffix,masked:"sk-abcd…wxyz",enabled,last_used_at,created_at}]`
 - `POST /api/user/keys {name, expires_at?, allowed_models?[], tokens_per_minute?, requests_per_minute?}` → `{key:"sk-完整明文（仅此一次）", item:{...}}`。`expires_at` 为 null 表示永不过期；`allowed_models` 只能是本人可见的模型或模型组名，空表示继承用户组；每分钟上限 0 表示不限制，按最近 60 秒统计。Key 对象另含 `expires_at, expired, allowed_models, tokens_per_minute, requests_per_minute`
 - `PUT /api/user/keys/:id` 同 POST 字段；`PATCH /api/user/keys/:id/enabled {enabled}`；`DELETE /api/user/keys/:id`

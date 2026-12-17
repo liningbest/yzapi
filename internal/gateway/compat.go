@@ -119,6 +119,10 @@ func (g *Gateway) proxyCountTokens(w http.ResponseWriter, r *http.Request, up *U
 	if err != nil || resp.StatusCode >= 500 || resp.StatusCode == 404 {
 		return false // try the next account / fall back to the estimate
 	}
+	if resp.StatusCode >= 400 && g.settings.Get().Operation.PublicMode {
+		writeErrorProto(w, model.ProtoAnthropicMessages, publicRejection(resp.StatusCode, out))
+		return true
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(out)
@@ -151,7 +155,7 @@ func (g *Gateway) HandleModel(w http.ResponseWriter, r *http.Request) {
 	for _, mi := range snap.Models {
 		if mi.Name == canonical {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(modelEntry(mi, snap.BuiltAt))
+			_ = json.NewEncoder(w).Encode(g.visibleModelEntry(mi, snap.BuiltAt))
 			return
 		}
 	}
@@ -163,6 +167,13 @@ func (g *Gateway) HandleModel(w http.ResponseWriter, r *http.Request) {
 // modelEntry carries both OpenAI (object/created/owned_by) and Anthropic
 // (type="model"/display_name/created_at) fields so either SDK's model listing parses
 // it. The gateway's own category (text / embedding / image) is exposed as model_type.
+func (g *Gateway) visibleModelEntry(mi ModelInfo, at time.Time) map[string]any {
+	if g.settings.Get().Operation.HideUpstream() {
+		mi.Provider = ""
+	}
+	return modelEntry(mi, at)
+}
+
 func modelEntry(mi ModelInfo, at time.Time) map[string]any {
 	owner := mi.Provider
 	if owner == "" {

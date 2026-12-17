@@ -24,6 +24,8 @@ const ConsoleGuide = lazy(() => import('@/pages/console/Guide'));
 const ConsoleKeys = lazy(() => import('@/pages/console/Keys'));
 const ConsoleUsage = lazy(() => import('@/pages/console/Usage'));
 const ConsoleLogs = lazy(() => import('@/pages/console/Logs'));
+const Balance = lazy(() => import('@/pages/console/Balance'));
+const Announcements = lazy(() => import('@/pages/console/Announcements'));
 const ConsoleGroup = lazy(() => import('@/pages/console/Group'));
 
 export const router = createBrowserRouter([
@@ -70,6 +72,8 @@ export const router = createBrowserRouter([
           { path: 'keys', element: <ConsoleKeys /> },
           { path: 'usage', element: <ConsoleUsage /> },
           { path: 'logs', element: <ConsoleLogs /> },
+          { path: 'balance', element: <Balance /> },
+          { path: 'announcements', element: <Announcements /> },
           { path: 'group', element: <ConsoleGroup /> },
           { path: '*', element: <Navigate to="/console/models" replace /> },
         ],

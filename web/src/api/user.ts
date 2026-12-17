@@ -1,6 +1,7 @@
 import { del, get, patch, post, put } from './client';
 import type {
   AnnouncementItem,
+  BalanceEntry,
   ApiKey,
   CallLog,
   CreateKeyResponse,
@@ -26,6 +27,8 @@ export const userApi = {
   logs: (params: UserLogParams) => get<ListResponse<CallLog>>(`${U}/logs`, params),
   group: () => get<MyGroup>(`${U}/group`),
   balance: () => get<{ balance_enabled: boolean; balance: number; balance_micros: number; currency: string }>(`${U}/balance`),
+  balanceHistory: (kind: string, page: number) => get<ListResponse<BalanceEntry> & { currency: string }>(
+    `${U}/balance/history`, { kind, page, page_size: 15 }),
   redeem: (code: string) =>
     post<{ credited: number; balance?: number; currency: string; balance_unavailable?: boolean }>(`${U}/redeem`, { code }),
   announcements: () => get<ListResponse<AnnouncementItem>>(`${U}/announcements`),

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Button, Card, Input, Segmented, Skeleton, Typography } from 'antd';
+import { Button, Card, Grid, Input, Select, Segmented, Skeleton, Typography } from 'antd';
 import { ReadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +14,7 @@ type Category = 'all' | ModelType;
 
 export default function Models() {
   const { t } = useTranslation(['console', 'common']);
+  const narrow = !Grid.useBreakpoint().lg;
   const [category, setCategory] = useState<Category>('all');
   const [keyword, setKeyword] = useState('');
   const [docOpen, setDocOpen] = useState(false);
@@ -70,7 +71,7 @@ export default function Models() {
               {baseUrl || '-'}
             </Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-              {t('console:models.baseUrlHint')}
+              {t('console:models.baseUrlHint')}<br />{t('common:portal.pricingHint')}<br />{t('common:portal.featureHint')}
             </Typography.Text>
           </div>
         )}
@@ -84,11 +85,14 @@ export default function Models() {
               placeholder={t('console:models.searchPlaceholder')}
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              style={{ width: 240 }}
+              style={{ width: narrow ? 148 : 240 }}
             />
           }
         >
-          <Segmented value={category} options={categoryOptions} onChange={(v) => setCategory(v as Category)} />
+          {narrow ? <Select style={{ minWidth: 130 }} value={category} options={categoryOptions} onChange={setCategory} /> :
+            <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
+              <Segmented value={category} options={categoryOptions} onChange={(v) => setCategory(v as Category)} />
+            </div>}
         </FilterBar>
 
         {query.isLoading ? (

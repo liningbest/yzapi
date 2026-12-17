@@ -14,17 +14,28 @@ func (s *Server) userModels(c *gin.Context) {
 	u := cur(c)
 	snap := s.gw.Snapshot()
 	grp := snap.Groups[u.GroupID]
-	if grp == nil || !grp.Enabled {
+	if grp == nil {
 		grp = snap.DefaultGroup
 	}
+	op := s.st.Get().Operation
 	out := make([]gin.H, 0, len(snap.Models))
 	for _, m := range snap.Models {
-		if grp != nil && grp.Allowed != nil && !grp.Allowed[m.Name] {
+		if grp == nil || !grp.Enabled {
+			break
+		}
+		if grp.Allowed != nil && !grp.Allowed[m.Name] {
 			if m.Kind != "group" || !grp.ModelGroupNames[m.Name] {
 				continue
 			}
 		}
 		item := gin.H{"name": m.Name, "type": m.Type, "kind": m.Kind, "provider": m.Provider, "models": m.Models}
+		if op.PublicMode {
+			delete(item, "models")
+		}
+		if op.HideUpstream() {
+			delete(item, "provider")
+		}
+		s.addCatalogInfo(item, snap, grp, u, m)
 		if m.Type == model.TypeCustom && m.Kind == "model" {
 			item["endpoints"] = snap.EndpointsFor(m.Name)            // where POST /v1/<path> reaches this model
 			item["async_endpoints"] = snap.AsyncEndpointsFor(m.Name) // POST creates a task; GET / DELETE <path>/{id}
@@ -94,12 +105,15 @@ func (s *Server) validateKeyIn(c *gin.Context, in *keyIn) string {
 func (s *Server) visibleModels(u *model.User) []string {
 	snap := s.gw.Snapshot()
 	grp := snap.Groups[u.GroupID]
-	if grp == nil || !grp.Enabled {
+	if grp == nil {
 		grp = snap.DefaultGroup
 	}
 	var out []string
 	for _, m := range snap.Models {
-		if grp != nil && grp.Allowed != nil && !grp.Allowed[m.Name] {
+		if grp == nil || !grp.Enabled {
+			break
+		}
+		if grp.Allowed != nil && !grp.Allowed[m.Name] {
 			if m.Kind != "group" || !grp.ModelGroupNames[m.Name] {
 				continue
 			}
@@ -235,7 +249,21 @@ func (s *Server) userGroup(c *gin.Context) {
 	for _, mg := range g.ModelGroups {
 		mgs = append(mgs, gin.H{"id": mg.ID, "name": mg.Name, "type": mg.Type, "models": mg.Models})
 	}
-	gm, um := s.gw.GroupMonth(g.ID), s.gw.UserMonth(u.ID)
+	um := s.gw.UserMonth(u.ID)
+	op := s.st.Get().Operation
+	if op.PublicMode {
+		for _, mg := range mgs {
+			delete(mg, "models")
+		}
+		c.JSON(200, gin.H{"personal_only": true, "name": g.Name, "key_max_concurrency": g.KeyMaxConcurrency,
+			"user_token_quota": u.TokenQuota, "user_tokens_used_month": um.Tokens,
+			"user_money_quota": s.quotaOut(u.MoneyQuotaMicros), "user_money_used_month": s.costOut(um.BillMicros),
+			"shared_limits": g.TokenQuota > 0 || g.MoneyQuotaMicros > 0,
+			"window_5h":     s.costOut(op.Window5hMoneyMicros), "window_24h": s.costOut(op.Window24hMoneyMicros),
+			"currency": s.pricer.Currency(), "model_groups": mgs})
+		return
+	}
+	gm := s.gw.GroupMonth(g.ID)
 	// Amounts are billed amounts (cost x coefficient) in the display currency; neither
 	// the coefficient nor cost price is shown to users.
 	c.JSON(200, gin.H{"id": g.ID, "name": g.Name, "max_concurrency": g.MaxConcurrency, "key_max_concurrency": g.KeyMaxConcurrency,

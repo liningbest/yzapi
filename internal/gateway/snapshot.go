@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
 	"sort"
@@ -17,7 +18,15 @@ import (
 )
 
 // Upstream is a decrypted, ready-to-use view of an account.
+// ProbeIdentity changes on endpoint, provider, proxy or credential changes.
+// It deliberately excludes switches edited when applying verified capabilities.
+func ProbeIdentity(a *model.Account) [32]byte {
+	b, _ := json.Marshal([]any{a.ID, a.Provider, a.BaseURL, a.ProxyURL, a.APIKeyEnc, a.APIKeysEnc})
+	return sha256.Sum256(b)
+}
+
 type Upstream struct {
+	ProbeIdentity     [32]byte `json:"-"`
 	ResponsesMode     string
 	ResponsesFeatures []string
 	MappingFeatures   map[string][]string
@@ -477,7 +486,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		for ki, kv := range keys {
 			keyHashes[ki] = crypto.HashAPIKey(kv)
 		}
-		u := &Upstream{
+		u := &Upstream{ProbeIdentity: ProbeIdentity(a),
 			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type,
 			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, APIKeys: keys, APIKeyHashes: keyHashes, keyCursor: &atomic.Uint64{},
 			ProxyURL: strings.TrimSpace(a.ProxyURL), AuthHeader: auth,

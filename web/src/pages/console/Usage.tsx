@@ -203,11 +203,11 @@ export default function Usage() {
             <DimTable rows={usage.data?.by_api_key} currency={currency} loading={loading} />
           </Card>
         </Col>
-        <Col xl={8} md={12} xs={24}>
+        {usage.data?.by_provider && <Col xl={8} md={12} xs={24}>
           <Card className="yz-card" title={t('console:usage.byProvider')} styles={{ body: { padding: 12 } }}>
             <DimTable rows={usage.data?.by_provider} currency={currency} loading={loading} />
           </Card>
-        </Col>
+        </Col>}
         <Col xl={8} md={12} xs={24}>
           <Card
             className="yz-card"

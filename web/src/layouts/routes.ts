@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react';
 import {
   ApiOutlined,
+  WalletOutlined,
+  NotificationOutlined,
   AppstoreOutlined,
   BarChartOutlined,
   BranchesOutlined,
@@ -46,6 +48,8 @@ export const CONSOLE_NAV: NavItem[] = [
   { path: '/console/keys', navKey: 'keys', icon: KeyOutlined },
   { path: '/console/usage', navKey: 'myUsage', icon: BarChartOutlined },
   { path: '/console/logs', navKey: 'myLogs', icon: FileSearchOutlined },
+  { path: '/console/balance', navKey: 'balance', icon: WalletOutlined },
+  { path: '/console/announcements', navKey: 'announcements', icon: NotificationOutlined },
   { path: '/console/group', navKey: 'myGroup', icon: UsergroupAddOutlined },
 ];
 

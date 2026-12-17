@@ -30,7 +30,21 @@
       "responses": "OpenAI Responses 相容",
       "messages": "Anthropic Messages 相容",
       "embeddings": "OpenAI Embeddings 相容",
-      "images": "OpenAI Images 相容"
+      "images": "OpenAI Images 相容",
+      "ws": "Responses 雙向連線",
+      "compact": "壓縮上下文",
+      "resume": "查詢或續流",
+      "cancel": "取消背景工作",
+      "items": "查詢輸入項目",
+      "remove": "刪除回應",
+      "upload": "上傳檔案",
+      "listFiles": "列出本金鑰的檔案",
+      "fileInfo": "檔案資訊",
+      "download": "下載檔案內容",
+      "deleteFile": "刪除檔案",
+      "edit": "編輯圖片",
+      "variation": "圖片變體",
+      "count": "統計輸入 Token"
     },
     "example": "範例",
     "exampleHint": "以 Chat Completions 為例，將 $YZ_API_KEY 替換為你的 API Key。",
@@ -196,7 +210,7 @@
     "model": "預設模型",
     "keyHint": "API Key 只在建立時顯示一次；如果沒記下，到「API Keys」新建一把再回來。所有用戶端都用同一個位址和 Key。",
     "orShell": "或在終端機裡設定環境變數",
-    "protocolNote": "Claude Code 走 Anthropic 協定，Codex 走 Responses 協定，Gemini CLI 走原生 Gemini 協定，其餘走 OpenAI Chat 協定；閘道會按模型所在帳號自動轉換，同協定直連時開銷最小。",
+    "protocolNote": "請依模型廣場標示的協定接入。協定轉換可能遺失部分工具和多媒體內容。",
     "tabs": {
       "claude-code": "Claude Code",
       "codex": "Codex",
@@ -205,7 +219,9 @@
       "cline": "Cline / Roo Code",
       "sdk": "curl / SDK",
       "images": "圖像",
-      "custom": "自訂介面 / TypeSafe"
+      "custom": "自訂介面 / TypeSafe",
+      "responses": "Responses",
+      "embedding": "向量"
     },
     "claudeCode": {
       "s1": "把下面的 env 寫進 ~/.claude/settings.json（沒有就新建）",
@@ -215,7 +231,7 @@
     "codex": {
       "s1": "把下面的內容追加到 ~/.codex/config.toml",
       "s2": "在終端機裡匯出 YZAPI_API_KEY",
-      "s3": "啟動 codex；模型名可換成模型廣場裡的任意文字模型"
+      "s3": "啟動 Codex，選擇支援 Responses 的模型。使用工具前請確認原生能力。"
     },
     "opencode": {
       "s1": "把下面的內容寫進 ~/.config/opencode/opencode.json",

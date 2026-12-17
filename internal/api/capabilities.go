@@ -150,6 +150,7 @@ func (s *Server) testCapability(c *gin.Context) {
 		result.Status = "unknown"
 		result.Reason = "cleanup"
 	}
+	s.checks.record(probeScope{gateway.ProbeIdentity(a), m.RequestModel, m.UpstreamModel, in.Kind}, in.KeyIndex, len(keys), result)
 	if in.Kind != "function" && (result.Status == "verified" || result.Status == "unsupported") {
 		result.Proof = s.capabilityProof(rev, in.Kind, in.KeyIndex, result.Status == "verified", time.Now().Unix())
 	}

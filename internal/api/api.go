@@ -66,6 +66,7 @@ type Server struct {
 	// administrators (disable / demote / delete), so the count check and the write
 	// form one critical section instead of two racing requests both seeing "2 admins".
 	adminMu sync.Mutex
+	checks  recentChecks
 	cfg     *config.Config
 	db      *gorm.DB
 	gw      *gateway.Gateway
@@ -125,7 +126,11 @@ func (s *Server) Register(r *gin.Engine) {
 	pub := r.Group("/api/public")
 	pub.GET("/info", s.publicInfo)
 
-	auth := r.Group("/api/auth")
+	privateView := func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		c.Set("consolePublic", s.st.Get().Operation.PublicMode)
+	}
+	auth := r.Group("/api/auth", privateView)
 	auth.POST("/login", s.login)
 	auth.POST("/register", s.register)
 	auth.GET("/oauth/start", s.oauthStart)
@@ -260,7 +265,7 @@ func (s *Server) Register(r *gin.Engine) {
 		s.registerComplianceAPI(admin.Group("/compliance"))
 	}
 
-	user := r.Group("/api/user", s.requireAuth(), s.requirePasswordChanged())
+	user := r.Group("/api/user", privateView, s.requireAuth(), s.requirePasswordChanged())
 	{
 		user.GET("/models", s.userModels)
 		user.GET("/keys", s.listMyKeys)
@@ -272,6 +277,7 @@ func (s *Server) Register(r *gin.Engine) {
 		user.GET("/logs", s.userLogs)
 		user.GET("/group", s.userGroup)
 		user.GET("/balance", s.userBalance)
+		user.GET("/balance/history", s.balanceHistory)
 		user.POST("/redeem", s.redeemCode)
 		user.GET("/announcements", s.userAnnouncements)
 	}
@@ -286,6 +292,11 @@ func fail(c *gin.Context, status int, code, msg string) {
 func badRequest(c *gin.Context, msg string) { fail(c, 400, "bad_request", msg) }
 func notFound(c *gin.Context)               { fail(c, 404, "not_found", "resource not found") }
 func serverError(c *gin.Context, err error) {
+	if c.GetBool("consolePublic") {
+		slog.Error("public console request failed", "path", c.FullPath(), "error", err)
+		fail(c, 500, "internal_error", "Service temporarily unavailable")
+		return
+	}
 	fail(c, 500, "internal_error", err.Error())
 }
 

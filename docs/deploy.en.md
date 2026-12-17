@@ -11,6 +11,8 @@ yzapi is a single binary (the frontend is embedded) and only depends on one data
 | Binary + systemd | No Docker wanted | Statically compiled, one file, see section 5 |
 | Multi-instance + PostgreSQL | High availability | See section 6; this acceptance round did not cover multi-instance metering |
 
+> **Public deployments** — When `YZAPI_METRICS_TOKEN` is empty, anyone who can reach `/metrics` can read account names, IDs and providers without signing in, even with upstream details hidden in the console. Set this variable in the gateway process or container, configure the scraper with `Authorization: Bearer <token>`, and restrict the path to the monitoring network. After restarting, verify that unauthenticated access returns 401 or is blocked by the proxy.
+
 ## 1. Before deploying: data and a "clean deployment"
 
 **The repository contains no runtime data, so there is nothing to clean up.** Development and demo data live outside the repository (`/tmp/yzapi-demo`, the smoke scripts' temporary directories); `data/`, `bin/`, `web/dist/` and `dist/` are all excluded by `.gitignore` and `.dockerignore` and never enter the image.

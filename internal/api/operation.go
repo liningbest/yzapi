@@ -223,7 +223,7 @@ func (s *Server) register(c *gin.Context) {
 			MustChangePassword: false,
 			BalanceMicros:      op.InitialBalanceMicros,
 		}
-		return tx.Create(&created).Error
+		return createFundedUser(tx, &created)
 	})
 	if err != nil {
 		if errors.Is(err, errEmailExists) {
@@ -243,7 +243,7 @@ func (s *Server) register(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"token": tok, "user": userView(&created)})
+	c.JSON(200, gin.H{"token": tok, "user": s.sessionUser(&created)})
 }
 
 // ---- Generic OAuth2 / OIDC SSO (GitHub, Google, Enterprise OIDC) ----
@@ -439,7 +439,7 @@ func (s *Server) oauthCallback(c *gin.Context) {
 			OAuthProvider:  prov,
 			OAuthSubject:   sub,
 		}
-		if err := s.db.Create(&u).Error; err != nil {
+		if err := s.db.Transaction(func(tx *gorm.DB) error { return createFundedUser(tx, &u) }); err != nil {
 			if !uniqueViolation(err) {
 				slog.Error("oauth create user failed", "provider", prov, "err", err)
 				fail(c, 500, "internal_error", "创建账号失败，请稍后重试")
@@ -559,7 +559,7 @@ func (s *Server) oauthVerifyMFA(c *gin.Context) {
 		return
 	}
 	u.LastLoginAt = &now
-	c.JSON(200, gin.H{"token": tok, "user": userView(&u)})
+	c.JSON(200, gin.H{"token": tok, "user": s.sessionUser(&u)})
 }
 
 func sanitizeOAuthUsername(hint, fallback string) string {
@@ -597,13 +597,26 @@ func (s *Server) adjustUserBalance(c *gin.Context) {
 	if in.Amount < 0 {
 		deltaMicros = -s.pricer.FromDisplay(-in.Amount)
 	}
-	res := s.db.Model(&model.User{}).Where("id = ?", id).UpdateColumn("balance_micros", gorm.Expr("balance_micros + ?", deltaMicros))
-	if res.Error != nil {
-		serverError(c, res.Error)
+	if deltaMicros == 0 {
+		badRequest(c, "金额过小")
 		return
 	}
-	if res.RowsAffected == 0 {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.User{}).Where("id = ?", id).UpdateColumn("balance_micros", gorm.Expr("balance_micros + ?", deltaMicros))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Create(&model.BalanceAdjustment{UserID: id, AmountMicros: deltaMicros}).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		notFound(c)
+		return
+	}
+	if err != nil {
+		serverError(c, err)
 		return
 	}
 	s.gw.CreditUserBalance(id, deltaMicros)

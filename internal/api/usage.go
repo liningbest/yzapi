@@ -133,16 +133,16 @@ func applyUsageFilters(c *gin.Context, q *gorm.DB, scopedUser uint, from, to tim
 	} else if v := queryUint(c, "user_id"); v > 0 {
 		q = q.Where("user_id = ?", v)
 	}
-	if v := queryUint(c, "group_id"); v > 0 {
+	if v := queryUint(c, "group_id"); v > 0 && !c.GetBool("consolePublic") {
 		q = q.Where("group_id = ?", v)
 	}
-	if v := queryUint(c, "account_id"); v > 0 {
+	if v := queryUint(c, "account_id"); v > 0 && !c.GetBool("consolePublic") {
 		q = q.Where("account_id = ?", v)
 	}
 	if v := queryUint(c, "api_key_id"); v > 0 {
 		q = q.Where("api_key_id = ?", v)
 	}
-	if v := c.Query("provider"); v != "" {
+	if v := c.Query("provider"); v != "" && !c.GetBool("consoleHideProvider") {
 		q = q.Where("provider = ?", v)
 	}
 	if v := c.Query("api_type"); v != "" {
@@ -352,6 +352,7 @@ func (s *Server) adminUsage(c *gin.Context) {
 }
 
 func (s *Server) userUsage(c *gin.Context) {
+	s.consoleFilters(c)
 	from, to, msg := parseTimeRange(c)
 	if msg != "" {
 		badRequest(c, msg)
@@ -361,6 +362,9 @@ func (s *Server) userUsage(c *gin.Context) {
 	if err != nil {
 		serverError(c, err)
 		return
+	}
+	if c.GetBool("consoleHideProvider") {
+		delete(rep, "by_provider")
 	}
 	delete(rep, "by_account")
 	delete(rep, "by_group")

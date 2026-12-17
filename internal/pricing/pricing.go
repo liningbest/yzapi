@@ -333,6 +333,25 @@ func (s *Service) CostDetailed(provider, modelName string, prompt, completion, c
 	return s.CostWindow(provider, modelName, prompt, completion, cached, cacheWrite, cacheWriteLong, serviceTier, "")
 }
 
+// StandardRates returns the three standard per-million rates in display
+// currency. Long-context and special service tiers are priced at call time.
+func (s *Service) StandardRates(provider, name string, factor float64) ([3]float64, bool) {
+	p, ok := s.Lookup(provider, name)
+	if !ok {
+		return [3]float64{}, false
+	}
+	var rates [3]float64
+	for i, value := range []float64{p.InputPerM, p.OutputPerM, p.CachedInputPerM} {
+		micros := math.Round(s.toLedger(value, p.Currency) * 1e6)
+		billed := math.Round(micros * factor)
+		if micros >= float64(math.MaxInt64) || billed >= float64(math.MaxInt64) || billed < 0 || math.IsNaN(billed) {
+			return [3]float64{}, false
+		}
+		rates[i] = s.Display(int64(billed))
+	}
+	return rates, true
+}
+
 // CostWindow applies eligible background discounts before ledger rounding.
 func (s *Service) CostWindow(provider, modelName string, prompt, completion, cached, cacheWrite, cacheWriteLong int64, serviceTier, window string) (int64, bool) {
 	p, ok := s.Lookup(provider, modelName)

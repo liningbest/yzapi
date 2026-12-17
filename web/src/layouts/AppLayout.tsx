@@ -17,7 +17,8 @@ import {
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useSiteName } from '@/stores/site';
+import { BalanceLink } from '@/pages/console/BalanceControls';
+import { useSiteName, useSiteStore } from '@/stores/site';
 import { authApi } from '@/api';
 import { useAuthStore, isAdmin, isWriteAdmin } from '@/stores/auth';
 import { clearSessionCache } from '@/queryClient';
@@ -64,8 +65,13 @@ export default function AppLayout({ area }: Props) {
     if (me.data) setUser(me.data);
   }, [me.data, setUser]);
 
-  const nav = area === 'admin' ? ADMIN_NAV : CONSOLE_NAV;
-  const current = findNav(location.pathname);
+  const publicMode = useSiteStore(s => s.publicMode);
+  const balanceEnabled = useSiteStore(s => s.balanceEnabled);
+  const nav = useMemo(() => area === 'admin' ? ADMIN_NAV : CONSOLE_NAV
+    .filter(n => n.navKey !== 'balance' || balanceEnabled)
+    .map(n => n.navKey === 'myGroup' && publicMode ? { ...n, navKey: 'quota' } : n),
+    [area, balanceEnabled, publicMode]);
+  const current = nav.find(n => n.path === location.pathname) ?? findNav(location.pathname);
 
   const menuItems = useMemo<MenuProps['items']>(() => {
     const groups = new Map<string, NavItem[]>();
@@ -205,6 +211,7 @@ export default function AppLayout({ area }: Props) {
             )}
           </div>
           <div className="yz-header-right">
+            {area === 'console' && balanceEnabled && <BalanceLink mobile={mobile} />}
             {area === 'admin' && user && !isWriteAdmin(user) ? (
               <Tag color="gold" style={{ marginRight: 4 }}>
                 {t('adminExt.readOnlyBadge')}

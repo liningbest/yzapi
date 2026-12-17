@@ -26,16 +26,16 @@ func applyLogFiltersWindow(c *gin.Context, q *gorm.DB, scopedUser uint) *gorm.DB
 	} else if v := queryUint(c, "user_id"); v > 0 {
 		q = q.Where("user_id = ?", v)
 	}
-	if v := queryUint(c, "group_id"); v > 0 {
+	if v := queryUint(c, "group_id"); v > 0 && !c.GetBool("consolePublic") {
 		q = q.Where("group_id = ?", v)
 	}
-	if v := queryUint(c, "account_id"); v > 0 {
+	if v := queryUint(c, "account_id"); v > 0 && !c.GetBool("consolePublic") {
 		q = q.Where("account_id = ?", v)
 	}
 	if v := queryUint(c, "api_key_id"); v > 0 {
 		q = q.Where("api_key_id = ?", v)
 	}
-	if v := c.Query("provider"); v != "" {
+	if v := c.Query("provider"); v != "" && !c.GetBool("consoleHideProvider") {
 		q = q.Where("provider = ?", v)
 	}
 	if v := c.Query("api_type"); v != "" {
@@ -60,6 +60,9 @@ func applyLogFiltersWindow(c *gin.Context, q *gorm.DB, scopedUser uint) *gorm.DB
 	}
 	if v := strings.TrimSpace(c.Query("q")); v != "" {
 		l := likeEscape(v)
+		if c.GetBool("consolePublic") {
+			return q.Where("request_id LIKE ? ESCAPE '\\' OR request_model LIKE ? ESCAPE '\\' OR client_ip LIKE ? ESCAPE '\\'", l, l, l)
+		}
 		q = q.Where("request_id LIKE ? ESCAPE '\\' OR request_model LIKE ? ESCAPE '\\' OR upstream_model LIKE ? ESCAPE '\\' OR client_ip LIKE ? ESCAPE '\\' OR error LIKE ? ESCAPE '\\'", l, l, l, l, l)
 	}
 	return q
@@ -211,7 +214,16 @@ func orEmpty(s []string) []string {
 
 // ---- user console ----
 
+// A filter on a redacted field also discloses information via the result count.
+// Set policy before either the rollup or raw-log queries run.
+func (s *Server) consoleFilters(c *gin.Context) {
+	op := s.st.Get().Operation
+	c.Set("consolePublic", op.PublicMode)
+	c.Set("consoleHideProvider", op.HideUpstream())
+}
+
 func (s *Server) userLogs(c *gin.Context) {
+	s.consoleFilters(c)
 	pg := paging(c)
 	q := applyLogFilters(c, s.db.Model(&model.CallLog{}), cur(c).ID)
 	var total int64
@@ -223,6 +235,12 @@ func (s *Server) userLogs(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(rows))
 	for _, l := range rows {
+		if c.GetBool("consolePublic") {
+			l.Error, l.RouteLabel = "", ""
+			if c.GetBool("consoleHideProvider") {
+				l.Provider, l.UpstreamModel = "", ""
+			}
+		}
 		out = append(out, gin.H{
 			"id": l.ID, "request_id": l.RequestID, "api_key_id": l.APIKeyID, "api_key_name": l.APIKeyName,
 			"provider": l.Provider, "request_model": l.RequestModel, "upstream_model": l.UpstreamModel, "api_type": l.APIType,

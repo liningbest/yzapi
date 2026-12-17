@@ -124,6 +124,32 @@ export default function Group() {
   const query = useQuery({ queryKey: ['user', 'group'], queryFn: userApi.group });
   const group = query.data;
   const loading = query.isLoading;
+  if (group?.personal_only) {
+    const currency = group.currency;
+    return <div>
+      <PageHeader title={t('common:nav.quota')} subtitle={t('common:portal.quotaHint')} />
+      <Row gutter={[16, 16]}>
+        <Col xs={24} lg={14}>
+          <Card className="yz-card" title={t('console:group.monthUsage')}>
+            <Row gutter={[16, 16]}>
+              <Col xs={24} sm={12}><Meter used={group.user_tokens_used_month} quota={group.user_token_quota} /></Col>
+              <Col xs={24} sm={12}><Meter used={group.user_money_used_month} quota={group.user_money_quota} money currency={currency} /></Col>
+            </Row>
+            {group.shared_limits && <Alert style={{ marginTop: 16 }} type="info" message={t('common:portal.shared')} />}
+          </Card>
+        </Col>
+        <Col xs={24} lg={10}>
+          <Card className="yz-card" title={t('common:portal.limits')}>
+            <p>{t('console:group.keyMaxConcurrency')} · {group.key_max_concurrency || t('console:group.inheritGroup')}</p>
+            {[5, 24].map(h => {
+              const limit = h === 5 ? group.window_5h : group.window_24h;
+              return <p key={h}>{t('common:portal.window', { h })} · {limit ? formatMoney(limit, currency) : t('common:common.unlimited')}</p>;
+            })}
+          </Card>
+        </Col>
+      </Row>
+    </div>;
+  }
 
   return (
     <div>

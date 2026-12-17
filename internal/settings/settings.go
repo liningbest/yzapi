@@ -117,6 +117,7 @@ type Backup struct {
 // Operation controls external-facing / public mode, prepaid balances, short-window
 // caps, self-registration, and generic OAuth2 / OIDC SSO (all zero-cost when off).
 type Operation struct {
+	ShowUpstreamInfo     bool   `json:"show_upstream_info"` // public mode opt-in, never include account names
 	PublicMode           bool   `json:"public_mode"`
 	AllowRegistration    bool   `json:"allow_registration"`
 	RequireInviteCode    bool   `json:"require_invite_code"`
@@ -136,6 +137,8 @@ type Operation struct {
 	OAuthScopes          string `json:"oauth_scopes"`
 	OAuthRedirectURL     string `json:"oauth_redirect_url"`
 }
+
+func (o Operation) HideUpstream() bool { return o.PublicMode && !o.ShowUpstreamInfo }
 
 type All struct {
 	Backup        Backup        `json:"backup"`

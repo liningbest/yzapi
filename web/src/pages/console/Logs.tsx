@@ -11,7 +11,8 @@ import { useRange } from '@/hooks/useRange';
 import { useTableQuery } from '@/hooks/useTableQuery';
 import type { CallLog, LogResult, UserLogParams } from '@/types';
 import { useSiteStore } from '@/stores/site';
-import { formatDateTime, formatMoney, formatMs, formatNumber, shortId } from '@/utils/format';
+import { money } from './BalanceControls';
+import { formatDateTime, formatMs, formatNumber, shortId } from '@/utils/format';
 
 const RESULTS: LogResult[] = ['success', 'client_error', 'upstream_error', 'blocked', 'rate_limited'];
 
@@ -110,14 +111,14 @@ export default function Logs() {
           </Tooltip>
         ) : r.cost_known === false && (r.cost ?? 0) > 0 ? (
           <Tooltip title={t('console:logs.costPartial')}>
-            <span style={{ fontVariantNumeric: 'tabular-nums', borderBottom: '1px dotted currentColor', cursor: 'help' }}>≥ {formatMoney(r.cost ?? 0, currency)}</span>
+            <span style={{ fontVariantNumeric: 'tabular-nums', borderBottom: '1px dotted currentColor', cursor: 'help' }}>≥ {money(r.cost ?? 0, currency, 'charge')}</span>
           </Tooltip>
-        ) : r.cost_known === false && (r.total_tokens ?? 0) > 0 ? (
+        ) : r.cost_known === false && ((r.total_tokens ?? 0) > 0 || r.usage_status === 'unknown') ? (
           <Tooltip title={t('console:logs.costUnpriced')}>
             <span style={{ color: 'var(--yz-text-tertiary)', cursor: 'help', borderBottom: '1px dotted currentColor' }}>-</span>
           </Tooltip>
         ) : (
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatMoney(r.cost ?? 0, currency)}</span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{money(r.cost ?? 0, currency, 'charge')}</span>
         ),
     },
     {
@@ -258,7 +259,7 @@ export default function Logs() {
               <Descriptions.Item label={t('console:logs.fields.time')}>{formatDateTime(selected.created_at)}</Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.apiKey')}>{selected.api_key_name || '-'}</Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.requestModel')}>{selected.request_model || '-'}</Descriptions.Item>
-              <Descriptions.Item label={t('console:logs.fields.upstreamModel')}>{selected.upstream_model || '-'}</Descriptions.Item>
+              {selected.upstream_model && <Descriptions.Item label={t('console:logs.fields.upstreamModel')}>{selected.upstream_model || '-'}</Descriptions.Item>}
               <Descriptions.Item label={t('console:logs.fields.apiType')}>
                 <TypeTag type={selected.api_type} />
               </Descriptions.Item>
@@ -299,16 +300,16 @@ export default function Logs() {
                   </Tooltip>
                 ) : selected.cost_known === false && (selected.cost ?? 0) > 0 ? (
                   <Tooltip title={t('console:logs.costPartial')}>
-                    <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>≥ {formatMoney(selected.cost ?? 0, currency)}</span>
+                    <span style={{ borderBottom: '1px dotted currentColor', cursor: 'help' }}>≥ {money(selected.cost ?? 0, currency, 'charge')}</span>
                   </Tooltip>
-                ) : selected.cost_known === false && selected.total_tokens > 0 ? (
+                ) : selected.cost_known === false && (selected.total_tokens > 0 || selected.usage_status === 'unknown') ? (
                   <Tooltip title={t('console:logs.costUnpriced')}>
                     <span style={{ color: 'var(--yz-text-tertiary)', cursor: 'help', borderBottom: '1px dotted currentColor' }}>
                       {t('console:logs.unpriced')}
                     </span>
                   </Tooltip>
                 ) : (
-                  formatMoney(selected.cost ?? 0, currency)
+                  money(selected.cost ?? 0, currency, 'charge')
                 )}
               </Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.result')}>

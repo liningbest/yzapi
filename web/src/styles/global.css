@@ -600,7 +600,7 @@ body {
 .yz-login {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 45fr 55fr;
+  grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
   background: var(--yz-card);
 }
 .yz-login-hero {

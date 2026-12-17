@@ -29,6 +29,7 @@ export default function Login() {
   const [needTOTP, setNeedTOTP] = useState(false);
   const [pendingMfaToken, setPendingMfaToken] = useState<string | null>(null);
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const publicMode = useSiteStore((s) => s.publicMode);
   const siteName = useSiteStore((s) => s.name);
   const baseUrl = useSiteStore((s) => s.baseUrl);
   const allowRegistration = useSiteStore((s) => s.allowRegistration);
@@ -135,8 +136,8 @@ export default function Login() {
           </div>
 
           <div className="yz-login-hero-body">
-            <h1 className="yz-login-headline">{t('auth:login.headline')}</h1>
-            <p className="yz-login-desc">{t('auth:login.description')}</p>
+            <h1 className="yz-login-headline">{t(publicMode ? 'common:portal.headline' : 'auth:login.headline')}</h1>
+            <p className="yz-login-desc">{t(publicMode ? 'common:portal.description' : 'auth:login.description')}</p>
 
             <div className="yz-login-code" aria-hidden>
               <div className="yz-login-code-bar">
@@ -146,7 +147,7 @@ export default function Login() {
               <pre>
                 <span className="c-cmd">curl</span> {baseUrl}/chat/completions \{'\n'}
                 {'  '}<span className="c-flag">-H</span> <span className="c-str">"Authorization: Bearer sk-your-key"</span> \{'\n'}
-                {'  '}<span className="c-flag">-d</span> <span className="c-str">{`'{"model": "yz-auto",`}</span>{'\n'}
+                {'  '}<span className="c-flag">-d</span> <span className="c-str">{`'{"model": "${publicMode ? '<MODEL>' : 'yz-auto'}",`}</span>{'\n'}
                 {'       '}<span className="c-str">{`"messages": [{"role": "user", "content": "你好"}]}'`}</span>
               </pre>
             </div>
@@ -166,26 +167,26 @@ export default function Login() {
                 <ApiOutlined />
                 <div>
                   <b>{t('auth:login.point1Title')}</b>
-                  <span>{t('auth:login.point1Desc')}</span>
+                  <span>{t(publicMode ? 'common:portal.point1Desc' : 'auth:login.point1Desc')}</span>
                 </div>
               </li>
               <li>
                 <BranchesOutlined />
                 <div>
-                  <b>{t('auth:login.point2Title')}</b>
-                  <span>{t('auth:login.point2Desc')}</span>
+                  <b>{t(publicMode ? 'common:portal.point2Title' : 'auth:login.point2Title')}</b>
+                  <span>{t(publicMode ? 'common:portal.point2Desc' : 'auth:login.point2Desc')}</span>
                 </div>
               </li>
               <li>
                 <SafetyCertificateOutlined />
                 <div>
-                  <b>{t('auth:login.point3Title')}</b>
-                  <span>{t('auth:login.point3Desc')}</span>
+                  <b>{t(publicMode ? 'common:portal.point3Title' : 'auth:login.point3Title')}</b>
+                  <span>{t(publicMode ? 'common:portal.point3Desc' : 'auth:login.point3Desc')}</span>
                 </div>
               </li>
             </ul>
 
-            <div className="yz-login-facts">
+            {!publicMode && <div className="yz-login-facts">
               <div>
                 <b>29</b>
                 <span>{t('auth:login.factProviders')}</span>
@@ -202,10 +203,10 @@ export default function Login() {
                 <b>&lt; 3 ms</b>
                 <span>{t('auth:login.factLatency')}</span>
               </div>
-            </div>
+            </div>}
           </div>
 
-          <div className="yz-login-hero-foot">{t('auth:login.footer')}</div>
+          <div className="yz-login-hero-foot">{t(publicMode ? 'common:portal.footer' : 'auth:login.footer')}</div>
         </div>
       </aside>
 
@@ -227,8 +228,8 @@ export default function Login() {
             <BrandMark size={22} color={dark ? '#fafafa' : '#18181b'} stroke={dark ? '#18181b' : '#ffffff'} />
             <span>{siteName}</span>
           </div>
-          <h2 className="yz-login-title">{t('auth:login.title')}</h2>
-          <p className="yz-login-subtitle">{t('auth:login.subtitle')}</p>
+          <h2 className="yz-login-title">{t(mode === 'register' ? 'common:loginExt.registerSubmit' : 'auth:login.title')}</h2>
+          <p className="yz-login-subtitle">{publicMode ? siteName : t('auth:login.subtitle')}</p>
 
           {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
 
@@ -328,13 +329,14 @@ export default function Login() {
           ) : null}
 
           <Typography.Text type="secondary" className="yz-login-hint">
-            {t('auth:login.hint')}
+            {t(allowRegistration ? requireInviteCode ? 'common:portal.invite' : 'common:portal.signup' :
+              oauthEnabled ? 'common:portal.sso' : 'auth:login.hint')}
           </Typography.Text>
         </div>
 
         <div className="yz-login-panel-foot">
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {t('auth:login.footer')}
+            {t(publicMode ? 'common:portal.footer' : 'auth:login.footer')}
           </Typography.Text>
         </div>
       </main>

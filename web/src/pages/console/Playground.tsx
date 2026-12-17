@@ -1,33 +1,26 @@
-import { useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Typography, message } from 'antd';
-import { GiftOutlined, SendOutlined, StopOutlined, ClearOutlined } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Card, Col, Input, InputNumber, Segmented, Row, Select, Space, Tag, Typography, message } from 'antd';
+import { PaperClipOutlined, SendOutlined, StopOutlined, ClearOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { userApi } from '@/api';
 import { PageHeader } from '@/components';
 import { useSiteStore } from '@/stores/site';
-import { formatMoney } from '@/utils/format';
-
-interface ChatMsg {
-  role: 'user' | 'assistant';
-  content: string;
-  ttftMs?: number;
-  totalMs?: number;
-}
+import { useSearchParams } from 'react-router-dom';
+import { BalanceLink, RedeemButton } from './BalanceControls';
+import { play, attachmentTypes, type ChatMsg } from './playgroundRequest';
 
 export default function Playground() {
   const { t } = useTranslation('common');
   const qc = useQueryClient();
   const baseUrl = useSiteStore((s) => s.baseUrl);
   const balanceEnabled = useSiteStore((s) => s.balanceEnabled);
-  const currency = useSiteStore((s) => s.currency);
+  const [params] = useSearchParams();
 
   const modelsQ = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
   const annQ = useQuery({ queryKey: ['user', 'announcements'], queryFn: userApi.announcements });
-  const balQ = useQuery({ queryKey: ['user', 'balance'], queryFn: userApi.balance, enabled: balanceEnabled, retry: false });
-
-  const textModels = (modelsQ.data?.models ?? []).filter((m) => m.type === 'text' || m.kind === 'virtual');
-  const [model, setModel] = useState<string>('');
+  const textModels = (modelsQ.data?.models ?? []).filter((m) => m.type === 'text' && (!m.protocols || m.protocols.some(p => p === 'openai-completions' || p === 'openai-responses')));
+  const [model, setModel] = useState(params.get('model') || '');
   const [apiKey, setApiKey] = useState<string>('');
   const [systemPrompt, setSystemPrompt] = useState<string>('');
   const [input, setInput] = useState<string>('');
@@ -35,128 +28,62 @@ export default function Playground() {
   const [streaming, setStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Redeem code modal
-  const [redeemOpen, setRedeemOpen] = useState(false);
-  const [redeemCode, setRedeemCode] = useState('');
-  const redeemMut = useMutation({
-    mutationFn: (code: string) => userApi.redeem(code),
-    onSuccess: (res) => {
-      if (res.balance_unavailable || typeof res.balance !== 'number') {
-        message.success(
-          t('playground.redeemSuccessUnavailable', {
-            credited: formatMoney(res.credited, res.currency),
-          }),
-        );
-        qc.setQueryData(['user', 'balance'], undefined);
-      } else {
-        message.success(
-          t('playground.redeemSuccess', {
-            credited: formatMoney(res.credited, res.currency),
-            balance: formatMoney(res.balance, res.currency),
-          }),
-        );
-      }
-      setRedeemCode('');
-      setRedeemOpen(false);
-      void qc.invalidateQueries({ queryKey: ['user', 'balance'] });
-    },
-  });
-
-  const activeModel = model || textModels[0]?.name || '';
+  const [proto, setProto] = useState('Chat');
+  const [file, setFile] = useState<File>();
+  const [limit, setLimit] = useState<number>();
+  const [effort, setEffort] = useState<string>();
+  const picker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!model && textModels.length) setModel(textModels[0].name);
+  }, [model, textModels]);
+  const current = textModels.find(m => m.name === model) ?? (!model ? textModels[0] : undefined);
+  const activeModel = current?.name || '';
+  const available = ['Chat', 'Responses'].filter((_, i) => !current?.protocols ? !i :
+    current.protocols.includes(i ? 'openai-responses' : 'openai-completions'));
+  const protocol = available.includes(proto) ? proto : available[0];
+  const responses = protocol === 'Responses';
+  const types = attachmentTypes(current, responses);
+  const video = file?.type === 'video/mp4';
+  const reset = () => { setMessages([]); setFile(undefined); setEffort(undefined); setLimit(undefined); };
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const sendMessage = async () => {
     const prompt = input.trim();
-    if (!prompt || streaming) return;
-    if (!apiKey.trim()) {
-      message.warning(t('playground.needApiKey'));
-      return;
-    }
-    if (!activeModel) {
-      message.warning(t('playground.noTextModel'));
-      return;
-    }
-
-    const nextHistory: ChatMsg[] = [...messages, { role: 'user', content: prompt }];
-    setMessages([...nextHistory, { role: 'assistant', content: '' }]);
-    setInput('');
-    setStreaming(true);
-
-    const apiMsgs: { role: string; content: string }[] = [];
-    if (systemPrompt.trim()) apiMsgs.push({ role: 'system', content: systemPrompt.trim() });
-    for (const m of nextHistory) apiMsgs.push({ role: m.role, content: m.content });
-
+    if (!prompt || abortRef.current) return;
+    if (!apiKey.trim()) return void message.warning(t('playground.needApiKey'));
+    if (!activeModel) return void message.warning(t('playground.noTextModel'));
+    if (file && !types.includes(file.type)) return void message.warning(t('portal.fileLimit'));
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    const t0 = performance.now();
+    const turn: ChatMsg = { role: 'user', content: file ? file.name + '\n' + prompt : prompt, transient: true };
+    const update = (content: string, transient = true, totalMs?: number) =>
+      setMessages([...messages, { ...turn, transient }, { role: 'assistant', content, ttftMs, totalMs, transient }]);
     let ttftMs: number | undefined;
     let acc = '';
-
+    const start = performance.now();
+    update('');
+    setInput('');
+    setStreaming(true);
     try {
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey.trim()}`,
+      await play({ baseUrl, model: activeModel, key: apiKey.trim(), prompt, system: systemPrompt, file, limit,
+        effort, responses, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
+        cleanupWarning: () => message.warning(t('portal.cleanup'), 10),
+        emit: text => {
+          ttftMs ??= Math.round(performance.now() - start);
+          acc += text;
+          update(acc);
         },
-        body: JSON.stringify({ model: activeModel, stream: true, messages: apiMsgs }),
-        signal: ctrl.signal,
       });
-      if (!resp.ok || !resp.body) {
-        const errText = await resp.text();
-        throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 300)}`);
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          try {
-            const ev = JSON.parse(data) as {
-              choices?: { delta?: { content?: string; reasoning_content?: string } }[];
-            };
-            const d = ev.choices?.[0]?.delta;
-            const piece = d?.content ?? d?.reasoning_content ?? '';
-            if (piece) {
-              if (ttftMs === undefined) ttftMs = Math.round(performance.now() - t0);
-              acc += piece;
-              setMessages((prev) => {
-                const cp = [...prev];
-                cp[cp.length - 1] = { role: 'assistant', content: acc, ttftMs };
-                return cp;
-              });
-            }
-          } catch {
-            // ignore non-JSON chunk
-          }
-        }
-      }
-      const totalMs = Math.round(performance.now() - t0);
-      setMessages((prev) => {
-        const cp = [...prev];
-        cp[cp.length - 1] = { role: 'assistant', content: acc || t('playground.emptyReply'), ttftMs, totalMs };
-        return cp;
-      });
-      if (balanceEnabled) void qc.invalidateQueries({ queryKey: ['user', 'balance'] });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes('AbortError')) return;
-      setMessages((prev) => {
-        const cp = [...prev];
-        cp[cp.length - 1] = { role: 'assistant', content: `${t('playground.errorPrefix')} ${msg}` };
-        return cp;
-      });
+      update(acc || t('playground.emptyReply'), !!file || !acc, Math.round(performance.now() - start));
+    } catch (err) {
+      const reason = ctrl.signal.aborted ? t('portal.stopped') : t('playground.errorPrefix') + ' ' +
+        (err instanceof Error && (err.message.startsWith('HTTP ') || err.message === t('portal.interrupted')) ? err.message : t('portal.interrupted'));
+      update((acc ? acc + '\n' : '') + reason);
     } finally {
-      setStreaming(false);
       abortRef.current = null;
+      setStreaming(false);
+      setFile(undefined);
+      void qc.invalidateQueries({ queryKey: ['user'] });
     }
   };
 
@@ -165,32 +92,7 @@ export default function Playground() {
       <PageHeader
         title={t('playground.title')}
         subtitle={t('playground.subtitle')}
-        extra={
-          balanceEnabled ? (
-            <Space>
-              {balQ.isError ? (
-                <Tag
-                  color="warning"
-                  style={{ fontSize: 13, padding: '4px 10px', cursor: 'pointer' }}
-                  onClick={() => void balQ.refetch()}
-                >
-                  {t('playground.balanceUnavailable')}
-                </Tag>
-              ) : typeof balQ.data?.balance === 'number' ? (
-                <Tag color="blue" style={{ fontSize: 13, padding: '4px 10px' }}>
-                  {t('playground.balanceTag', { amount: formatMoney(balQ.data.balance, balQ.data.currency || currency) })}
-                </Tag>
-              ) : (
-                <Tag color="blue" style={{ fontSize: 13, padding: '4px 10px' }}>
-                  {t('playground.balanceTag', { amount: '...' })}
-                </Tag>
-              )}
-              <Button icon={<GiftOutlined />} onClick={() => setRedeemOpen(true)}>
-                {t('playground.redeemBtn')}
-              </Button>
-            </Space>
-          ) : null
-        }
+        extra={balanceEnabled ? <Space wrap><BalanceLink inline /><RedeemButton /></Space> : null}
       />
 
       {(annQ.data?.items ?? []).length > 0 ? (
@@ -211,7 +113,7 @@ export default function Playground() {
               showSearch
               style={{ width: '100%' }}
               value={activeModel || undefined}
-              onChange={setModel}
+              disabled={streaming} onChange={name => { reset(); setModel(name); setProto('Chat'); }}
               placeholder={t('playground.modelPlaceholder')}
               options={textModels.map((m) => ({ value: m.name, label: m.name }))}
             />
@@ -221,8 +123,8 @@ export default function Playground() {
               {t('playground.apiKeyLabel')}
             </Typography.Text>
             <Input.Password
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              disabled={streaming} autoComplete="off" value={apiKey}
+              onChange={(e) => { setMessages([]); setApiKey(e.target.value); }}
               placeholder={t('playground.apiKeyPlaceholder')}
             />
           </Col>
@@ -231,12 +133,36 @@ export default function Playground() {
               {t('playground.systemPromptLabel')}
             </Typography.Text>
             <Input
-              value={systemPrompt}
+              disabled={streaming || video} value={video ? '' : systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
               placeholder={t('playground.systemPromptPlaceholder')}
             />
           </Col>
         </Row>
+        <Space wrap style={{ marginTop: 16 }}>
+          <Segmented disabled={streaming} value={protocol} options={available} onChange={p => { reset(); setProto(String(p)); }} />
+          {!video && <InputNumber min={1} precision={0} disabled={streaming} style={{ width: 165 }} value={limit ?? null}
+            placeholder={t('portal.limit')} onChange={v => setLimit(v || undefined)} />}
+          {responses && !file && !!current?.profiles?.length && <Select allowClear disabled={streaming} style={{ width: 170 }}
+            placeholder={t('portal.effort')} value={effort} onChange={setEffort}
+            options={['low','medium','high', ...(current.profiles.some(p => p.features.includes('codex_persistent')) ? ['disabled'] : [])]
+              .map(v => ({ value: v, label: v === 'disabled' ? 'Codex Persistent' : v }))} />}
+          <input hidden type="file" ref={picker} accept={types.join(',')} onChange={e => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (!f) return;
+            if (!types.includes(f.type) || !f.size || f.size > (f.type === 'video/mp4' ? 32 : 10) * 1024 * 1024)
+              return void message.warning(t('portal.fileLimit'));
+            setFile(f);
+          }} />
+          <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>
+          {file && <Tag closable={!streaming} onClose={() => setFile(undefined)} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{file.name}</Tag>}
+        </Space>
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
+          {t('portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
+        </Typography.Paragraph>
+        {file && <Alert showIcon type="info" message={t('portal.attachmentHint') + (video ? ' ' + t('portal.videoGuide') : '')} />}
+
       </Card>
 
       <Card className="yz-card">
@@ -277,7 +203,7 @@ export default function Playground() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onPressEnter={(e) => {
-              if (!e.shiftKey) {
+              if (!e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void sendMessage();
               }
@@ -286,7 +212,7 @@ export default function Playground() {
           />
         </Space.Compact>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
-          <Button icon={<ClearOutlined />} onClick={() => setMessages([])} disabled={streaming || messages.length === 0}>
+          <Button icon={<ClearOutlined />} onClick={() => { setMessages([]); setFile(undefined); }} disabled={streaming || (!messages.length && !file)}>
             {t('playground.clearChat')}
           </Button>
           {streaming ? (
@@ -301,25 +227,6 @@ export default function Playground() {
         </div>
       </Card>
 
-      <Modal title={t('playground.redeemTitle')} open={redeemOpen} onCancel={() => setRedeemOpen(false)} footer={null} destroyOnClose>
-        <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          <Input
-            placeholder={t('playground.redeemPlaceholder')}
-            value={redeemCode}
-            onChange={(e) => setRedeemCode(e.target.value)}
-            onPressEnter={() => redeemCode.trim() && redeemMut.mutate(redeemCode.trim())}
-          />
-          <Button
-            type="primary"
-            block
-            loading={redeemMut.isPending}
-            disabled={!redeemCode.trim()}
-            onClick={() => redeemMut.mutate(redeemCode.trim())}
-          >
-            {t('playground.redeemNow')}
-          </Button>
-        </Space>
-      </Modal>
     </div>
   );
 }

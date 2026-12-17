@@ -13,7 +13,7 @@ interface Props {
   exampleModel?: string;
 }
 
-type Method = 'GET' | 'POST';
+type Method = 'GET' | 'POST' | 'WS' | 'DELETE';
 
 interface Endpoint {
   key: string;
@@ -28,6 +28,20 @@ const ENDPOINTS: Endpoint[] = [
   { key: 'messages', method: 'POST', path: '/v1/messages' },
   { key: 'embeddings', method: 'POST', path: '/v1/embeddings' },
   { key: 'images', method: 'POST', path: '/v1/images/generations' },
+  { key: 'ws', method: 'WS', path: '/v1/responses' },
+  { key: 'compact', method: 'POST', path: '/v1/responses/compact' },
+  { key: 'resume', method: 'GET', path: '/v1/responses/:id' },
+  { key: 'cancel', method: 'POST', path: '/v1/responses/:id/cancel' },
+  { key: 'items', method: 'GET', path: '/v1/responses/:id/input_items' },
+  { key: 'remove', method: 'DELETE', path: '/v1/responses/:id' },
+  { key: 'upload', method: 'POST', path: '/v1/files' },
+  { key: 'listFiles', method: 'GET', path: '/v1/files' },
+  { key: 'fileInfo', method: 'GET', path: '/v1/files/:id' },
+  { key: 'download', method: 'GET', path: '/v1/files/:id/content' },
+  { key: 'deleteFile', method: 'DELETE', path: '/v1/files/:id' },
+  { key: 'edit', method: 'POST', path: '/v1/images/edits' },
+  { key: 'variation', method: 'POST', path: '/v1/images/variations' },
+  { key: 'count', method: 'POST', path: '/v1/messages/count_tokens' },
 ];
 
 /** Strip a trailing `/v1` (and slash) so endpoint paths can be appended. */

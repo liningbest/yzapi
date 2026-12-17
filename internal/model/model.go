@@ -548,7 +548,7 @@ func All() []any {
 		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &APIKey{},
 		&CallLog{}, &UsageHourly{}, &RouteSample{}, &RouteDecision{},
 		&PolicyGroup{}, &SensitiveWord{}, &AuditSample{}, &AuditLog{}, &Setting{}, &ModelPrice{}, &ConfigSnapshot{},
-		&CustomTask{}, &RedemptionCode{}, &RedemptionUse{}, &InviteCode{}, &Announcement{}, &BalanceDebit{},
+		&CustomTask{}, &RedemptionCode{}, &RedemptionUse{}, &InviteCode{}, &Announcement{}, &BalanceDebit{}, &BalanceAdjustment{},
 	}
 }
 
@@ -714,4 +714,14 @@ func CanonicalEmail(raw string) string {
 		local = strings.ReplaceAll(local, ".", "")
 	}
 	return local + "@" + domain
+}
+
+// BalanceAdjustment records new non-voucher credits and manual corrections.
+// A pre-existing balance cannot be reconstructed from today's balance.
+type BalanceAdjustment struct {
+	ID           uint  `gorm:"primaryKey"`
+	UserID       uint  `gorm:"index;not null"`
+	AmountMicros int64 `gorm:"not null"`
+	Initial      bool
+	CreatedAt    time.Time
 }
