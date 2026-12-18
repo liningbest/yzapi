@@ -72,7 +72,7 @@ func capabilityError(c *gin.Context, err error) {
 
 func (s *Server) capabilityState(a *model.Account, m *model.ModelMapping) (enabled, listed []string) {
 	var catalog gateway.Reasoning
-	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && up.ProbeIdentity == gateway.ProbeIdentity(a) &&
+	if up := s.gw.Snapshot().AdminCatalog(a.ID); up != nil && up.MatchesCatalog(a) &&
 		up.Mappings[m.RequestModel] == m.UpstreamModel && up.ResponsesMode == a.ResponsesMode {
 		catalog = up.ResponseCatalog(m.RequestModel)
 	}
@@ -163,7 +163,7 @@ func (s *Server) testCapability(c *gin.Context) {
 		result.Status = "unknown"
 		result.Reason = "cleanup"
 	}
-	s.checks.record(probeScope{gateway.ProbeIdentity(a), m.RequestModel, m.UpstreamModel, in.Kind}, in.KeyIndex, len(keys), result)
+	s.checks.record(probeScope{gateway.CatalogIdentity(a), m.RequestModel, m.UpstreamModel, in.Kind}, in.KeyIndex, len(keys), result)
 	if in.Kind != "function" && (result.Status == "verified" || result.Status == "unsupported") {
 		result.Proof = s.capabilityProof(rev, in.Kind, in.KeyIndex, result.Status == "verified", time.Now().Unix())
 	}

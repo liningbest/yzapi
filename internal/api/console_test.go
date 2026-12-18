@@ -170,7 +170,7 @@ func TestConsoleCheckScope(t *testing.T) {
 	}
 	c.record(k, 1, 2, ok)
 	changed := k
-	changed.identity[0] = 1
+	changed.identity = "different catalog identity"
 	if !c.verified(k, 2) || c.verified(changed, 2) {
 		t.Fatal("credential scope")
 	}

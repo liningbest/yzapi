@@ -18,7 +18,9 @@
   "catalog": {
     "incomplete": "部分密钥未声明，自动模式不接受指定档位",
     "disjoint": "密钥之间没有共同档位",
-    "preview": "预览，保存后按全部密钥重新获取",
+    "manual": "待手动发现",
+    "expired": "已过期，仅供参考",
+    "preview": "仅预览，保存连接后请重新发现模型",
     "prompt_caching": "提示词缓存",
     "tools": "工具调用",
     "video_input": "视频输入",

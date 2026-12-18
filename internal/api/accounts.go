@@ -207,7 +207,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 	var discovered map[string]gateway.Reasoning
 	var verified map[string]map[string][]string
 	var checkedFeatures map[string][]string
-	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && len(up.APIKeys) > 0 && up.MatchesCatalog(a) && catalogProvider(a.Provider) {
+	if up := s.gw.Snapshot().AdminCatalog(a.ID); up != nil && keyCount > 0 && up.MatchesCatalog(a) && catalogProvider(a.Provider) {
 		status = up.CatalogStatus()
 		for _, m := range a.Mappings {
 			actual := m.UpstreamModel
@@ -218,7 +218,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 				continue
 			}
 			for _, p := range a.Protocols {
-				if levels := s.verifiedLevels(up, m.RequestModel, actual, p); len(levels) > 0 {
+				if levels := s.verifiedLevelsForKeys(up, m.RequestModel, actual, p, keyCount); len(levels) > 0 {
 					if verified == nil {
 						verified = map[string]map[string][]string{}
 					}
@@ -230,7 +230,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 			}
 			if up.HasProtocol(model.ProtoOpenAIResponses) {
 				for _, f := range capabilities {
-					if s.checks.verified(probeScope{up.ProbeIdentity, m.RequestModel, actual, f}, len(up.APIKeys)) {
+					if s.checks.verified(probeScope{up.CatalogKey(), m.RequestModel, actual, f}, keyCount) {
 						if checkedFeatures == nil {
 							checkedFeatures = map[string][]string{}
 						}
@@ -239,7 +239,7 @@ func (s *Server) accountView(a *model.Account) gin.H {
 				}
 			}
 		}
-		if rows := up.DiscoveredReasoning(); len(rows) > 0 {
+		if rows := up.AdminReasoning(); len(rows) > 0 {
 			discovered = map[string]gateway.Reasoning{}
 			for _, m := range a.Mappings {
 				name := m.UpstreamModel
@@ -915,9 +915,11 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	proxyURL := strings.TrimSpace(in.ProxyURL)
 	key := strings.TrimSpace(in.APIKey)
+	var saved *model.Account
 	if in.AccountID > 0 {
 		var a model.Account
 		if err := s.db.First(&a, in.AccountID).Error; err == nil {
+			saved = &a
 			if in.AccountType == "" {
 				in.AccountType = a.AccountType
 			}
@@ -981,7 +983,23 @@ func (s *Server) discoverModels(c *gin.Context) {
 		}
 	}
 	catalogEnabled := catalogProvider(in.Provider) && (native != "" || reasoning && discoverProto == "")
-	up := s.gw.Snapshot().Accounts[in.AccountID]
+	snap := s.gw.Snapshot()
+	up := snap.Accounts[in.AccountID]
+	if catalogEnabled && saved != nil && !saved.Enabled && up == nil {
+		// A disabled account is absent from all routing indexes. Decrypt
+		// its pool only for this explicit request, never into the snapshot.
+		if admin := snap.AdminCatalog(saved.ID); admin != nil && admin.MatchesCatalog(saved) {
+			keys, err := s.capabilityKeys(saved)
+			if err != nil {
+				serverError(c, err)
+				return
+			}
+			local := *admin
+			local.BaseURL, local.ProxyURL = strings.TrimRight(saved.BaseURL, "/"), strings.TrimSpace(saved.ProxyURL)
+			local.APIKeys = keys
+			up = &local
+		}
+	}
 	matches := catalogEnabled && up != nil && up.Type == in.Type && up.BaseURL == base && up.ProxyURL == proxyURL && up.Provider == in.Provider && up.AccountType == in.AccountType &&
 		len(up.APIKeys) > 0 && up.APIKeys[0] == key && len(up.Protocols) == len(in.Protocols) && (in.ResponsesMode == "magpie") == (up.ResponsesMode == "magpie")
 	seenProtocols := map[string]bool{}
@@ -1130,7 +1148,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 			}
 			out["catalog_status"] = up.CatalogStatus()
 			if rows == nil {
-				rows = up.DiscoveredReasoning()
+				rows = up.AdminReasoning()
 			}
 		} else if rows == nil {
 			out["catalog_status"] = gateway.CatalogStatus{State: "failed"}

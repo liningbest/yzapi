@@ -18,7 +18,9 @@
   "catalog": {
     "incomplete": "部分金鑰未宣告，自動模式不接受指定檔位",
     "disjoint": "金鑰之間沒有共同檔位",
-    "preview": "預覽，儲存後按所有金鑰重新取得",
+    "manual": "待手動探索",
+    "expired": "已過期，僅供參考",
+    "preview": "僅供預覽，儲存連線後請重新探索模型",
     "prompt_caching": "提示詞快取",
     "tools": "工具呼叫",
     "video_input": "影片輸入",

@@ -26,7 +26,8 @@ export default function MappingReasoning({ value, onChange, discovered, response
   const display = !manual && discovered?.pool_levels ? t('catalog.' + discovered.pool_levels) : scoped ? perProtocol || t('catalog.noLevels') : summary || (manual ? t('reason.off') : perProtocol ? perProtocol :
     !status ? t('reason.unknown') : discovered ? t('catalog.noLevels') : '');
   const reported = !!discovered?.persistent;
-  const state = responses && resolveFeatures({ ...responses, discovered });
+  const expired = status?.state === 'expired';
+  const state = responses && resolveFeatures({ ...responses, discovered: expired ? undefined : discovered });
   const enabled = state?.selected.includes('codex_persistent');
   const automatic = state?.automatic.includes('codex_persistent');
   // A preset alone permits forwarding but does not advertise Persistent in the catalog.
@@ -61,7 +62,9 @@ export default function MappingReasoning({ value, onChange, discovered, response
         {responses && <>
           <Space wrap size={[6, 4]}>
             <strong>Codex Persistent</strong>
-            <Tag style={{ margin: 0 }} color={reported ? 'blue' : undefined}>{t(reported ? 'reason.reported' : 'reason.unreported')}</Tag>
+            {reported
+              ? <Tag style={{ margin: 0 }} color={expired ? 'orange' : 'blue'}>{t(expired ? 'catalog.expired' : 'reason.reported')}</Tag>
+              : <Tag style={{ margin: 0 }}>{t('reason.unreported')}</Tag>}
             <Tag style={{ margin: 0 }} color={enabled ? 'green' : undefined}>{t(automatic ? 'reason.automatic' : enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>

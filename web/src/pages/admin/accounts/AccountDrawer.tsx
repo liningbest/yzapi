@@ -187,13 +187,15 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   });
   const extraKeys = Form.useWatch('extra_api_keys_text', form);
   const pendingKeys = clearExtraKeys || !!extraKeys?.trim();
+  // A saved catalog can also belong to a disabled account. Only trust
+  // declarations for the current connection and key pool.
   const saved = !pendingKeys && !catalogChanged ? detail.data : undefined;
   const savedModels = new Set(saved?.mappings?.map(m => m.upstream_model || m.request_model));
   const entry = (index: number) => {
     const m = mappings?.[index];
     const name = m?.upstream_model?.trim() || m?.request_model?.trim() || '';
     if (pendingKeys) return undefined;
-    if (savedModels.has(name) && !detail.isFetching) return saved?.discovered_reasoning?.[name];
+    if (saved?.catalog_status && savedModels.has(name) && !detail.isFetching) return saved.discovered_reasoning?.[name];
     return discovered?.reasoning?.[name] ?? saved?.discovered_reasoning?.[name];
   };
   const inherited = !clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode
@@ -370,7 +372,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     },
     onSettled: () => invalidate(),
   });
-  const status = discoverMut.isPending ? { state: 'refreshing' as const }
+  const status = discoverMut.isPending && saved?.catalog_status?.state !== 'expired' ? { state: 'refreshing' as const }
     : saved?.catalog_status ?? (discovered && !pendingKeys ? discoverMut.data?.catalog_status : undefined);
 
   const onSubmit = async () => {
@@ -843,7 +845,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
                         {type === 'text' && protocols?.includes('openai-responses') && (
                           <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingFeatures mode={mode} inherited={inherited}
+                            <MappingFeatures mode={mode} inherited={inherited} expired={status?.state === 'expired'}
                               discovered={entry(f.name)} />
                           </Form.Item>
                         )}

@@ -1,9 +1,13 @@
 package gateway
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"yzapi/internal/model"
 )
@@ -88,5 +92,63 @@ func TestNativeCatalogConvertedFallback(t *testing.T) {
 	l, att := e.callLog(t)
 	if w.Code != 200 || body["reasoning_effort"] != nil || len(att) != 2 || att[0].EffectiveEffort != "high" || att[1].EffectiveEffort != "" || l.RequestedEffort != "high" || l.EffectiveEffort != "" {
 		t.Fatal(w.Code, body, l.RequestedEffort, l.EffectiveEffort, att)
+	}
+}
+
+// A disabled account remains available for manual catalog checks only, even
+// when passthrough is enabled for the account.
+func TestDisabledCatalogNeverRoutes(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, ok200)
+	}))
+	defer srv.Close()
+	e := newE2EAccounts(t, acctSpec{Provider: "custom", Type: "text", URL: srv.URL, Protocols: []string{model.ProtoOpenAIChat}, Mappings: map[string]string{"private": "actual"}, Passthrough: true})
+	id := e.g.Snapshot().UpstreamsFor("private")[0].ID
+	setEnabled := func(enabled bool) {
+		t.Helper()
+		if err := e.db.Model(&model.Account{}).Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := e.g.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(enabled bool) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/models", nil)
+		r.Header.Set("Authorization", "Bearer "+e.key)
+		w := httptest.NewRecorder()
+		e.g.HandleModels(w, r)
+		if w.Code != 200 || strings.Contains(w.Body.String(), `"private"`) != enabled {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		for _, name := range []string{"private", "unmapped"} {
+			before := hits.Load()
+			w = e.call(t, "/v1/chat/completions", `{"model":"`+name+`","messages":[{"role":"user","content":"test"}]}`, nil)
+			if (w.Code == 200) != enabled || (hits.Load() > before) != enabled {
+				t.Fatal(name, w.Code, hits.Load(), w.Body.String())
+			}
+		}
+	}
+	setEnabled(false)
+	u := e.g.Snapshot().AdminCatalog(id)
+	if !e.g.FinishCatalog(u, e.g.BeginCatalog(u, true), map[string]Reasoning{"actual": {Levels: []string{"high"}}}) {
+		t.Fatal("manual discovery rejected")
+	}
+	check(false)
+	setEnabled(true)
+	check(true)
+	setEnabled(false)
+	check(false)
+	u = e.g.Snapshot().AdminCatalog(id)
+	old := *u.reasoning.current.Load()
+	old.fetched, old.expires = time.Now().Add(-7*time.Hour), time.Now().Add(-time.Hour)
+	u.reasoning.current.Store(&old)
+	ticket := e.g.BeginCatalog(u, true)
+	if ticket == 0 || u.CatalogStatus().State != "expired" || !e.g.FinishCatalog(u, ticket, nil) || u.CatalogStatus().State != "expired" || len(u.AdminReasoning()) != 1 || u.DiscoveredReasoning() != nil {
+		t.Fatal("expired declarations lost or applied", u.CatalogStatus())
 	}
 }

@@ -282,7 +282,7 @@ export default function MappingsPopover({ account }: Props) {
           onPressEnter={onSave}
         />
         {responses && (
-          <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
+          <MappingFeatures {...responses} expired={account.catalog_status?.state === 'expired'} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
             value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
         )}
         {!showEfforts && account.catalog_status && <Declarations status={account.catalog_status}
@@ -339,7 +339,7 @@ export default function MappingsPopover({ account }: Props) {
                     <span className="yz-mono" style={{ color: 'var(--yz-text-secondary)' }}>
                       {r.upstream_model}
                     </span>
-                    {responses && <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} value={r.responses_features} />}
+                    {responses && <MappingFeatures {...responses} expired={account.catalog_status?.state === 'expired'} discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} value={r.responses_features} />}
                     {!showEfforts && account.catalog_status && <Declarations status={account.catalog_status}
                       entry={account.discovered_reasoning?.[r.upstream_model?.trim() || r.request_model?.trim()]} />}
                     {showEfforts && <MappingReasoning status={account.catalog_status} value={r.reasoning_levels}
@@ -347,7 +347,7 @@ export default function MappingsPopover({ account }: Props) {
                       discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} />}
                     <VerifiedEfforts levels={account.verified_efforts?.[r.request_model]} features={account.verified_features?.[r.request_model]} />
                     {canWrite && renderNative(r)}
-                    {canWrite && account.enabled && r.id && account.type === 'text' && !account.protocols.includes('custom-json') &&
+                    {canWrite && r.id && account.type === 'text' && !account.protocols.includes('custom-json') &&
                       account.protocols.some(p => protocolNames[p]) &&
                       <Button size="small" type="link" onClick={() => { setEffortTarget(r); setOpen(false); }}>
                         {t('common:effortCheck.title')}

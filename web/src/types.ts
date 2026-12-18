@@ -180,7 +180,7 @@ export interface RoutableModel {
 
 // ---------- Accounts ----------
 export interface CatalogStatus {
-  state: 'pending' | 'refreshing' | 'ready' | 'failed' | 'undeclared' | 'preview';
+  state: 'pending' | 'refreshing' | 'ready' | 'failed' | 'undeclared' | 'preview' | 'manual' | 'expired';
   fetched_at?: string;
 }
 

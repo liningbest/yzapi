@@ -34,6 +34,7 @@ type Upstream struct {
 	MappingFeatures   map[string][]string
 	MappingLevels     map[string][]string
 	reasoning         *reasoningCache
+	catalogOnly       bool // disabled account, never a routing target
 	ID                uint
 	Name              string
 	AccountType       string
@@ -152,20 +153,21 @@ type ModelGroupView struct {
 
 // Snapshot is an immutable view of routing configuration.
 type Snapshot struct {
-	Accounts     map[uint]*Upstream
-	byModel      map[string][]*Upstream // request model -> upstreams sorted by priority
-	Models       []ModelInfo
-	modelType    map[string]string
-	lowerName    map[string]string      // lower-cased request model -> canonical name
-	lowerDup     map[string]bool        // lower-cased names configured with more than one spelling
-	passthrough  map[string][]*Upstream // model type -> accounts accepting unmapped names
-	endpoints    map[string]bool        // client paths served by enabled custom accounts
-	asyncEnds    map[string]bool        // asynchronous task paths served by enabled custom accounts
-	Groups       map[uint]*GroupView
-	DefaultGroup *GroupView
-	ModelGroups  map[uint]*ModelGroupView
-	groupByName  map[string]*ModelGroupView
-	VirtualModel string
+	Accounts         map[uint]*Upstream
+	disabledCatalogs map[uint]*Upstream     // admin only, without credentials or routing endpoints
+	byModel          map[string][]*Upstream // request model -> upstreams sorted by priority
+	Models           []ModelInfo
+	modelType        map[string]string
+	lowerName        map[string]string      // lower-cased request model -> canonical name
+	lowerDup         map[string]bool        // lower-cased names configured with more than one spelling
+	passthrough      map[string][]*Upstream // model type -> accounts accepting unmapped names
+	endpoints        map[string]bool        // client paths served by enabled custom accounts
+	asyncEnds        map[string]bool        // asynchronous task paths served by enabled custom accounts
+	Groups           map[uint]*GroupView
+	DefaultGroup     *GroupView
+	ModelGroups      map[uint]*ModelGroupView
+	groupByName      map[string]*ModelGroupView
+	VirtualModel     string
 	// SmartRoute is the complete smart-route configuration this generation was built
 	// from. The data plane reads group ids, thresholds and rules from here only, so a
 	// generation is either wholly old or wholly new; a failed rebuild never mixes a
@@ -443,28 +445,58 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 	defer h.mu.Unlock()
 	virtualModel, smartEnabled := sr.VirtualModel, sr.Enabled
 	snap := &Snapshot{
-		SmartRoute:  sr,
-		Accounts:    map[uint]*Upstream{},
-		byModel:     map[string][]*Upstream{},
-		modelType:   map[string]string{},
-		lowerName:   map[string]string{},
-		lowerDup:    map[string]bool{},
-		passthrough: map[string][]*Upstream{},
-		endpoints:   map[string]bool{},
-		asyncEnds:   map[string]bool{},
-		Groups:      map[uint]*GroupView{},
-		ModelGroups: map[uint]*ModelGroupView{},
-		groupByName: map[string]*ModelGroupView{},
-		BuiltAt:     time.Now(),
+		SmartRoute:       sr,
+		Accounts:         map[uint]*Upstream{},
+		disabledCatalogs: map[uint]*Upstream{},
+		byModel:          map[string][]*Upstream{},
+		modelType:        map[string]string{},
+		lowerName:        map[string]string{},
+		lowerDup:         map[string]bool{},
+		passthrough:      map[string][]*Upstream{},
+		endpoints:        map[string]bool{},
+		asyncEnds:        map[string]bool{},
+		Groups:           map[uint]*GroupView{},
+		ModelGroups:      map[uint]*ModelGroupView{},
+		groupByName:      map[string]*ModelGroupView{},
+		BuiltAt:          time.Now(),
 	}
 
 	var accounts []model.Account
-	if err := h.db.Preload("Mappings").Where("enabled = ?", true).Find(&accounts).Error; err != nil {
+	if err := h.db.Preload("Mappings").Where("enabled = ? OR type = ?", true, model.TypeText).Find(&accounts).Error; err != nil {
 		return err
 	}
 	modelProviders := map[string]map[string]bool{}
 	for i := range accounts {
 		a := &accounts[i]
+		u := &Upstream{ProbeIdentity: ProbeIdentity(a), AccountType: a.AccountType,
+			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type, catalogOnly: !a.Enabled,
+			ResponsesMode: a.ResponsesMode, Protocols: map[string]bool{}, Mappings: map[string]string{}}
+		for _, pr := range a.Protocols {
+			u.Protocols[pr] = true
+		}
+		if a.Type == model.TypeText && (len(a.Mappings) > 0 || !a.Enabled) && !u.HasProtocol(model.ProtoCustomJSON) &&
+			(u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses) || u.HasProtocol(model.ProtoAnthropicMessages) || u.HasProtocol(model.ProtoGemini)) {
+			u.reasoning = &reasoningCache{identity: CatalogIdentity(a)}
+		}
+		for _, m := range a.Mappings {
+			u.Mappings[m.RequestModel] = m.UpstreamModel
+		}
+		if prev := h.get(); prev != nil && u.reasoning != nil {
+			if old := prev.AdminCatalog(a.ID); old != nil && old.reasoning != nil && old.reasoning.identity == u.reasoning.identity {
+				if old.catalogOnly == u.catalogOnly && maps.Equal(old.Mappings, u.Mappings) {
+					u.reasoning = old.reasoning
+				} else {
+					u.inheritCatalog(old.reasoning.current.Load())
+				}
+			}
+		}
+		// Stop before decrypting keys or populating any routing index.
+		if !a.Enabled {
+			if u.reasoning != nil {
+				snap.disabledCatalogs[a.ID] = u
+			}
+			continue
+		}
 		key, err := h.cipher.Decrypt(a.APIKeyEnc)
 		if err != nil {
 			key = ""
@@ -494,13 +526,11 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		for ki, kv := range keys {
 			keyHashes[ki] = crypto.HashAPIKey(kv)
 		}
-		u := &Upstream{ProbeIdentity: ProbeIdentity(a), AccountType: a.AccountType,
-			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type,
-			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, APIKeys: keys, APIKeyHashes: keyHashes, keyCursor: &atomic.Uint64{},
-			ProxyURL: strings.TrimSpace(a.ProxyURL), AuthHeader: auth,
-			ResponsesMode: a.ResponsesMode, ResponsesFeatures: a.ResponsesFeatures, Protocols: map[string]bool{}, Mappings: map[string]string{},
-			Priority: a.Priority, Weight: max(a.Weight, 1), MaxConcurrency: a.MaxConcurrency, Passthrough: a.PassthroughModels,
-		}
+		u.BaseURL, u.ProxyURL = strings.TrimRight(a.BaseURL, "/"), strings.TrimSpace(a.ProxyURL)
+		u.APIKey, u.APIKeys, u.APIKeyHashes, u.keyCursor = key, keys, keyHashes, &atomic.Uint64{}
+		u.AuthHeader, u.ResponsesFeatures = auth, a.ResponsesFeatures
+		u.Priority, u.Weight, u.MaxConcurrency = a.Priority, max(a.Weight, 1), a.MaxConcurrency
+		u.Passthrough = a.PassthroughModels
 		if a.PassthroughModels {
 			snap.passthrough[a.Type] = append(snap.passthrough[a.Type], u)
 		}
@@ -516,13 +546,6 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 				snap.asyncEnds[ep] = true
 			}
 		}
-		for _, pr := range a.Protocols {
-			u.Protocols[pr] = true
-		}
-		if a.Type == model.TypeText && len(a.Mappings) > 0 && !u.HasProtocol(model.ProtoCustomJSON) &&
-			(u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses) || u.HasProtocol(model.ProtoAnthropicMessages) || u.HasProtocol(model.ProtoGemini)) {
-			u.reasoning = &reasoningCache{identity: CatalogIdentity(a)}
-		}
 		for _, m := range a.Mappings {
 			if len(m.ReasoningLevels) > 0 && u.reasoning != nil && (u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses)) {
 				if u.MappingLevels == nil {
@@ -530,7 +553,6 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 				}
 				u.MappingLevels[m.RequestModel] = m.ReasoningLevels
 			}
-			u.Mappings[m.RequestModel] = m.UpstreamModel
 			if len(m.ResponsesFeatures) > 0 {
 				if u.MappingFeatures == nil {
 					u.MappingFeatures = make(map[string][]string)
@@ -543,15 +565,6 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 				modelProviders[m.RequestModel] = map[string]bool{}
 			}
 			modelProviders[m.RequestModel][a.Provider] = true
-		}
-		if prev := h.get(); prev != nil && u.reasoning != nil {
-			if old := prev.Accounts[a.ID]; old != nil && old.reasoning != nil && old.reasoning.identity == u.reasoning.identity {
-				if maps.Equal(old.Mappings, u.Mappings) {
-					u.reasoning = old.reasoning
-				} else {
-					u.inheritCatalog(old.reasoning.current.Load())
-				}
-			}
 		}
 		snap.Accounts[a.ID] = u
 	}

@@ -18,7 +18,9 @@
   "catalog": {
     "incomplete": "Some keys lack declarations. Explicit levels are unavailable in automatic mode.",
     "disjoint": "No common levels across keys",
-    "preview": "Preview. All keys will be checked after saving.",
+    "manual": "Awaiting manual discovery",
+    "expired": "Expired, for reference only",
+    "preview": "Preview only. Run discovery again after saving the connection.",
     "prompt_caching": "Prompt caching",
     "tools": "Tool calls",
     "video_input": "Video input",

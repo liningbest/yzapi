@@ -9,9 +9,12 @@ export function catalogInterval(status?: CatalogStatus) {
 export function CatalogState({ status, declared, unreported }: { status?: CatalogStatus; declared: boolean; unreported?: boolean }) {
   const { t } = useTranslation('common');
   if (!status) return null;
-  const state = status.state === 'ready' && !declared ? 'undeclared' : status.state;
+  // Saved mappings can differ from the model currently shown in the editor.
+  const state = status.state === 'ready' || status.state === 'undeclared'
+    ? (declared ? 'ready' : 'undeclared')
+    : status.state;
   const stamp = status.fetched_at && new Date(status.fetched_at).toLocaleString();
-  return <span style={{ color: state === 'failed' ? 'var(--ant-color-warning)' : 'var(--yz-text-secondary)' }}>
+  return <span style={{ color: state === 'failed' || state === 'expired' ? 'var(--ant-color-warning)' : 'var(--yz-text-secondary)' }}>
     {!(unreported && state === 'undeclared') && ' · ' + t('catalog.' + state)}{stamp && ' · ' + t('catalog.last') + ' ' + stamp}
   </span>;
 }

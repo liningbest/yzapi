@@ -45,14 +45,16 @@ export function resolveFeatures({ mode, inherited, value, discovered }: FeatureS
 }
 
 interface Props extends FeatureSettings {
+  expired?: boolean;
   onChange?: (features: string[]) => void;
 }
 
-export default function MappingFeatures({ onChange, ...settings }: Props) {
+export default function MappingFeatures({ onChange, expired, discovered, ...rest }: Props) {
   const { t } = useTranslation('common');
-  const { value, mode, inherited } = settings;
+  const { value, mode, inherited } = rest;
   const legacy = !mode || mode === 'legacy';
-  const { full, declared, automatic, selected, preset } = resolveFeatures(settings);
+  const { full, declared, automatic, selected, preset } = resolveFeatures({ ...rest, discovered: expired ? undefined : discovered });
+  const reported = expired ? resolveFeatures({ discovered }).declared : declared;
   const label = (f: string) => t(`adminExt.cap_${f}`);
   const summary = selected.length ? selected.map(label).join(' · ') : t('adminExt.basicOnly');
   const source = full ? 'adminExt.mappingCustom' : value?.length ? 'capCheck.partial'
@@ -98,7 +100,7 @@ export default function MappingFeatures({ onChange, ...settings }: Props) {
             })}
           </div>
         </> : <span>{summary}</span>}
-        {!!declared.length && <div><Tag color="blue">{t('reason.reported')}</Tag>{declared.map(label).join(' · ')}</div>}
+        {!!reported.length && <div><Tag color={expired ? 'orange' : 'blue'}>{t(expired ? 'catalog.expired' : 'reason.reported')}</Tag>{reported.map(label).join(' · ')}</div>}
         {(onChange || selected.includes('server_video')) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.serverVideoHint')}</Typography.Text>}
       </div>
     </details>

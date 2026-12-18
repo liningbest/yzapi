@@ -48,7 +48,7 @@ func (s *Server) testEffort(c *gin.Context) {
 		badRequest(c, "invalid key index")
 		return
 	}
-	up := s.gw.Snapshot().Accounts[id]
+	up := s.gw.Snapshot().AdminCatalog(id)
 	if up == nil || !up.MatchesCatalog(a) || up.Mappings[m.RequestModel] != m.UpstreamModel {
 		capabilityError(c, staleProbe)
 		return
@@ -71,10 +71,14 @@ func (s *Server) testEffort(c *gin.Context) {
 }
 
 func effortScope(up *gateway.Upstream, name, actual, proto, level string) probeScope {
-	return probeScope{up.ProbeIdentity, name, actual, "effort/" + up.CatalogKey() + "/" + proto + "/" + level}
+	return probeScope{up.CatalogKey(), name, actual, "effort/" + proto + "/" + level}
 }
 
 func (s *Server) verifiedLevels(up *gateway.Upstream, name, actual, proto string) []string {
+	return s.verifiedLevelsForKeys(up, name, actual, proto, len(up.APIKeys))
+}
+
+func (s *Server) verifiedLevelsForKeys(up *gateway.Upstream, name, actual, proto string, keyCount int) []string {
 	s.checks.RLock()
 	defer s.checks.RUnlock()
 	if len(s.checks.results) == 0 {
@@ -82,7 +86,7 @@ func (s *Server) verifiedLevels(up *gateway.Upstream, name, actual, proto string
 	}
 	var out []string
 	for _, l := range protocolLevels(proto) {
-		if s.checks.verifiedLocked(effortScope(up, name, actual, proto, l), len(up.APIKeys)) {
+		if s.checks.verifiedLocked(effortScope(up, name, actual, proto, l), keyCount) {
 			out = append(out, l)
 		}
 	}

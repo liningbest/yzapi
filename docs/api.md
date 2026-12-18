@@ -326,9 +326,11 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 `POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位或能力声明时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号手动发现与后台刷新均读取所有 Key 的共同声明。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version`、`persistent` 和 `responses_features`。目录是上游声明，未执行生成测试。
 
-已有账号的手动发现与后台刷新共用数据库缓存，保存的是模型标识和允许的结构化声明，不保存原始响应、提示词或密钥。账号详情和列表的 `catalog_status.state` 有 `pending`、`refreshing`、`ready`、`undeclared`、`failed` 五种状态。`fetched_at` 表示有效结果上次成功获取的时间，失败不会延长有效期。上游成功返回空声明时会撤销自动项。
+已有账号的手动发现与后台刷新共用数据库缓存，保存的是模型标识和允许的结构化声明，不保存原始响应、提示词或密钥。启用账号的 `catalog_status.state` 包括 `pending`、`refreshing`、`ready`、`undeclared` 和 `failed`。`fetched_at` 表示上次成功获取的时间，失败不会延长有效期。上游成功返回空声明时会撤销自动项。
 
-- 升级时自动建表。重启后立即恢复有效结果，新增映射会触发补查，已有映射仍可使用。更换服务地址、代理、供应商、账号类型、协议、密钥池或切换 Magpie 目录模式会使旧结果失效。新建账号和未保存的连接配置只供预览，保存后按实际配置重新发现。仅启用且有显式映射的账号参与后台发现。
+- 升级时自动建表。重启后立即恢复有效结果，启用账号新增映射会触发补查，已有映射仍可使用。更换服务地址、代理、供应商、账号类型、协议、密钥池或切换 Magpie 目录模式会使旧结果失效。新建账号和未保存的连接配置只供预览，保存后按实际配置重新发现。仅启用且有显式映射的账号参与后台发现。
+- 停用账号仍可在编辑页点击「发现模型」，也可在账号池点击模型数量，手动检测推理强度和模型能力。使用已保存的连接时，成功发现的声明自动保存，关闭编辑页或重启网关后仍可查看。手动检测会实际请求上游，可能产生费用，近期验证标记仅在当前进程保留 1 小时。
+- 停用账号尚未发现时显示 `manual`。最后成功的声明超过 6 小时会标记为 `expired`，仅供管理员查看。停用期间不自动请求上游，不参与用户调度，也不向用户提供模型。重新启用后会自动刷新，过期声明不会用于转发。
 - [Anthropic Messages](https://platform.claude.com/docs/en/api/models/list) 读取 `capabilities`，包含明确支持的 `effort` 档位、思考与输入能力。[Gemini](https://ai.google.dev/api/models) 读取 `thinking` 和 `supportedGenerationMethods`。只有兼容目录明确枚举 `supportedThinkingLevels` 或 `thinkingLevels` 时才提供具体档位。两个原生目录均支持分页。混合 OpenAI 账号沿用原查询方式，读取主目录中按模型内联的原生声明。不会根据名称猜测档位。
 - 管理端在 `discovered_reasoning[模型名].native` 查看原生声明，用户端 `native_profiles` 按协议取可用线路的共同声明，档位受用户组上限约束。在线体验可发送非流式原生文本，分别使用 `output_config.effort` 和 `generationConfig.thinkingConfig.thinkingLevel`。带 `Anthropic-Version` 的模型列表和详情、Gemini 原生模型目录也返回可用思考信息。原生声明不参与 OpenAI 档位限制、Ultra 或 Persistent 授权。
 

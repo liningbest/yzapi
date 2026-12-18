@@ -14,7 +14,7 @@ import (
 // Only short-lived affirmative observations are retained. No customer prompts,
 // API keys, probe bodies, account names or secrets are sent to the console.
 type probeScope struct {
-	identity             [32]byte
+	identity             string
 	name, upstream, kind string
 }
 type recentChecks struct {
@@ -222,7 +222,7 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 					profile.ManualFeatures = append(profile.ManualFeatures, feature)
 				}
 				profile.Features = append(profile.Features, feature)
-				if s.checks.verified(probeScope{up.ProbeIdentity, name, actual, feature}, len(up.APIKeys)) {
+				if s.checks.verified(probeScope{up.CatalogKey(), name, actual, feature}, len(up.APIKeys)) {
 					profile.Verified = append(profile.Verified, feature)
 				}
 			}

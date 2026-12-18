@@ -52,8 +52,17 @@ type storedCatalog struct {
 	Covered  []string
 }
 
+// AdminCatalog includes disabled accounts only for explicit management operations.
+// Routing, user catalogs and automatic refresh always use Snapshot.Accounts.
+func (s *Snapshot) AdminCatalog(id uint) *Upstream {
+	if up := s.Accounts[id]; up != nil {
+		return up
+	}
+	return s.disabledCatalogs[id]
+}
+
 func (u *Upstream) NeedsReasoningRefresh() bool {
-	if u.reasoning == nil || u.reasoning.loading.Load() {
+	if u.catalogOnly || u.reasoning == nil || u.reasoning.loading.Load() {
 		return false
 	}
 	c := u.reasoning.current.Load()
@@ -72,7 +81,7 @@ func (u *Upstream) publishCatalog(rows, directory map[string]Reasoning) {
 	next := reasoningCatalog{models: rows, directory: directory, fetched: now, refresh: now.Add(catalogRefresh), expires: now.Add(catalogTTL)}
 	if rows == nil {
 		next = reasoningCatalog{}
-		if c := u.reasoning.current.Load(); c != nil && now.Before(c.expires) {
+		if c := u.reasoning.current.Load(); c != nil && (u.catalogOnly || now.Before(c.expires)) {
 			next = *c
 		}
 		next.refresh = now.Add(catalogRetry)
@@ -90,6 +99,17 @@ func (u *Upstream) DiscoveredReasoning() map[string]Reasoning {
 	return nil
 }
 
+// AdminReasoning retains historical declarations for display only. Feature
+// resolution and routing still use DiscoveredReasoning, which enforces expiry.
+func (u *Upstream) AdminReasoning() map[string]Reasoning {
+	if u.catalogOnly && u.reasoning != nil {
+		if c := u.reasoning.current.Load(); c != nil {
+			return c.models
+		}
+	}
+	return u.DiscoveredReasoning()
+}
+
 type CatalogStatus struct {
 	State     string     `json:"state"`
 	FetchedAt *time.Time `json:"fetched_at,omitempty"`
@@ -100,15 +120,19 @@ func (u *Upstream) CatalogStatus() *CatalogStatus {
 		return nil
 	}
 	status := &CatalogStatus{State: "pending"}
+	if u.catalogOnly {
+		status.State = "manual"
+	}
 	c := u.reasoning.current.Load()
-	if c != nil && time.Now().Before(c.expires) {
+	valid := c != nil && time.Now().Before(c.expires)
+	if valid {
 		status.FetchedAt = &c.fetched
 		status.State = "ready"
 		if len(c.models) == 0 {
 			status.State = "undeclared"
 		}
 	}
-	if c != nil && c.refresh.IsZero() {
+	if !u.catalogOnly && c != nil && c.refresh.IsZero() {
 		status.State = "pending"
 	}
 	if c != nil && c.failed {
@@ -116,6 +140,11 @@ func (u *Upstream) CatalogStatus() *CatalogStatus {
 	}
 	if u.reasoning.loading.Load() {
 		status.State = "refreshing"
+	}
+	// Historical rows must not look current while a new fetch is in flight.
+	if u.catalogOnly && c != nil && !c.fetched.IsZero() && !valid {
+		status.State = "expired"
+		status.FetchedAt = &c.fetched
 	}
 	return status
 }
@@ -132,7 +161,7 @@ func (u *Upstream) mappedRows(rows map[string]Reasoning) map[string]Reasoning {
 }
 
 func (u *Upstream) inheritCatalog(old *reasoningCatalog) {
-	if old == nil || !time.Now().Before(old.expires) {
+	if old == nil || (!u.catalogOnly && !time.Now().Before(old.expires)) {
 		return
 	}
 	next := *old
@@ -141,15 +170,23 @@ func (u *Upstream) inheritCatalog(old *reasoningCatalog) {
 		rows = old.models
 	}
 	next.models = u.mappedRows(rows)
-	next.refresh = time.Time{} // refresh new mappings without losing existing ones
+	if !u.catalogOnly {
+		// New mappings and re-enabled accounts need an immediate refresh.
+		next.refresh = time.Time{}
+	}
 	u.reasoning.current.Store(&next)
 }
 
 // Called before publishing the new snapshot. Read only cold accounts, in
 // batches. A missing or damaged cache must not block startup or routing.
 func (h *snapshotHolder) restoreCatalogs(snap *Snapshot) {
+	h.restoreCatalogGroup(snap.Accounts, false)
+	h.restoreCatalogGroup(snap.disabledCatalogs, true)
+}
+
+func (h *snapshotHolder) restoreCatalogGroup(accounts map[uint]*Upstream, includeExpired bool) {
 	var ids []uint
-	for id, u := range snap.Accounts {
+	for id, u := range accounts {
 		if u.reasoning != nil && u.reasoning.current.Load() == nil {
 			ids = append(ids, id)
 		}
@@ -157,13 +194,17 @@ func (h *snapshotHolder) restoreCatalogs(snap *Snapshot) {
 	for batch := range slices.Chunk(ids, 400) {
 		var saved []model.ModelCatalog
 		now := time.Now()
-		if err := h.db.Where("account_id IN ? AND fetched_at > ?", batch, now.Add(-catalogTTL)).Find(&saved).Error; err != nil {
+		query := h.db.Where("account_id IN ?", batch)
+		if !includeExpired {
+			query = query.Where("fetched_at > ?", now.Add(-catalogTTL))
+		}
+		if err := query.Find(&saved).Error; err != nil {
 			slog.Warn("catalog restore unavailable", "error", err)
 			return
 		}
 		for _, r := range saved {
-			u := snap.Accounts[r.AccountID]
-			if u == nil || u.reasoning == nil || r.Identity != u.reasoning.identity || r.FetchedAt.After(now) || !now.Before(r.FetchedAt.Add(catalogTTL)) {
+			u := accounts[r.AccountID]
+			if u == nil || u.reasoning == nil || r.Identity != u.reasoning.identity || r.FetchedAt.IsZero() || r.FetchedAt.After(now) || (!includeExpired && !now.Before(r.FetchedAt.Add(catalogTTL))) {
 				continue
 			}
 			var data storedCatalog
@@ -201,8 +242,8 @@ func (g *Gateway) BeginCatalog(u *Upstream, manual bool) uint64 {
 	if u == nil || u.reasoning == nil {
 		return 0
 	}
-	current := h.get().Accounts[u.ID]
-	if current == nil || current.reasoning != u.reasoning || (!manual && u.reasoning.loading.Load()) {
+	current := h.get().AdminCatalog(u.ID)
+	if current == nil || current.reasoning != u.reasoning || (!manual && (current.catalogOnly || u.reasoning.loading.Load())) {
 		return 0
 	}
 	u.reasoning.loading.Store(true)
@@ -222,7 +263,7 @@ func (g *Gateway) FinishCatalog(u *Upstream, ticket uint64, rows map[string]Reas
 		return false
 	}
 	defer u.reasoning.loading.Store(false)
-	if current := h.get().Accounts[u.ID]; current == nil || current.reasoning != u.reasoning {
+	if current := h.get().AdminCatalog(u.ID); current == nil || current.reasoning != u.reasoning {
 		return false
 	}
 	if rows == nil {
