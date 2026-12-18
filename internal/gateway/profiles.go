@@ -54,8 +54,29 @@ func defaultResponseFeature(mode, f string) bool {
 	return false
 }
 
+// Only an explicit Responses mapping can opt into catalog discovery.
+// Never infer capabilities for a passthrough alias or a different protocol.
+func (u *Upstream) ResponseCatalog(name string) Reasoning {
+	actual, mapped := u.Mappings[name]
+	if !mapped || u.Type != model.TypeText || !u.HasProtocol(model.ProtoOpenAIResponses) || u.HasProtocol(model.ProtoCustomJSON) {
+		return Reasoning{}
+	}
+	if actual == "" {
+		actual = name
+	}
+	return u.DiscoveredReasoning()[actual]
+}
+
 func (u *Upstream) feature(name, f string) bool {
-	return EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f)
+	// Preset and manual grants do not require a catalog lookup on the hot path.
+	if EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f) {
+		return true
+	}
+	return u.ResponseFeature(name, f).Enabled
+}
+
+func (u *Upstream) ResponseFeature(name, f string) FeatureState {
+	return ResolveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f, u.ResponseCatalog(name))
 }
 
 // Signed entries patch inherited features. Unsigned lists (including "basic")
@@ -68,20 +89,35 @@ func (u *Upstream) legacyPassthrough(name string) bool {
 	return u.ResponsesMode == "" && InheritsResponseFeatures(u.MappingFeatures[name])
 }
 
-// EffectiveResponseFeature also drives the admin probe diff, including legacy inheritance.
+// Enabled controls forwarding. Listed excludes permissive compatibility defaults
+// and preset-only Persistent. Automatic marks a positive upstream declaration.
+type FeatureState struct {
+	Enabled, Listed, Automatic bool
+}
+
 func EffectiveResponseFeature(mode string, account, features []string, f string) bool {
+	return ResolveResponseFeature(mode, account, features, f, Reasoning{}).Enabled
+}
+
+func ResolveResponseFeature(mode string, account, features []string, f string, catalog Reasoning) FeatureState {
 	if InheritsResponseFeatures(features) {
 		for _, entry := range features {
 			if len(entry) > 1 && entry[1:] == f {
-				return entry[0] == '+'
+				on := entry[0] == '+'
+				return FeatureState{Enabled: on, Listed: on}
 			}
 		}
 		if mode == "" || len(account) == 0 {
-			return defaultResponseFeature(mode, f)
+			if f == "codex_persistent" && catalog.Persistent || slices.Contains(catalog.Features, f) {
+				return FeatureState{Enabled: true, Listed: true, Automatic: true}
+			}
+			on := defaultResponseFeature(mode, f)
+			return FeatureState{Enabled: on, Listed: on && mode != "" && f != "codex_persistent"}
 		}
 		features = account
 	}
-	return slices.Contains(features, f) || f == ServerVideoFeature && slices.Contains(features, "cpa_video")
+	on := slices.Contains(features, f) || f == ServerVideoFeature && slices.Contains(features, "cpa_video")
+	return FeatureState{Enabled: on, Listed: on}
 }
 
 func (u *Upstream) supportsRequest(r *request, proto, name string) bool {
@@ -176,13 +212,23 @@ func codexRows(snap *Snapshot, grp *GroupView, p *Principal, version string) []m
 		var selected *Upstream
 		for _, up := range snap.UpstreamsFor(m.Name) {
 			meta := up.DiscoveredReasoning()[up.mapModel(m.Name)]
-			listed := len(meta.Levels) > 0 || up.advertisePersistent(m.Name, meta.Persistent)
+			eligible := canPersist && up.ResponseFeature(m.Name, "codex_persistent").Listed
+			listed := len(meta.Levels) > 0 || eligible
+			// A legacy catalog may declare media or transport without any
+			// fixed levels. A permissive passthrough alone remains unlisted.
+			if !listed && up.legacyPassthrough(m.Name) {
+				for _, f := range meta.Features {
+					if (f == "websocket" || f == "video" || modern && f == "audio") && up.ResponseFeature(m.Name, f).Listed {
+						listed = true
+						break
+					}
+				}
+			}
 			if !up.HasProtocol(model.ProtoOpenAIResponses) || (up.legacyPassthrough(m.Name) && !listed && len(up.MappingLevels[m.Name]) == 0) {
 				continue
 			}
 			// Mappings are priority ordered. Prefer the first usable Persistent
 			// account, otherwise keep the first eligible mapping.
-			eligible := canPersist && up.advertisePersistent(m.Name, meta.Persistent)
 			if selected == nil || eligible {
 				selected = up
 			}
@@ -195,7 +241,7 @@ func codexRows(snap *Snapshot, grp *GroupView, p *Principal, version string) []m
 		}
 		modes := []string{"text", "image"}
 		declared := func(f string) bool {
-			return selected.feature(m.Name, f) && (!selected.legacyPassthrough(m.Name) || slices.Contains(selected.MappingFeatures[m.Name], "+"+f))
+			return selected.ResponseFeature(m.Name, f).Listed
 		}
 		if modern && declared("audio") {
 			modes = append(modes, "audio")
@@ -243,5 +289,7 @@ func codexRows(snap *Snapshot, grp *GroupView, p *Principal, version string) []m
 }
 
 func (u *Upstream) subscriptionEffort(name string) bool {
-	return u.ResponsesMode == "magpie" || u.ResponsesMode == "cpa" || u.feature(name, "codex_persistent") || u.DiscoveredReasoning()[u.mapModel(name)].Persistent
+	// A manual block must also block the subscription wire spelling.
+	return u.ResponsesMode == "magpie" || u.ResponsesMode == "cpa" || u.DiscoveredReasoning()[u.mapModel(name)].Persistent ||
+		EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], "codex_persistent")
 }

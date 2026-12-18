@@ -132,7 +132,11 @@ export default function UserGroups() {
     [modelGroups.data],
   );
 
-  const invalidate = () => void qc.invalidateQueries({ queryKey: ['user-groups'] });
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ['user-groups'] });
+    void qc.invalidateQueries({ queryKey: ['user', 'models'] });
+    void qc.invalidateQueries({ queryKey: ['user', 'group'] });
+  };
 
   const savedButStale = (e: unknown) => {
     if (!committedResult(e)) return;

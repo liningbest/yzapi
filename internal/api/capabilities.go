@@ -66,14 +66,23 @@ func capabilityError(c *gin.Context, err error) {
 	}
 }
 
-func enabledCapabilities(a *model.Account, m *model.ModelMapping) []string {
-	out := []string{}
+func (s *Server) capabilityState(a *model.Account, m *model.ModelMapping) (enabled, listed []string) {
+	var catalog gateway.Reasoning
+	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && up.ProbeIdentity == gateway.ProbeIdentity(a) &&
+		up.Mappings[m.RequestModel] == m.UpstreamModel && up.ResponsesMode == a.ResponsesMode {
+		catalog = up.ResponseCatalog(m.RequestModel)
+	}
+	enabled, listed = []string{}, []string{}
 	for _, f := range capabilities {
-		if gateway.EffectiveResponseFeature(a.ResponsesMode, a.ResponsesFeatures, m.ResponsesFeatures, f) {
-			out = append(out, f)
+		state := gateway.ResolveResponseFeature(a.ResponsesMode, a.ResponsesFeatures, m.ResponsesFeatures, f, catalog)
+		if state.Enabled {
+			enabled = append(enabled, f)
+		}
+		if state.Listed {
+			listed = append(listed, f)
 		}
 	}
-	return out
+	return
 }
 
 // Bind evidence to the exact credentials and mapping without persisting probe
@@ -154,7 +163,8 @@ func (s *Server) testCapability(c *gin.Context) {
 	if in.Kind != "function" && (result.Status == "verified" || result.Status == "unsupported") {
 		result.Proof = s.capabilityProof(rev, in.Kind, in.KeyIndex, result.Status == "verified", time.Now().Unix())
 	}
-	c.JSON(200, gin.H{"revision": rev, "enabled": enabledCapabilities(a, m), "key_count": len(keys), "result": result, "latency_ms": time.Since(start).Milliseconds()})
+	enabled, listed := s.capabilityState(a, m)
+	c.JSON(200, gin.H{"revision": rev, "enabled": enabled, "listed": listed, "key_count": len(keys), "result": result, "latency_ms": time.Since(start).Milliseconds()})
 }
 
 // Apply only the explicitly selected differences to this row. Do not replace
@@ -204,27 +214,27 @@ func (s *Server) applyCapabilities(c *gin.Context) {
 		}
 		// An inherited legacy mapping must remain in compatibility mode.
 		// Keep existing full overrides, including the old cpa_video spelling.
-		current := enabledCapabilities(a, m)
+		current, _ := s.capabilityState(a, m)
 		features := slices.Clone(m.ResponsesFeatures)
-		patch := gateway.InheritsResponseFeatures(features) && (a.ResponsesMode == "" || len(features) > 0)
+		patch := gateway.InheritsResponseFeatures(features) && (a.ResponsesMode == "" || len(a.ResponsesFeatures) == 0 || len(features) > 0)
 		if !patch && len(features) == 0 {
 			features = append(model.StringList{"basic"}, current...)
 		}
 		changed := false
 		for f, next := range in.Changes {
-			if slices.Contains(current, f) == next {
+			if !patch && slices.Contains(current, f) == next {
 				continue
 			}
 			changed = true
 			if patch {
 				features = slices.DeleteFunc(features, func(old string) bool { return len(old) > 1 && old[1:] == f })
-				if gateway.EffectiveResponseFeature(a.ResponsesMode, a.ResponsesFeatures, nil, f) != next {
-					sign := "-"
-					if next {
-						sign = "+"
-					}
-					features = append(features, sign+f)
+				// An explicit decision survives future catalog refreshes, even
+				// when it currently agrees with the preset.
+				sign := "-"
+				if next {
+					sign = "+"
 				}
+				features = append(features, sign+f)
 			} else if next {
 				features = append(features, f)
 			} else {

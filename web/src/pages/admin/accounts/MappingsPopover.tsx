@@ -59,6 +59,8 @@ export default function MappingsPopover({ account }: Props) {
       setEditing(null);
       setAdding(false);
       void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
+      void qc.invalidateQueries({ queryKey: ['admin', 'account', account.id] });
+      void qc.invalidateQueries({ queryKey: ['user', 'models'] });
       void qc.invalidateQueries({ queryKey: ['admin', 'models'] });
     },
   });
@@ -277,7 +279,7 @@ export default function MappingsPopover({ account }: Props) {
           onPressEnter={onSave}
         />
         {responses && (
-          <MappingFeatures {...responses}
+          <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
             value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
         )}
         {showEfforts && <MappingReasoning value={draft.reasoning_levels}
@@ -332,7 +334,7 @@ export default function MappingsPopover({ account }: Props) {
                     <span className="yz-mono" style={{ color: 'var(--yz-text-secondary)' }}>
                       {r.upstream_model}
                     </span>
-                    {responses && <MappingFeatures {...responses} value={r.responses_features} />}
+                    {responses && <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} value={r.responses_features} />}
                     {showEfforts && <MappingReasoning value={r.reasoning_levels}
                       responses={responses && { ...responses, value: r.responses_features }}
                       discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} />}

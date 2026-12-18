@@ -19,16 +19,19 @@ export default function MappingReasoning({ value, onChange, discovered, response
   const ultra = manual ? value?.includes('ultra') : !!discovered?.ultra_effort;
   const summary = [...fixed, ...(ultra ? ['Ultra'] : [])].join(' · ');
   const reported = !!discovered?.persistent;
-  const enabled = responses && resolveFeatures(responses).selected.includes('codex_persistent');
+  const state = responses && resolveFeatures({ ...responses, discovered });
+  const enabled = state?.selected.includes('codex_persistent');
+  const automatic = state?.automatic.includes('codex_persistent');
   // A preset alone permits forwarding but does not advertise Persistent in the catalog.
-  const presetOnly = enabled && !reported && !responses.inherited?.length &&
-    !responses.value?.some(f => f === 'codex_persistent' || f === '+codex_persistent');
+  const presetOnly = enabled && !reported && !responses?.inherited?.length &&
+    !responses?.value?.some(f => f === 'codex_persistent' || f === '+codex_persistent');
   return (
     <details style={{ fontSize: 12, lineHeight: 1.7, overflowWrap: 'anywhere' }}>
       <summary style={{ cursor: 'pointer', color: manual ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
         {t('portal.effort')} · {t(manual ? 'reason.manual' : 'reason.auto')} · {summary || t(manual ? 'reason.off' : 'reason.unknown')}
         {responses && (reported || enabled) && <>
           {' · Persistent'}
+          {automatic && ` (${t('reason.automatic')})`}
           {!enabled && ` (${t('reason.mappingOff')})`}
           {!reported && ` (${t('reason.unreported')})`}
         </>}
@@ -49,7 +52,7 @@ export default function MappingReasoning({ value, onChange, discovered, response
           <Space wrap size={[6, 4]}>
             <strong>Codex Persistent</strong>
             <Tag style={{ margin: 0 }} color={reported ? 'blue' : undefined}>{t(reported ? 'reason.reported' : 'reason.unreported')}</Tag>
-            <Tag style={{ margin: 0 }} color={enabled ? 'green' : undefined}>{t(enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
+            <Tag style={{ margin: 0 }} color={enabled ? 'green' : undefined}>{t(automatic ? 'reason.automatic' : enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {presetOnly && t('reason.presetOnly') + ' '}{t('reason.persistent')}

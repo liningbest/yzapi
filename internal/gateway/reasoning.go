@@ -18,6 +18,7 @@ type Reasoning struct {
 	MultiVersion string   `json:"multi_agent_version,omitempty"`
 	Ultra        string   `json:"ultra_effort,omitempty"`
 	Persistent   bool     `json:"persistent,omitempty"`
+	Features     []string `json:"responses_features,omitempty"`
 	// A Persistent-only catalog leaves fixed levels unknown. A key pool
 	// with declared but disjoint levels must reject explicit fixed efforts.
 	NoCommonLevels bool `json:"-"`
@@ -116,7 +117,9 @@ func (u *Upstream) reasoningFor(name string) Reasoning {
 func (u *Upstream) AllowedReasoning(name string, grp *GroupView) Reasoning {
 	r := u.reasoningFor(name)
 	// A directory entry never grants a subscription feature on its own.
-	r.Persistent = u.advertisePersistent(name, r.Persistent) && grp.AllowCodexPersistent && grp.PersistentMaxTokens == 0
+	r.Features = nil // raw declarations are admin-only
+	r.Persistent = grp.AllowCodexPersistent && grp.PersistentMaxTokens == 0 &&
+		u.HasProtocol(model.ProtoOpenAIResponses) && u.ResponseFeature(name, "codex_persistent").Listed
 	if cap, ok := effortRank(grp.MaxReasoningEffort); ok {
 		r.Levels = slices.DeleteFunc(slices.Clone(r.Levels), func(l string) bool { return effortExceeds(l, cap) })
 		if r.Ultra != "" && !slices.Contains(r.Levels, r.Ultra) {
@@ -299,17 +302,6 @@ func canonicalField(obj map[string]json.RawMessage, key string) bool {
 	return true
 }
 
-// Presets allow forwarding for older installations, but only an explicit
-// capability or a model-specific declaration is advertised to clients.
-func (u *Upstream) advertisePersistent(name string, reported bool) bool {
-	if !u.HasProtocol(model.ProtoOpenAIResponses) || !u.feature(name, "codex_persistent") {
-		return false
-	}
-	f := u.MappingFeatures[name]
-	return reported || slices.Contains(f, "codex_persistent") || slices.Contains(f, "+codex_persistent") ||
-		InheritsResponseFeatures(f) && slices.Contains(u.ResponsesFeatures, "codex_persistent")
-}
-
 // A model may have several independently routable fixed levels. Never merge
 // unrelated media capabilities or take Ultra's wire level from a different route.
 func catalogReasoning(snap *Snapshot, name string, grp *GroupView, responsesOnly, hideMax bool) Reasoning {
@@ -341,6 +333,9 @@ func addReasoningFields(entry map[string]any, mi ModelInfo, snap *Snapshot, grp 
 		return
 	}
 	info := catalogReasoning(snap, mi.Name, grp, false, oldCodex(version, 144))
+	if info.Persistent && !oldCodex(version, 177) {
+		entry["supports_persistent"] = true
+	}
 	if len(info.Levels) > 0 {
 		entry["reasoning_levels"] = info.Levels
 		entry["default_reasoning_level"] = info.Default

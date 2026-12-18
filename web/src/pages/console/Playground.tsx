@@ -29,7 +29,7 @@ export default function Playground() {
   const [streaming, setStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [proto, setProto] = useState('Chat');
+  const [proto, setProto] = useState(params.get('protocol') === 'responses' ? 'Responses' : 'Chat');
   const [file, setFile] = useState<File>();
   const [limit, setLimit] = useState<number>();
   const [effort, setEffort] = useState<string>();
@@ -46,6 +46,7 @@ export default function Playground() {
   const routes = (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
   const fixed = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(v => routes.some(p => p.levels?.includes(v)));
   const persistent = available.includes('Responses') && current?.profiles?.some(hasCodexPersistent);
+  const automatic = responses ? [...new Set(routes.flatMap(p => p.automatic ?? []))] : [];
   const special = [
     ...(routes.some(p => p.ultra_effort) ? [{ value: 'ultra', label: 'Ultra' }] : []),
     ...(responses && persistent ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
@@ -173,6 +174,9 @@ export default function Playground() {
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
           {t('portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
         </Typography.Paragraph>
+        {!!automatic.length && <div style={{ fontSize: 12, marginTop: 6, overflowWrap: 'anywhere' }}>
+          {t('reason.automatic')} · {automatic.map(f => t('adminExt.cap_' + f)).join(' / ')}
+        </div>}
         {persistent && !responses && !file && (
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.switchResponses')}</Typography.Text>
         )}

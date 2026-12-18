@@ -119,6 +119,23 @@ function MonthUsage({ group }: { group: MyGroup }) {
   );
 }
 
+function ReasoningLimits({ group }: { group: MyGroup }) {
+  const { t } = useTranslation('common');
+  const limits = group.reasoning_limits;
+  if (!limits) return null;
+  const permission = (allowed: boolean) => t(allowed ? 'reason.allowed' : 'reason.denied');
+  return <div style={{ marginTop: 14, lineHeight: 1.9, overflowWrap: 'anywhere' }}>
+    <strong>{t('reason.policy')}</strong>
+    <div>{t('portal.effort')} · {limits.max_effort
+      ? limits.max_effort + ' · ' + t(limits.reject ? 'reason.reject' : 'reason.downgrade')
+      : t('adminExt.effortUnlimited')}</div>
+    <div>Codex Persistent · {permission(limits.codex_persistent)}</div>
+    <div>{t('reason.background')} · {permission(limits.background_persistent)}
+      {limits.max_output_tokens ? ' · ' + t('reason.tokens', { count: limits.max_output_tokens }) : null}</div>
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.available')}</Typography.Text>
+  </div>;
+}
+
 export default function Group() {
   const { t } = useTranslation(['console', 'common']);
   const query = useQuery({ queryKey: ['user', 'group'], queryFn: userApi.group });
@@ -141,6 +158,7 @@ export default function Group() {
         <Col xs={24} lg={10}>
           <Card className="yz-card" title={t('common:portal.limits')}>
             <p>{t('console:group.keyMaxConcurrency')} · {group.key_max_concurrency || t('console:group.inheritGroup')}</p>
+            <ReasoningLimits group={group} />
             {[5, 24].map(h => {
               const limit = h === 5 ? group.window_5h : group.window_24h;
               return <p key={h}>{t('common:portal.window', { h })} · {limit ? formatMoney(limit, currency) : t('common:common.unlimited')}</p>;
@@ -203,7 +221,10 @@ export default function Group() {
       <Row gutter={[16, 16]}>
         <Col lg={12} xs={24}>
           <Card className="yz-card" title={t('console:group.monthUsage')} style={{ height: '100%' }}>
-            {loading || !group ? <Skeleton active paragraph={{ rows: 2 }} /> : <MonthUsage group={group} />}
+            {loading || !group ? <Skeleton active paragraph={{ rows: 2 }} /> : <>
+              <MonthUsage group={group} />
+              <ReasoningLimits group={group} />
+            </>}
           </Card>
         </Col>
         <Col lg={12} xs={24}>

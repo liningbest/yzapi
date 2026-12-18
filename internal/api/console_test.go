@@ -21,7 +21,7 @@ func consoleRead(t *testing.T, u *model.User, h gin.HandlerFunc, query string) s
 }
 func TestConsolePrivateViews(t *testing.T) {
 	s := auditServer(t)
-	g := model.UserGroup{Name: "team", Enabled: true, TokenQuota: 777777}
+	g := model.UserGroup{Name: "team", Enabled: true, TokenQuota: 777777, MaxReasoningEffort: "high", AllowCodexPersistent: true, PersistentMaxTokens: 777777}
 	if err := s.db.Create(&g).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +40,9 @@ func TestConsolePrivateViews(t *testing.T) {
 			t.Fatal(err)
 		}
 		group := consoleRead(t, u, s.userGroup, "")
+		if !strings.Contains(group, `"codex_persistent":false`) || !strings.Contains(group, `"max_effort":"high"`) || strings.Contains(group, "max_output_tokens") {
+			t.Fatal(group)
+		}
 		logs := consoleRead(t, u, s.userLogs, "q=visible&user_id=1000")
 		usage := consoleRead(t, u, s.userUsage, "")
 		_, note := s.sessionUser(u)["note"]

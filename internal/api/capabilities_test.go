@@ -474,7 +474,11 @@ func TestCapabilityLegacyPatch(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 		account, m, _, err := target.load(s.db, a.ID, false)
-		if err != nil || !slices.Equal(m.ResponsesFeatures, want) || !slices.Contains(enabledCapabilities(account, m), "files") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		enabled, _ := s.capabilityState(account, m)
+		if !slices.Equal(m.ResponsesFeatures, want) || !slices.Contains(enabled, "files") {
 			t.Fatal(m, err)
 		}
 		old := mappingIn{RequestModel: "m"}
@@ -484,8 +488,10 @@ func TestCapabilityLegacyPatch(t *testing.T) {
 	}
 	apply("websocket", true, "+websocket")
 	apply("audio", false, "+websocket", "-audio")
-	apply("websocket", false, "-audio")
-	apply("audio", true)
+	// Returning to a preset value must retain the operator's decision
+	// when a future upstream catalog changes.
+	apply("websocket", false, "-audio", "-websocket")
+	apply("audio", true, "+audio", "-websocket")
 	for _, list := range [][]string{{"+audio", "-audio"}, {"+websocket", "files"}, {"audio", "-files"}, {"-basic"}, {"+bad"}} {
 		m := mappingIn{ResponsesFeatures: list}
 		if m.normalizeFeatures(nil) == "" {

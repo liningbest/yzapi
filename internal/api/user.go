@@ -250,12 +250,23 @@ func (s *Server) userGroup(c *gin.Context) {
 		mgs = append(mgs, gin.H{"id": mg.ID, "name": mg.Name, "type": mg.Type, "models": mg.Models})
 	}
 	um := s.gw.UserMonth(u.ID)
+	// Expose only the current user's effective policy. Model availability
+	// is independently checked by the catalog and again on every call.
+	limits := gin.H{
+		"max_effort":            g.MaxReasoningEffort,
+		"reject":                strings.EqualFold(g.ReasoningEffortAction, "reject"),
+		"codex_persistent":      g.Enabled && g.AllowCodexPersistent && g.PersistentMaxTokens == 0,
+		"background_persistent": g.Enabled && g.AllowPersistent,
+	}
+	if g.Enabled && g.AllowPersistent && g.PersistentMaxTokens > 0 {
+		limits["max_output_tokens"] = g.PersistentMaxTokens
+	}
 	op := s.st.Get().Operation
 	if op.PublicMode {
 		for _, mg := range mgs {
 			delete(mg, "models")
 		}
-		c.JSON(200, gin.H{"personal_only": true, "name": g.Name, "key_max_concurrency": g.KeyMaxConcurrency,
+		c.JSON(200, gin.H{"personal_only": true, "reasoning_limits": limits, "name": g.Name, "key_max_concurrency": g.KeyMaxConcurrency,
 			"user_token_quota": u.TokenQuota, "user_tokens_used_month": um.Tokens,
 			"user_money_quota": s.quotaOut(u.MoneyQuotaMicros), "user_money_used_month": s.costOut(um.BillMicros),
 			"shared_limits": g.TokenQuota > 0 || g.MoneyQuotaMicros > 0,
@@ -266,7 +277,7 @@ func (s *Server) userGroup(c *gin.Context) {
 	gm := s.gw.GroupMonth(g.ID)
 	// Amounts are billed amounts (cost x coefficient) in the display currency; neither
 	// the coefficient nor cost price is shown to users.
-	c.JSON(200, gin.H{"id": g.ID, "name": g.Name, "max_concurrency": g.MaxConcurrency, "key_max_concurrency": g.KeyMaxConcurrency,
+	c.JSON(200, gin.H{"id": g.ID, "name": g.Name, "reasoning_limits": limits, "max_concurrency": g.MaxConcurrency, "key_max_concurrency": g.KeyMaxConcurrency,
 		"token_quota": g.TokenQuota, "tokens_used_month": gm.Tokens,
 		"money_quota": s.quotaOut(g.MoneyQuotaMicros), "money_used_month": s.costOut(gm.BillMicros),
 		"user_token_quota": u.TokenQuota, "user_tokens_used_month": um.Tokens,

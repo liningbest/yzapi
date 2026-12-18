@@ -93,6 +93,7 @@ export const providersApi = {
 export interface CapabilityCheck {
   revision: string;
   enabled: string[];
+  listed?: string[];
   key_count: number;
   latency_ms: number;
   result: { status: 'verified' | 'unknown' | 'unsupported'; reason: string; http?: number; cleanup_failed?: boolean; proof?: string };

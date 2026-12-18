@@ -57,11 +57,12 @@ func (c *recentChecks) verified(k probeScope, count int) bool {
 // different routes into one profile, or expose upstream order/account count.
 type consoleProfile struct {
 	gateway.Reasoning
-	Chat     bool     `json:"chat,omitempty"`
-	ChatOnly bool     `json:"chat_only,omitempty"`
-	Features []string `json:"features"`
-	Verified []string `json:"verified"`
-	Context  int      `json:"context,omitempty"`
+	Chat      bool     `json:"chat,omitempty"`
+	ChatOnly  bool     `json:"chat_only,omitempty"`
+	Features  []string `json:"features"`
+	Automatic []string `json:"automatic,omitempty"`
+	Verified  []string `json:"verified"`
+	Context   int      `json:"context,omitempty"`
 }
 type catalogRate struct {
 	Low      [3]float64 `json:"low"`
@@ -158,21 +159,17 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 			if gateway.NativeModel("gpt-6.3-astra", actual) {
 				profile.Context = 272000
 			}
-			mapping := up.MappingFeatures[name]
+			catalog := up.ResponseCatalog(name)
 			for _, feature := range capabilities {
-				// Legacy passthrough permits unknown options. Only an explicit
-				// opt-in is a capability declaration, even on a signed patch.
-				if up.ResponsesMode == "" && gateway.InheritsResponseFeatures(mapping) && !slices.Contains(mapping, "+"+feature) {
-					continue
-				}
 				if (feature == "files" || feature == "server_video") && (snap.HasEndpoint("/files") || snap.HasAsyncEndpoint("/files")) {
 					continue // native file endpoints are shadowed by a custom route
 				}
-				if feature == "codex_persistent" && !info.Persistent {
+				state := gateway.ResolveResponseFeature(up.ResponsesMode, up.ResponsesFeatures, up.MappingFeatures[name], feature, catalog)
+				if !state.Listed || feature == "codex_persistent" && !info.Persistent {
 					continue
 				}
-				if !gateway.EffectiveResponseFeature(up.ResponsesMode, up.ResponsesFeatures, mapping, feature) {
-					continue
+				if state.Automatic {
+					profile.Automatic = append(profile.Automatic, feature)
 				}
 				profile.Features = append(profile.Features, feature)
 				if s.checks.verified(probeScope{up.ProbeIdentity, name, actual, feature}, len(up.APIKeys)) {
@@ -185,6 +182,7 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 			}
 			key := strings.Join(profile.Features, ",") + "|" + effortKey
 			if prev, exists := profiles[key]; exists {
+				profile.Automatic = slices.DeleteFunc(profile.Automatic, func(f string) bool { return !slices.Contains(prev.Automatic, f) })
 				// Only advertise a check when every indistinguishable route passed it.
 				profile.Verified = slices.DeleteFunc(profile.Verified, func(f string) bool { return !slices.Contains(prev.Verified, f) })
 				if prev.Context != profile.Context {

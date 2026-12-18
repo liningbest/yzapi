@@ -52,6 +52,69 @@ func catalogLevels(raw json.RawMessage) []string {
 	return out
 }
 
+// Only consume positive model-level wire declarations. Generic media,
+// text descriptions and accepting a parameter are not capability evidence.
+func readCatalogFeatures(item json.RawMessage, r *gateway.Reasoning) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(item, &fields) != nil {
+		return
+	}
+	list := func(key string) []string {
+		var values []string
+		if raw := fields[key]; len(raw) <= 16384 && json.Unmarshal(raw, &values) == nil {
+			return values
+		}
+		return nil
+	}
+	declared := list("responses_features")
+	yes := func(key string) bool { return string(fields[key]) == "true" }
+	for _, feature := range capabilities {
+		on := slices.Contains(declared, feature)
+		switch feature {
+		case "codex_persistent":
+			r.Persistent = r.Persistent || on || yes("supports_persistent")
+			continue
+		case "websocket":
+			on = on || yes("prefer_websockets") || yes("supports_websockets")
+		case "audio":
+			on = on || slices.Contains(list("input_modalities"), "audio") || yes("supports_audio_input")
+		case "video":
+			on = on || yes("supports_video_read")
+		case "compact":
+			on = on || yes("supports_compact")
+		case "cache":
+			on = on || yes("supports_prompt_cache_write")
+		case "background":
+			on = on || yes("supports_background")
+		case "storage":
+			on = on || yes("supports_response_storage")
+		case "files":
+			on = on || yes("supports_files")
+		case "server_video":
+			on = on || yes("supports_server_video_read")
+		}
+		if on {
+			r.Features = append(r.Features, feature)
+		}
+	}
+}
+
+// Combine complementary declarations only within this key and exact model.
+// A capability-only row must not erase fixed levels from another endpoint.
+func mergeCatalogEntry(old, next gateway.Reasoning) gateway.Reasoning {
+	if len(next.Levels) == 0 {
+		next.Levels, next.Default = old.Levels, old.Default
+		next.Ultra, next.MultiVersion = old.Ultra, old.MultiVersion
+	}
+	next.Persistent = next.Persistent || old.Persistent
+	for _, f := range old.Features {
+		if !slices.Contains(next.Features, f) {
+			next.Features = append(next.Features, f)
+		}
+	}
+	return next
+}
+
 func parseReasoningCatalog(raw []byte) map[string]gateway.Reasoning {
 	return parseCatalogWithCodexIDs(raw, nil)
 }
@@ -67,23 +130,19 @@ func parseCatalogWithCodexIDs(raw []byte, codexIDs map[string]bool) map[string]g
 		if json.Unmarshal(item, &row) != nil {
 			continue
 		}
-		name := row.Slug
+		// Match model discovery: the provider ID may include a namespace
+		// shared by several catalog entries with the same display slug.
+		name := row.ID
 		if name == "" {
-			name = row.ID
+			name = row.Slug
 		}
 		if name == "" || len(name) > 512 {
 			continue
 		}
 		// Magpie can list bare IDs in /models and declare their levels only
 		// under unprefixed slugs in /codex/models.
-		if codexIDs != nil {
-			id := row.ID
-			if id == "" {
-				id = name
-			}
-			if len(id) <= 512 && strings.HasPrefix(id, "codex/") {
-				codexIDs[id] = true
-			}
+		if codexIDs != nil && strings.HasPrefix(name, "codex/") {
+			codexIDs[name] = true
 		}
 		levels := catalogLevels(row.Levels)
 		if len(levels) == 0 {
@@ -96,18 +155,16 @@ func parseCatalogWithCodexIDs(raw []byte, codexIDs map[string]bool) map[string]g
 			}
 			levels = append(levels, catalogLevels(thinking.Modes)...)
 		}
-		if len(levels) == 0 {
-			continue
-		}
 		r := gateway.NormalizeReasoning(levels, row.Default, row.Multi)
+		readCatalogFeatures(item, &r)
 		if r.Ultra != "" {
 			switch row.Version {
 			case "v1", "v2", "v3":
 				r.MultiVersion = row.Version
 			}
 		}
-		if len(r.Levels) > 0 || r.Persistent {
-			results[name] = r
+		if len(r.Levels) > 0 || r.Persistent || len(r.Features) > 0 {
+			results[name] = mergeCatalogEntry(results[name], r)
 		}
 	}
 	return results
@@ -185,7 +242,7 @@ func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie
 			if path == "/codex/models" && !strings.Contains(id, "/") && codexIDs["codex/"+id] {
 				id = "codex/" + id
 			}
-			rows[id] = entry
+			rows[id] = mergeCatalogEntry(rows[id], entry)
 		}
 	}
 	return rows
@@ -233,6 +290,7 @@ func (s *Server) refreshReasoning(ctx context.Context, up *gateway.Upstream) {
 				row.Ultra, row.MultiVersion = "", ""
 			}
 			row.Persistent = row.Persistent && other.Persistent
+			row.Features = slices.DeleteFunc(row.Features, func(f string) bool { return !slices.Contains(other.Features, f) })
 			// Keep a known empty intersection distinct from a missing catalog.
 			common[actual] = row
 		}

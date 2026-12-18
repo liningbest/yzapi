@@ -306,7 +306,7 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 支持模型发现的 OpenAI Chat 和 Responses 文本账号会在后台读取上游 `GET /models` 和 `GET /models?client_version=0.177.1`，合并普通和 Codex 目录。Magpie 还会查询 `GET /codex/models`，匹配 `codex/` 前缀。多 Key 账号取共同声明的档位。保存配置后会唤醒刷新。成功获取的目录（含无档位的空结果）缓存 3 小时，失败后 15 分钟重试，旧结果最长保留 6 小时。推理请求不等待刷新。自定义 JSON、异步任务、图片与向量接口不参与。
 
-`POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号使用已缓存的交集。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version` 和 `persistent`。目录是上游声明，未执行生成测试。
+`POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位或能力声明时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号使用已缓存的交集。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version`、`persistent` 和 `responses_features`。目录是上游声明，未执行生成测试。
 
 管理员可以在账号编辑或快捷映射中单独覆盖 `mappings[].reasoning_levels`。
 
@@ -317,9 +317,9 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 模型广场按匿名路由分别显示档位。在线体验按所选协议提供选项。`GET /v1/models` 及 `GET /v1/models/:id` 在有档位时返回 `reasoning_levels` 和 `default_reasoning_level`。带 `client_version` 时另附 Codex 的 `models` 目录，保留原有 `data`。
 
 - **Ultra** 需要至少一个固定档位。网关将 `ultra` 解析为该映射的 `multi_agent_reasoning_effort`，没有可用指定值时取已选最高档。在线体验和 API 只调用一次模型，多智能体编排由 Codex 完成。
-- **Codex Persistent** 使用独立的映射能力 `codex_persistent` 和用户组授权。上游目录声明不会自动打开权限。客户端负责计时和持续执行，体验页只测试请求参数。官方后台持续推理仍使用 `clock` 和 `deadline`，不指定固定档位。
+- **Codex Persistent** 使用独立的映射能力 `codex_persistent` 和用户组授权。目录声明可自动启用映射，用户组权限仍需管理员授予。客户端负责计时和持续执行，体验页只测试请求参数。官方后台持续推理仍使用 `clock` 和 `deadline`，不指定固定档位。
 
-在「推理强度」中展开查看 Codex Persistent 的两项状态。「上游已声明支持」表示模型目录列出了该模式，「映射已启用」表示当前映射允许转发。请在「模型能力」中设置 `codex_persistent`，不要把 `persistent` 写入 `reasoning_levels`。若只有预设启用、目录未声明，请先验证上游支持，再在映射中显式开启，用户目录才会展示。仍需用户组授权，并将持续推理单次输出上限设为 0。
+在「推理强度」中展开查看 Codex Persistent 的两项状态。「上游已声明支持」表示模型目录列出了该模式，「映射已启用」表示当前映射允许转发。所有密钥共同声明支持时，继承预设的映射会显示「自动启用」。可在「模型能力」中手动关闭 `codex_persistent`，不要把 `persistent` 写入 `reasoning_levels`。若只有预设启用、目录未声明，请先验证上游支持，再在映射中显式开启，用户目录才会展示。仍需用户组授权，并将持续推理单次输出上限设为 0。
 
 普通 Chat 和非订阅 Responses 可以使用 `disabled` 关闭思考。订阅型 Responses 将其视作 Codex Persistent 的传输值，仍检查权限。历史 `configuration_update` 只能调整固定档位，不能启用持续推理。
 
@@ -331,16 +331,18 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 | `responses_mode` | 默认能力与范围 |
 | --- | --- |
-| 省略或 `legacy` | 旧账号沿用原有 HTTP 路由。默认不作为 WebSocket 或 Codex Persistent 上游。更新旧账号时省略模式保留已有配置，显式传 `legacy` 可切回兼容模式。 |
+| 省略或 `legacy` | 旧账号沿用原有 HTTP 路由。未收到目录声明且未手动启用时不提供 WebSocket 或 Codex Persistent。更新旧账号时省略模式保留已有配置，显式传 `legacy` 可切回兼容模式。 |
 | `openai` | 官方 API 通道。可选文件、后台、存储、缓存写入、压缩、音频、视频和 WebSocket。只勾选实际可用的能力。 |
-| `magpie` / `cpa` | 默认启用 WebSocket、压缩、音频和 Codex Persistent。其他能力需在映射中单独启用。未开启存储时普通同步请求不写任务表。 |
-| `custom` | 其他上游。默认仅基础 Responses，可在映射中勾选已验证的通用能力。 |
+| `magpie` / `cpa` | 默认启用 WebSocket、压缩、音频和 Codex Persistent。其他能力跟随目录声明或手动设置。未开启存储时普通同步请求不写任务表。 |
+| `custom` | 其他上游。没有目录声明或手动设置时仅提供基础 Responses。 |
 
-所有预设均可使用相同的模型能力和专项检测。展开「模型映射 → 模型能力」，勾选「单独配置此映射」。切换预设保留自定义映射，未自定义的映射跟随预设。升级时无需重新配置账号。若要移除旧账号级覆盖，在账号编辑页勾选「清除旧账号能力设置，恢复当前预设」并保存。已单独配置的映射不变。
+所有预设均可使用相同的模型能力和专项检测。展开「模型映射 → 模型能力」，每项可选自动、手动开启或手动关闭。勾选「单独配置此映射」可固定完整清单。切换预设保留自定义映射。升级时无需重新配置账号。若要移除旧账号级覆盖，在账号编辑页勾选「清除旧账号能力设置，恢复当前预设」并保存。已单独配置的映射不变。
 
-- 管理 API 的 `mappings[].responses_features` 支持完整白名单和增量设置。普通名称列表表示完整白名单。增量设置如 `["+websocket","-video"]` 只修改这两项，其他项继续继承。两种格式不能混用，增量设置只用于映射。`["basic"]` 仅保留基础请求，`[]` 恢复继承。更新同名映射时省略该字段会保留原值。未覆盖的映射和透传模型沿用旧账号的 `responses_features`，账号也未配置时使用预设默认值。
-- 可选项为 `websocket`、`compact`、`audio`、`video`、`server_video`、`storage`、`files`、`cache`、`background` 和 `codex_persistent`。原有 `video` 保留原生视频工具的转发逻辑。`server_video` 只在具体映射上显式启用，兼容旧名 `cpa_video`。二者可同时勾选。
-- 例如 Magpie 和 CPA 都映射 `gpt-6.3-astra`，Magpie 优先级数字更小。Magpie 没有文件上传或视频暂存能力，仅在 CPA 该映射设置 `["websocket","compact","audio","codex_persistent","server_video"]` 时，MP4 上传选 CPA。两边都启用时，按原有优先级、权重和会话规则在符合条件的账号中选择。普通请求继续使用原有策略。模型组先展开候选模型，再按各自映射检查能力和资源归属。没有可用候选时返回 `503 no_available_upstream`。
+- 仅对支持 Responses 的文本模型映射自动启用能力。手动增减项优先，其次沿用已有完整清单，否则按同一上游模型在所有密钥的共同声明启用，其余能力沿用预设。目录刷新不会改写数据库、发起生成测试或修改用户组授权。兼容模式允许透传的选项不会因此出现在模型广场。已绑定的文件和任务仍通过原账号和密钥处理。
+- 模型目录可用 `responses_features` 数组声明下列能力。也识别 `supports_websockets` 或 `prefer_websockets`、`supports_compact`、`supports_audio_input`、`supports_video_read`、`supports_server_video_read`、`supports_response_storage`、`supports_files`、`supports_prompt_cache_write`、`supports_background`、`supports_persistent` 的布尔真值。输入模态中的 `audio` 和推理档位中的 `persistent` 也有效。视频输入或客户端视频工具不会自动开启服务端读帧。用户目录的 `profiles[].automatic` 仅返回已授权的自动能力，`verified` 表示近期通过专项验证。
+- 管理 API 的 `mappings[].responses_features` 支持完整白名单和增量设置。普通名称列表表示完整白名单。增量设置如 `["+websocket","-video"]` 只修改这两项，其他项继续继承。两种格式不能混用，增量设置只用于映射。`["basic"]` 仅保留基础请求，`[]` 恢复继承。更新同名映射时省略该字段会保留原值。未覆盖的映射和透传模型沿用旧账号的 `responses_features`，账号也未配置时，映射自动跟随目录和预设，透传名称沿用预设。
+- 可选项为 `websocket`、`compact`、`audio`、`video`、`server_video`、`storage`、`files`、`cache`、`background` 和 `codex_persistent`。原有 `video` 保留原生视频工具的转发逻辑。`server_video` 仅适用于具体映射，兼容旧名 `cpa_video`。二者可同时勾选。
+- 例如 Magpie 和 CPA 都映射 `gpt-6.3-astra`，Magpie 优先级数字更小。Magpie 没有文件上传或视频暂存能力，CPA 该映射自动启用服务端读帧或手动设置 `["+server_video"]` 时，MP4 上传选 CPA。两边都启用时，按原有优先级、权重和会话规则在符合条件的账号中选择。普通请求继续使用原有策略。模型组先展开候选模型，再按各自映射检查能力和资源归属。没有可用候选时返回 `503 no_available_upstream`。
 
 - Codex 持续推理由用户组 `allow_codex_persistent` 独立授权，默认关闭。请求时使用 `reasoning.effort="persistent"`，在混合账号池中明确选择支持该能力的订阅通道。网关选路后将其转换为 `"disabled"`。禁用后台模式，不能混用官方持续推理字段。若配置了非零 `persistent_max_tokens`，订阅代理无法保证执行限额，网关会拒绝此次请求。
 - `GET /v1/codex/models` 和 `GET /backend-api/codex/models` 返回按组和 Key 过滤的显式模型映射、推理档位及输入能力。两个目录入口使用相同的跨域策略。按账号优先级选择能力，允许 Codex 持续推理且未设置输出上限时，优先选首个支持该能力的账号。目录综合网关配置和上游声明，不能证明某个订阅实际有权使用。模型组和仅透传的名称不会列入。
@@ -365,9 +367,9 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 | 音频与文件 | 识别随机五位语音数字。文件需通过上传、元数据查询、下载比对及模型读取随机文本。若上游明确禁止下载 `user_data` 原件，模型读取成功会单独标注下载受限，不默认勾选 |
 | 视频 | 客户端工具发送视频引用，检查读帧调用的 `video_id` 是否一致，无法证明画面理解。服务端视频要求完成读帧且颜色顺序正确 |
 | 缓存写入与后台任务 | 检查 30 分钟写入明细和重复请求的缓存命中。后台任务需从排队或执行中轮询至完成并匹配内容 |
-| Codex 持续推理 | 仅接受参数仍为「无法确认」，需实测后手动设置 |
+| Codex 持续推理 | 仅接受参数仍为「无法确认」，可另行实测。目录声明与检测结论独立展示 |
 
-只有全部 Key 验证通过且没有已知限制的新增能力才默认勾选。全部明确拒绝的能力可手动勾选关闭。超时、限流、缺少证据或各 Key 结论不一致时保留现状。兼容模式下原本继承的映射仅记录确认的增减项，保留原协议转换和 Codex 目录行为。已有增量设置继续按增量更新。其他映射应用后使用独立配置，其余能力按当前生效值保留。只检测或关闭窗口不会改配置。原「专项检测」仍可用于单项快速检查，结果不会用于一键应用。
+只有全部 Key 验证通过且没有已知限制的新增能力才默认勾选。全部明确拒绝的能力可手动勾选关闭。超时、限流、缺少证据或各 Key 结论不一致时保留现状。自动模式仅记录确认的增减项。已有完整清单继续按清单处理。手动关闭的能力不会自动勾选。只检测或关闭窗口不会改配置。原「专项检测」仍可用于单项快速检查，结果不会用于一键应用。
 
 - `POST /api/admin/accounts/:id/test-capability` 发送 `{mapping_id,kind,key_index,revision}`，`kind` 为 `function` 或上述 10 个能力名之一，Key 序号从 0 开始。首次不传 `revision`，后续沿用返回值。响应包含 `revision`、`enabled`、`key_count`、`latency_ms` 及 `result`。状态为 `verified`、`unsupported` 或 `unknown`，尚未检测的项目在界面标为未检测。
 - `PATCH /api/admin/accounts/:id/mapping-capabilities` 发送 `{mapping_id,revision,changes,proofs}`。`changes` 按能力名指定布尔值，`proofs` 按能力名提供所有 Key 的 `result.proof` 数组，顺序与 Key 序号一致。结果有效期 1 小时，账号或映射变化、结果缺失或过期返回 409，需要重新检测。手动配置仍可使用已有的映射编辑接口。

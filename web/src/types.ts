@@ -170,6 +170,7 @@ export interface RoutableModel {
 
 // ---------- Accounts ----------
 export interface ReasoningInfo {
+  responses_features?: string[];
   levels?: string[];
   default?: string;
   ultra_effort?: string;
@@ -1126,6 +1127,7 @@ export interface BalanceEntry {
 }
 
 export interface ModelProfile extends ReasoningInfo {
+  automatic?: string[];
   chat?: boolean;
   chat_only?: boolean;
   features: string[];
@@ -1214,6 +1216,13 @@ export interface UserLogParams extends PageParams, RangeParams {
 }
 
 export interface MyGroup {
+  reasoning_limits?: {
+    max_effort: string;
+    reject: boolean;
+    codex_persistent: boolean;
+    background_persistent: boolean;
+    max_output_tokens?: number;
+  };
   personal_only?: boolean;
   shared_limits?: boolean;
   window_5h?: number;

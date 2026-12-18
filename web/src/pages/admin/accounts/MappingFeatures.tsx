@@ -1,4 +1,5 @@
-import { Checkbox, Typography } from 'antd';
+import type { ReasoningInfo } from '@/types';
+import { Checkbox, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 
 export const featureOptions = [
@@ -19,52 +20,86 @@ export function inheritsFeatures(value?: string[]) {
 }
 
 export interface FeatureSettings {
+  discovered?: ReasoningInfo;
   mode?: string;
   inherited?: string[];
   value?: string[];
 }
 
-export function resolveFeatures({ mode, inherited, value }: FeatureSettings) {
-  const override = Boolean(value?.length);
-  const preset = inherited?.length ? inherited : defaults(mode);
-  const patch = override && inheritsFeatures(value);
-  const base = [...new Set(preset.filter(f => f !== 'basic').map(f => f === 'cpa_video' ? 'server_video' : f))];
-  const selected = patch ? featureOptions.filter(f =>
-    value!.includes('+' + f) || (base.includes(f) && !value!.includes('-' + f))
-  ) : [...new Set((override ? value! : preset)
-    .filter(f => f !== 'basic')
-    .map(f => f === 'cpa_video' ? 'server_video' : f))];
-  return { override, patch, base, selected };
+// Same precedence as gateway.ResolveResponseFeature. The saved value only
+// contains operator choices. Catalog refreshes never become form edits.
+export function resolveFeatures({ mode, inherited, value, discovered }: FeatureSettings) {
+  const full = !inheritsFeatures(value);
+  const account = mode && mode !== 'legacy' && inherited?.length ? inherited : undefined;
+  const preset = account ?? defaults(mode);
+  const declared = featureOptions.filter(f => f === 'codex_persistent'
+    ? discovered?.persistent : discovered?.responses_features?.includes(f));
+  const automatic = account || full ? [] : declared.filter(f =>
+    !value?.includes('+' + f) && !value?.includes('-' + f));
+  const selected = featureOptions.filter(f => {
+    if (full) return value?.includes(f) || (f === 'server_video' && value?.includes('cpa_video'));
+    if (value?.includes('-' + f)) return false;
+    return value?.includes('+' + f) || automatic.includes(f) || preset.includes(f);
+  });
+  return { full, declared, automatic, selected, preset };
 }
 
 interface Props extends FeatureSettings {
   onChange?: (features: string[]) => void;
 }
 
-export default function MappingFeatures({ mode, inherited, value, onChange }: Props) {
+export default function MappingFeatures({ onChange, ...settings }: Props) {
   const { t } = useTranslation('common');
-  const { override, patch, base, selected } = resolveFeatures({ mode, inherited, value });
+  const { value, mode, inherited } = settings;
+  const legacy = !mode || mode === 'legacy';
+  const { full, declared, automatic, selected, preset } = resolveFeatures(settings);
   const label = (f: string) => t(`adminExt.cap_${f}`);
   const summary = selected.length ? selected.map(label).join(' · ') : t('adminExt.basicOnly');
-  const source = patch ? t('capCheck.partial') : override ? t('adminExt.mappingCustom') : inherited?.length ? t('adminExt.oldDefault') : t('adminExt.modeDefault');
+  const source = full ? 'adminExt.mappingCustom' : value?.length ? 'capCheck.partial'
+    : inherited?.length ? 'adminExt.oldDefault' : 'adminExt.modeDefault';
+  const change = (feature: string, sign: string) => {
+    const next = (value ?? []).filter(f => f.slice(1) !== feature);
+    if (sign) next.push(sign + feature);
+    onChange?.(next);
+  };
   return (
     <details style={{ fontSize: 12, lineHeight: 1.65, overflowWrap: 'anywhere' }}>
-      <summary style={{ cursor: 'pointer', color: override ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
-        {t('adminExt.features')} · {source}{override && ' · ' + summary}
+      <summary style={{ cursor: 'pointer', color: value?.length ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
+        {t('adminExt.features')} · {t(source)}
+        {!!automatic.length && ' · ' + t('reason.automatic') + ' ' + automatic.map(label).join(' / ')}
+        {full && ' · ' + summary}
       </summary>
       <div style={{ padding: '6px 0', display: 'grid', gap: 6 }}>
-        {onChange && <Checkbox checked={override} onChange={e => onChange(e.target.checked ? ['basic', ...selected] : [])}>
-          {t('adminExt.overrideMapping')}
+        {onChange && <Checkbox checked={full} onChange={e => onChange(e.target.checked ? ['basic', ...selected] : [])}>
+          {t('adminExt.overrideMapping')} · {t('reason.freeze')}
         </Checkbox>}
-        {override && onChange ? <>
+        {full && onChange ? <>
           <Checkbox.Group value={selected} style={{ display: 'flex', gap: '4px 10px' }}
             options={featureOptions.map(f => ({ value: f, label: label(f) }))}
-            onChange={next => onChange(patch
-              ? featureOptions.filter(f => next.includes(f) !== base.includes(f)).map(f => (next.includes(f) ? '+' : '-') + f)
-              : ['basic', ...next])} />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t(patch ? 'capCheck.patchHint' : 'adminExt.featureHint')}</Typography.Text>
-        </> : !override && <span>{summary}</span>}
-        {((override && onChange) || selected.includes('server_video')) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.serverVideoHint')}</Typography.Text>}
+            onChange={next => onChange(['basic', ...next])} />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.full')}</Typography.Text>
+        </> : !full && onChange ? <>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.autoHint')}</Typography.Text>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 268px), 1fr))', gap: '6px 18px' }}>
+            {featureOptions.map(f => {
+              const sign = value?.includes('+' + f) ? '+' : value?.includes('-' + f) ? '-' : '';
+              const fallback = (legacy || !inherited?.length) && declared.includes(f) ? t('reason.automatic')
+                : t('reason.auto') + ' · ' + t(!preset.includes(f) ? 'reason.defaultOff' :
+                  legacy || (f === 'codex_persistent' && !inherited?.length) ? 'reason.passthrough' : 'reason.defaultOn');
+              return <label key={f} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                <span style={{ flex: '1 1 105px' }}>{label(f)}</span>
+                <select aria-label={label(f)} value={sign} onChange={e => change(f, e.target.value)}
+                  style={{ maxWidth: '100%', padding: '4px 6px', fontSize: 12, color: 'var(--yz-text)', background: 'var(--yz-bg)', borderRadius: 5, border: '1px solid var(--yz-border)' }}>
+                  <option value="">{fallback}</option>
+                  <option value="+">{t('reason.forceOn')}</option>
+                  <option value="-">{t('reason.forceOff')}</option>
+                </select>
+              </label>;
+            })}
+          </div>
+        </> : <span>{summary}</span>}
+        {!!declared.length && <div><Tag color="blue">{t('reason.reported')}</Tag>{declared.map(label).join(' · ')}</div>}
+        {(onChange || selected.includes('server_video')) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.serverVideoHint')}</Typography.Text>}
       </div>
     </details>
   );

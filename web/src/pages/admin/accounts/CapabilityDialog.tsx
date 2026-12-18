@@ -20,6 +20,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
   const [results, setResults] = useState<Record<string, Result[]>>({});
   const [revision, setRevision] = useState('');
   const [enabled, setEnabled] = useState<string[]>([]);
+  const [listed, setListed] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [current, setCurrent] = useState('');
   const [error, setError] = useState('');
@@ -27,7 +28,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
   useEffect(() => () => controller.current?.abort(), []);
 
   const count = Math.max(1, account.key_count ?? 1);
-  const patch = inheritsFeatures(mapping.responses_features) && (!account.responses_mode || !!mapping.responses_features?.length);
+  const patch = inheritsFeatures(mapping.responses_features) && (!account.responses_mode || !account.responses_features?.length || !!mapping.responses_features?.length);
   const running = phase === 'running';
   const saving = phase === 'saving';
   const label = (kind: string) => kind === 'function' ? 'Responses' : t(`adminExt.cap_${kind}`);
@@ -35,7 +36,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
     const list = results[kind] ?? [];
     const active = enabled.includes(kind);
     const status = list.length < count ? 'pending' : list.every(x => x.status === list[0].status) ? list[0].status : 'unknown';
-    const change = kind === 'function' || list.some(x => !x.proof) ? undefined : status === 'verified' && !active ? true :
+    const change = kind === 'function' || list.some(x => !x.proof) ? undefined : status === 'verified' && (!active || !listed.includes(kind)) ? true :
       status === 'unsupported' && active ? false : undefined;
     return { kind, results: list, active, status, change };
   });
@@ -50,6 +51,8 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
     controller.current = ac;
     setPhase('running');
     setResults({});
+    setEnabled([]);
+    setListed([]);
     setRevision('');
     setError('');
     setSelected([]);
@@ -70,6 +73,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
             rev = check.revision;
             setRevision(rev);
             setEnabled(check.enabled);
+            setListed(check.listed ?? check.enabled);
             list.push(check.result);
           } catch (e) {
             if (ac.signal.aborted) return;
@@ -79,7 +83,10 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
           }
           setResults(prev => ({ ...prev, [kind]: [...list] }));
         }
-        if (list.every(item => item.status === 'verified' && item.reason !== 'downloadRestricted')) setSelected(prev => [...prev, kind]);
+        // A positive probe must not preselect a change to an operator's deny.
+        const manual = !inheritsFeatures(mapping.responses_features) || !!account.responses_features?.length ||
+          mapping.responses_features?.includes('-' + kind);
+        if (!manual && list.every(item => item.status === 'verified' && item.reason !== 'downloadRestricted')) setSelected(prev => [...prev, kind]);
       }
       setPhase('done');
     } catch (e) {
@@ -109,6 +116,8 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
       }
     }
     void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
+    void qc.invalidateQueries({ queryKey: ['admin', 'account', account.id] });
+    void qc.invalidateQueries({ queryKey: ['user', 'models'] });
     void qc.invalidateQueries({ queryKey: ['admin', 'models'] });
     onClose();
   };
@@ -162,7 +171,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
               if (r.change === undefined || phase === 'error') return t(r.active ? 'capCheck.keepOn' : 'capCheck.keepOff');
               return <Checkbox checked={selected.includes(r.kind)} disabled={phase !== 'done'}
                 onChange={e => setSelected(prev => e.target.checked ? [...prev, r.kind] : prev.filter(k => k !== r.kind))}>
-                {t(r.change ? 'capCheck.enable' : 'capCheck.disable')}
+                {t(r.change ? r.active ? 'capCheck.list' : 'capCheck.enable' : 'capCheck.disable')}
               </Checkbox>;
             } },
           ]} />}

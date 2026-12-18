@@ -30,10 +30,14 @@ func (u *Upstream) uploadRoute(name string, info uploadInfo) (uploadRoute, *Gate
 	if !u.HasProtocol(model.ProtoOpenAIResponses) {
 		return noUpload, nil
 	}
-	if u.feature(name, "files") {
+	files := u.ResponseFeature(name, "files")
+	staged := info.mp4 && u.feature(name, ServerVideoFeature)
+	// Legacy passthrough permits Files without promising full support.
+	// Prefer declared staging only for eligible clips in that case.
+	if files.Enabled && (files.Listed || !staged || !info.ftyp || info.hasExpiry || info.size > 32<<20) {
 		return fullFiles, nil
 	}
-	if !info.mp4 || !u.feature(name, ServerVideoFeature) {
+	if !staged {
 		return noUpload, nil
 	}
 	if info.size > 32<<20 {

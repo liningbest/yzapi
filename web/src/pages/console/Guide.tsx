@@ -37,7 +37,7 @@ export default function Guide() {
   const chosen = model || (textModels.includes(requested) ? requested : textModels[0]) || 'gpt-5.5';
   const selected = models.data?.models.find(m => m.name === chosen && m.type === 'text');
   const initial = params.get('tab') || '';
-  const [tab, setTab] = useState<ClientKey>(['responses','images','custom','embedding','sdk','gemini-cli'].includes(initial) ? initial as ClientKey : 'claude-code');
+  const [tab, setTab] = useState<ClientKey>(['responses','images','custom','embedding','sdk','gemini-cli','codex','opencode','cline'].includes(initial) ? initial as ClientKey : 'claude-code');
 
   const copy = (text: string) =>
     void import('@/utils/clipboard')

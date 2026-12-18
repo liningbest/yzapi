@@ -49,6 +49,7 @@ export default function ModelCard({ model }: Props) {
 
   const { rates, profiles = [] } = model;
   const query = '?model=' + encodeURIComponent(model.name);
+  const preferResponses = profiles.some(p => !p.chat_only && p.automatic?.length);
   const canChat = !model.protocols || model.protocols.includes('openai-completions');
   const responses = model.protocols?.includes('openai-responses');
   const tab = model.type === 'custom' ? 'custom' : model.type === 'image' ? 'images' : model.type === 'embedding' ? 'embedding' :
@@ -121,20 +122,20 @@ export default function ModelCard({ model }: Props) {
             {p.ultra_effort && <Tag color="purple" style={{ margin: 0 }}>Ultra · {p.ultra_effort}</Tag>}
             {hasCodexPersistent(p) && (
               <Tag color={p.verified.includes('codex_persistent') ? 'green' : 'blue'} style={{ margin: 0, whiteSpace: 'normal' }}>
-                {p.verified.includes('codex_persistent') && '✓ '}Codex Persistent{p.chat && ' · Responses'}
+                {p.verified.includes('codex_persistent') && '✓ '}Codex Persistent{p.automatic?.includes('codex_persistent') && ' · ' + t('common:reason.auto')}{p.chat && ' · Responses'}
               </Tag>
             )}
           </Space>
         )}
         <Space size={[4, 4]} wrap>
-          {p.features.filter(f => f !== 'codex_persistent').map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0 }}>
-            {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}
+          {p.features.filter(f => f !== 'codex_persistent').map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0, whiteSpace: 'normal' }}>
+            {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}{p.automatic?.includes(f) && ' · ' + t('common:reason.auto')}
           </Tag>)}
           {model.persistent && p.features.includes('background') && <Tag color="blue">{t('common:portal.persistent')}</Tag>}
         </Space>
       </div>)}
       <Space style={{ marginTop: 10 }} size={18}>
-        {model.type === 'text' && (canChat || responses) && <Link to={'/console/playground' + query}>{t('common:nav.playground')}</Link>}
+        {model.type === 'text' && (canChat || responses) && <Link to={'/console/playground' + query + (preferResponses ? '&protocol=responses' : '')}>{t('common:nav.playground')}</Link>}
         <Link to={'/console/guide' + query + '&tab=' + tab}>{t('common:nav.guide')}</Link>
       </Space>
     </Card>

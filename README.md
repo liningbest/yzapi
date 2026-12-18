@@ -135,11 +135,13 @@ With prepaid billing enabled, review your available balance, redemptions and set
 
 Map one model name to multiple accounts. For example, map `gpt-6.3-astra` to both Magpie and CPA and give Magpie higher priority. Ordinary chat goes to Magpie when healthy. If Magpie has no file upload capability and the CPA mapping has verified server video support enabled, eligible MP4 uploads for this model go to CPA. Requests referencing that file stay on the original account and key.
 
+**All ten Responses capabilities follow model catalogs by default.** A mapping automatically enables capabilities declared by every key on the account. Other capabilities follow the preset. Existing allowlists and manual choices take priority. The model catalog distinguishes automatic declarations from recent successful probes (✓). Codex Persistent still requires group permission and a persistent output limit of zero.
+
 In **Accounts**, click the model count and select **Check and configure** on a saved Responses text mapping. Review the evidence for each key and confirm the changes you want to apply. You can also run individual probes. Checks may incur provider charges. Model groups retain their configured order.
 
 [![One mapping with custom capabilities and one inheriting the preset](docs/screenshots/mapping-en.png)](docs/screenshots/mapping-en.png)
 
-**Server video reading is off by default.** Restricted staging accepts one MP4 up to 32 MiB and a non-streaming request with a single tool. Keep Files enabled for providers with full Files support. Full Files takes precedence when both options are enabled on the same mapping. See [native Responses](docs/api.en.md#gpt-63-astra-and-native-responses) and [server video setup](docs/api.en.md#server-video-reading).
+**Server video reading** requires an explicit upstream declaration or manual activation. Restricted staging accepts one MP4 up to 32 MiB and a non-streaming request with a single tool. Keep Files enabled for providers with full Files support. Full Files takes precedence when both options are enabled on the same mapping. See [native Responses](docs/api.en.md#gpt-63-astra-and-native-responses) and [server video setup](docs/api.en.md#server-video-reading).
 
 ## Coding tools
 

@@ -12,9 +12,9 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
     'model = ' + JSON.stringify(model.name),
     'headers = {"Authorization": "Bearer " + os.environ["YZAPI_API_KEY"]}',
   ];
-  const post = (body: string) => [
+  const post = (body: string, endpoint = '/responses') => [
     'body = {"model": model, ' + body + '}',
-    'r = requests.post(base + "/responses", headers=headers, json=body)',
+    'r = requests.post(base + "' + endpoint + '", headers=headers, json=body)',
     'r.raise_for_status()',
     'print(r.json())',
   ];
@@ -59,6 +59,35 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
   if (routes?.some(hasCodexPersistent)) blocks.push({ title: 'Codex Persistent', code: [
     '# ' + label('codexPersistentGuide'),
     ...setup, ...post('"input":"Review this design", "reasoning":{"effort":"persistent"}'),
+  ].join('\n') });
+  if (supports('audio')) blocks.push({ title: 'Python · input_audio', code: [
+    ...setup, 'import base64',
+    'with open("clip.wav", "rb") as f:',
+    '    audio = "data:audio/wav;base64," + base64.b64encode(f.read()).decode("ascii")',
+    ...post('"input":[{"role":"user","content":[{"type":"input_audio","audio_url":audio},' +
+      '{"type":"input_text","text":"Transcribe this recording."}]}]'),
+  ].join('\n') });
+  if (supports('video')) blocks.push({ title: label('clientRead'), code: [
+    ...setup, '# ' + label('clientFrames'),
+    ...post('"tools":[{"type":"video_read","execution":"client"}], ' +
+      '"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_1"},' +
+      '{"type":"input_text","text":"Request frames from the first second."}]}]'),
+  ].join('\n') });
+  if (supports('compact')) blocks.push({ title: 'Python · /responses/compact', code: [
+    ...setup, ...post('"input":[{"role":"user","content":"Pick a color."},' +
+      '{"role":"assistant","content":"Blue."}]', '/responses/compact'),
+  ].join('\n') });
+  if (supports('cache')) blocks.push({ title: 'Python · prompt_cache_options', code: [
+    ...setup, ...post('"prompt_cache_options":{"ttl":"30m"}, "input":"Summarize this document: ..."'),
+  ].join('\n') });
+  if (supports('storage')) blocks.push({ title: 'Python · previous_response_id', code: [
+    ...setup, 'from urllib.parse import quote',
+    ...post('"store":True, "input":"Remember the color blue."'),
+    'rid = r.json()["id"]',
+    'try:',
+    ...post('"previous_response_id":rid, "store":False, "input":"What color did I mention?"').map(line => '    ' + line),
+    'finally:',
+    '    requests.delete(base + "/responses/" + quote(rid, safe=""), headers=headers).raise_for_status()',
   ].join('\n') });
   if (supports('background')) {
     const extra = model.persistent ? ', "tools":[{"type":"clock"}], "reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}, "max_output_tokens":' + Math.min(4096,model.persistent_max_tokens || 4096) : '';

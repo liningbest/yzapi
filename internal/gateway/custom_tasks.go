@@ -22,6 +22,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1180,6 +1181,23 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 	task.BillingState = model.TaskBillingBilled
 }
 
+// Sync bindings are inserted as billed without a separate settlement log.
+// Background jobs retain their bill request ID even after settlement. A failed
+// or canceled job without usage can leave the same row as a sync response.
+func responseBindingBlocked(t *model.CustomTask, features []string) bool {
+	storageOff := slices.Contains(features, "-storage")
+	backgroundOff := slices.Contains(features, "-background")
+	switch {
+	case t.BillRequestID != "" || t.PollAttempts > 0 || t.NextPollAt != nil ||
+		t.BillingState == model.TaskBillingPending || t.BillingState == model.TaskBillingPendingLog || t.BillingState == model.TaskBillingAbandoned:
+		return backgroundOff
+	case t.BillingState == model.TaskBillingBilled && !isFailureTerminalStatus(t.Status):
+		return storageOff
+	default:
+		return storageOff && backgroundOff
+	}
+}
+
 func supportsTask(up *Upstream, t *model.CustomTask) bool {
 	if !t.Native {
 		return up.HasProtocol(model.ProtoCustomJSON) && up.AsyncEndpoints[t.Endpoint]
@@ -1191,7 +1209,18 @@ func supportsTask(up *Upstream, t *model.CustomTask) bool {
 	// Staged videos support metadata and cleanup even after disabling new
 	// uploads. The original account, credential and protocol still must match.
 	if t.Endpoint == filesPath && !t.ServerVideo && !up.feature(name, "files") || t.Endpoint == responsesPath && !up.feature(name, "storage") && !up.feature(name, "background") {
-		return false
+		// A previously bound resource outlives its catalog cache (including
+		// a restart). Allow follow-up on the same inherited mapping only.
+		// Explicit restrictions still take precedence over the binding.
+		features := up.MappingFeatures[name]
+		if _, mapped := up.Mappings[name]; !mapped || up.Type != model.TypeText || up.HasProtocol(model.ProtoCustomJSON) ||
+			up.mapModel(name) != t.UpstreamModel || !InheritsResponseFeatures(features) || len(up.ResponsesFeatures) != 0 {
+			return false
+		}
+		if t.Endpoint == filesPath && slices.Contains(features, "-files") ||
+			t.Endpoint == responsesPath && responseBindingBlocked(t, features) {
+			return false
+		}
 	}
 	_, _, _, found := up.nativeKey(t)
 	return found && up.HasProtocol(model.ProtoOpenAIResponses)

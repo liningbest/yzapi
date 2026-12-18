@@ -158,6 +158,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     reasoning?: Record<string, ReasoningInfo>;
     status?: Record<string, ActivationStatus>;
   } | null>(null);
+  const catalogRevision = useRef(0);
+  const [catalogChanged, setCatalogChanged] = useState(false);
   const prevDefault = useRef('');
   // What the last chosen preset filled in, so switching presets replaces untouched
   // prefills (as base_url does) instead of keeping the previous preset's values.
@@ -178,15 +180,20 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     queryFn: () => accountsApi.get(id as number),
     enabled: open && isEdit,
   });
+  const extraKeys = Form.useWatch('extra_api_keys_text', form);
+  const pendingKeys = clearExtraKeys || !!extraKeys?.trim();
+  const catalog = pendingKeys ? undefined : discovered ? discovered.reasoning : catalogChanged ? undefined : detail.data?.discovered_reasoning;
   const inherited = !clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode
     ? detail.data?.responses_features : undefined;
 
   useEffect(() => {
+    catalogRevision.current++;
     if (open) {
       prevPrefill.current = { sync: [], async: [], maps: '' };
       setDiscovered(null);
+      setCatalogChanged(false);
     }
-  }, [open]);
+  }, [open, id]);
 
   useEffect(() => {
     if (!open || !detail.data) return;
@@ -229,7 +236,10 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   };
 
   const onValuesChange = (changed: Partial<FormValues>) => {
-    if ('provider' in changed || 'account_type' in changed || 'base_url' in changed) {
+    if (['provider', 'account_type', 'base_url', 'proxy_url', 'api_key', 'extra_api_keys_text',
+      'clear_extra_api_keys', 'responses_mode', 'protocols', 'type'].some(k => k in changed)) {
+      catalogRevision.current++;
+      setCatalogChanged(true);
       setDiscovered(null);
     }
     if ('provider' in changed) {
@@ -293,6 +303,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   // ---------- mutations ----------
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
+    void qc.invalidateQueries({ queryKey: ['user', 'models'] });
     if (isEdit) void qc.invalidateQueries({ queryKey: ['admin', 'account', id] });
   };
 
@@ -334,10 +345,14 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
   const discoverMut = useMutation({
     mutationFn: accountsApi.discover,
-    onSuccess: (r) => {
+    onMutate: () => catalogRevision.current,
+    onSuccess: (r, _params, revision) => {
+      if (revision !== catalogRevision.current) return;
       const models = r.models ?? [];
       setDiscover({ open: true, models, status: r.status });
-      setDiscovered(models.length > 0 ? { models, status: r.status, reasoning: r.reasoning } : null);
+      setDiscovered({ models, status: r.status, reasoning: r.reasoning });
+      void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
+      void qc.invalidateQueries({ queryKey: ['user', 'models'] });
     },
   });
 
@@ -611,6 +626,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
             </Form.Item>
             <Form.Item
               name="extra_api_keys_text"
+              help={pendingKeys && type === 'text' && protocols?.includes('openai-responses') ? t('reason.pendingKeys') : undefined}
               label={t('common:adminExt.extraKeysLabel')}
               extra={
                 isEdit && (detail.data?.extra_api_keys_masked?.length ?? 0) > 0
@@ -810,7 +826,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
                         {type === 'text' && protocols?.includes('openai-responses') && (
                           <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingFeatures mode={mode} inherited={inherited} />
+                            <MappingFeatures mode={mode} inherited={inherited}
+                              discovered={catalog?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
                           </Form.Item>
                         )}
                         {type === 'text' && protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') && (
@@ -818,7 +835,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                             <MappingReasoning
                               responses={protocols.includes('openai-responses')
                                 ? { mode, inherited, value: mappings?.[f.name]?.responses_features } : undefined}
-                              discovered={(discovered ? discovered.reasoning : detail.data?.discovered_reasoning)?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
+                              discovered={catalog?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
                           </Form.Item>
                         )}
                       </div>
