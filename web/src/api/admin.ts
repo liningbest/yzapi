@@ -7,6 +7,7 @@ import type {
   PriceImportOptions,
   PriceImportResult,
   ModelMapping,
+  ReasoningInfo,
   Account,
   AccountInput,
   AccountListParams,
@@ -106,7 +107,7 @@ export const accountsApi = {
   setEnabled: (id: number, enabled: boolean) => patch<Account>(`${A}/accounts/${id}/enabled`, { enabled }),
   resetHealth: (id: number) => post<Account>(`${A}/accounts/${id}/reset-health`),
   discover: (body: DiscoverInput) =>
-    post<{ models: string[]; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
+    post<{ models: string[]; reasoning?: Record<string, ReasoningInfo>; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
   test: (body: AccountInput) => post<AccountTestResult>(`${A}/accounts/test`, body, { skipErrorToast: true }),
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
   testModel: (id: number, model: string, native_probe = false, probe_kind?: string) =>

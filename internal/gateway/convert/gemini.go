@@ -449,7 +449,7 @@ func ChatToGeminiRequest(in *ChatRequest) (map[string]any, error) {
 		}
 	}
 	if in.ReasoningEffort != "" {
-		budget := map[string]int{"low": 1024, "medium": 8192, "high": 24576}[in.ReasoningEffort]
+		budget := map[string]int{"minimal": 1024, "low": 1024, "medium": 8192, "high": 24576, "xhigh": 32768, "max": 65536}[strings.ToLower(strings.TrimSpace(in.ReasoningEffort))]
 		if budget > 0 {
 			gc["thinkingConfig"] = map[string]any{"thinkingBudget": budget, "includeThoughts": true}
 		}

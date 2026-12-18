@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import CapabilityDialog from './CapabilityDialog';
 import MappingFeatures from './MappingFeatures';
+import MappingReasoning from './MappingReasoning';
 import { accountsApi } from '@/api';
 import type { NormalizedError } from '@/api';
 import { NeutralTag } from '@/components';
@@ -46,6 +47,7 @@ export default function MappingsPopover({ account }: Props) {
   const [adding, setAdding] = useState(false);
   const [latency, setLatency] = useState<Record<string, LatencyState>>({});
 
+  const showEfforts = account.type === 'text' && account.protocols.some(p => p === 'openai-completions' || p === 'openai-responses');
   const rows: Row[] = (account.mappings ?? []).map((m, i) => ({ ...m, key: m.id ? String(m.id) : `${m.request_model}-${i}` }));
 
   const saveMut = useMutation({
@@ -178,25 +180,25 @@ export default function MappingsPopover({ account }: Props) {
       message.warning(t('accounts:mappings.lastOne'));
       return;
     }
-    saveMut.mutate(next.map(({ request_model, upstream_model, responses_features }) => ({ request_model, upstream_model, responses_features })));
+    saveMut.mutate(next.map(({ request_model, upstream_model, responses_features, reasoning_levels }) => ({ request_model, upstream_model, responses_features, reasoning_levels })));
   };
 
   const startEdit = (r: Row) => {
     setAdding(false);
     setEditing(r.key);
-    setDraft({ request_model: r.request_model, upstream_model: r.upstream_model, responses_features: r.responses_features });
+    setDraft({ request_model: r.request_model, upstream_model: r.upstream_model, responses_features: r.responses_features, reasoning_levels: r.reasoning_levels });
   };
 
   const saveEdit = (r: Row) => {
     const rq = draft.request_model.trim();
     if (!rq) return;
-    commit(rows.map((x) => (x.key === r.key ? { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features } : x)));
+    commit(rows.map((x) => (x.key === r.key ? { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features, reasoning_levels: draft.reasoning_levels } : x)));
   };
 
   const saveAdd = () => {
     const rq = draft.request_model.trim();
     if (!rq) return;
-    commit([...rows, { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features }]);
+    commit([...rows, { request_model: rq, upstream_model: draft.upstream_model.trim() || rq, responses_features: draft.responses_features, reasoning_levels: draft.reasoning_levels ?? [] }]);
   };
 
   const remove = (r: Row) => commit(rows.filter((x) => x.key !== r.key));
@@ -276,6 +278,9 @@ export default function MappingsPopover({ account }: Props) {
           <MappingFeatures mode={account.responses_mode} inherited={account.responses_features}
             value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
         )}
+        {showEfforts && <MappingReasoning value={draft.reasoning_levels}
+          responses={account.protocols.includes('openai-responses')} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
+          onChange={levels => setDraft(d => ({ ...d, reasoning_levels: levels }))} />}
       </td>
       <td style={{ ...cell, whiteSpace: 'nowrap' }}>
         <Space size={0}>
@@ -327,6 +332,8 @@ export default function MappingsPopover({ account }: Props) {
                     {account.protocols.includes('openai-responses') && (
                       <MappingFeatures mode={account.responses_mode} inherited={account.responses_features} value={r.responses_features} />
                     )}
+                    {showEfforts && <MappingReasoning value={r.reasoning_levels} responses={account.protocols.includes('openai-responses')}
+                      discovered={account.discovered_reasoning?.[r.upstream_model]} />}
                     {canWrite && renderNative(r)}
                   </td>
                   <td style={cell}>

@@ -89,12 +89,18 @@ func spliceSpan(req *request, sp byteSpan, replacement []byte) {
 	out = append(out, replacement...)
 	out = append(out, req.body[sp.end:]...)
 	req.body = out
+	req.raw = nil
 	if sc, err := scanJSONFields(req.body, req.proto == model.ProtoOpenAIResponses || req.proto == model.ProtoOpenAIChat); err == nil {
+		// prepareNative also derives video from tools, not only input media.
+		sc.video = sc.video || req.scan.video
 		req.scan = sc
 	}
 }
 
 func effortExceeds(cur string, maxRank int) bool {
+	if strings.EqualFold(strings.TrimSpace(cur), "disabled") {
+		return false
+	}
 	r, ok := effortRank(cur)
 	if !ok {
 		// Unrecognized effort values cannot bypass the group cap.
@@ -109,10 +115,7 @@ func effortExceeds(cur string, maxRank int) bool {
 // Fast path: returns nil immediately with 0 allocations when the group has no cap
 // or the request declares none of these fields.
 func enforceReasoningEffort(req *request) *GatewayError {
-	if req.codexPersistent {
-		return nil
-	}
-	if req == nil || req.group == nil || req.group.MaxReasoningEffort == "" || req.form != nil {
+	if req == nil || req.proto == model.ProtoCustomJSON || (req.apiType != "" && req.apiType != model.TypeText) || req.codexPersistent || req.group == nil || req.group.MaxReasoningEffort == "" || req.form != nil {
 		return nil
 	}
 	if !req.scan.effortSpan.valid() &&
@@ -132,7 +135,7 @@ func enforceReasoningEffort(req *request) *GatewayError {
 
 	// 1. Top-level "reasoning_effort": "<level>" (OpenAI Chat Completions)
 	if req.scan.effortSpan.valid() {
-		if cur, ok := decodeJSONStringFast(req.body[req.scan.effortSpan.start:req.scan.effortSpan.end]); ok && effortExceeds(cur, maxRank) {
+		if cur, ok := decodeJSONStringFast(req.body[req.scan.effortSpan.start:req.scan.effortSpan.end]); ok && !(req.proto == model.ProtoOpenAIChat && strings.EqualFold(strings.TrimSpace(cur), "ultra")) && effortExceeds(cur, maxRank) {
 			if reject {
 				return newErr(400, "reasoning_effort_exceeded", "Requested reasoning effort '"+cur+"' exceeds group limit '"+maxEff+"'")
 			}
@@ -147,7 +150,7 @@ func enforceReasoningEffort(req *request) *GatewayError {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(seg, &obj) == nil && obj != nil {
 			if rawEff, exists := obj["effort"]; exists {
-				if cur, ok := decodeJSONStringFast(rawEff); ok && effortExceeds(cur, maxRank) {
+				if cur, ok := decodeJSONStringFast(rawEff); ok && !(req.proto == model.ProtoOpenAIResponses && strings.EqualFold(strings.TrimSpace(cur), "ultra")) && effortExceeds(cur, maxRank) {
 					if reject {
 						return newErr(400, "reasoning_effort_exceeded", "Requested reasoning effort '"+cur+"' exceeds group limit '"+maxEff+"'")
 					}

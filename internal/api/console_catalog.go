@@ -56,6 +56,9 @@ func (c *recentChecks) verified(k probeScope, count int) bool {
 // Return anonymous distinct combinations. Never union the features of two
 // different routes into one profile, or expose upstream order/account count.
 type consoleProfile struct {
+	gateway.Reasoning
+	Chat     bool     `json:"chat,omitempty"`
+	ChatOnly bool     `json:"chat_only,omitempty"`
 	Features []string `json:"features"`
 	Verified []string `json:"verified"`
 	Context  int      `json:"context,omitempty"`
@@ -136,10 +139,22 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 					}
 				}
 			}
-			if !up.HasProtocol(model.ProtoOpenAIResponses) || m.Kind == "virtual" {
+			if m.Kind == "virtual" {
 				continue
 			}
-			profile := consoleProfile{Features: []string{}, Verified: []string{}}
+			info := up.AllowedReasoning(name, grp)
+			effortKey := strings.Join(info.Levels, "/") + "|" + info.Ultra + "|" + info.Default
+			if !up.HasProtocol(model.ProtoOpenAIResponses) {
+				if up.HasProtocol(model.ProtoOpenAIChat) && len(info.Levels) > 0 {
+					profiles["chat:"+effortKey] = consoleProfile{Reasoning: info, Chat: true, ChatOnly: true, Features: []string{}, Verified: []string{}}
+				}
+				continue
+			}
+			chat := up.HasProtocol(model.ProtoOpenAIChat) || cfg.Basic.ProtocolConversion
+			if chat {
+				effortKey += "|chat"
+			}
+			profile := consoleProfile{Reasoning: info, Chat: chat, Features: []string{}, Verified: []string{}}
 			if gateway.NativeModel("gpt-6.3-astra", actual) {
 				profile.Context = 272000
 			}
@@ -153,7 +168,7 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 				if (feature == "files" || feature == "server_video") && (snap.HasEndpoint("/files") || snap.HasAsyncEndpoint("/files")) {
 					continue // native file endpoints are shadowed by a custom route
 				}
-				if feature == "codex_persistent" && (!grp.AllowCodexPersistent || grp.PersistentMaxTokens > 0) {
+				if feature == "codex_persistent" && !info.Persistent {
 					continue
 				}
 				if !gateway.EffectiveResponseFeature(up.ResponsesMode, up.ResponsesFeatures, mapping, feature) {
@@ -168,7 +183,7 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 				item["persistent"] = true
 				item["persistent_max_tokens"] = grp.PersistentMaxTokens
 			}
-			key := strings.Join(profile.Features, ",")
+			key := strings.Join(profile.Features, ",") + "|" + effortKey
 			if prev, exists := profiles[key]; exists {
 				// Only advertise a check when every indistinguishable route passed it.
 				profile.Verified = slices.DeleteFunc(profile.Verified, func(f string) bool { return !slices.Contains(prev.Verified, f) })

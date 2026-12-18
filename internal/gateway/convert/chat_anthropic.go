@@ -33,10 +33,17 @@ func ChatToAnthropicRequest(in *ChatRequest, upstreamModel string) (*AnthropicRe
 		out.StopSequences = arr
 	}
 	if in.ReasoningEffort != "" {
-		budget := map[string]int{"low": 1024, "medium": 4096, "high": 16000}[in.ReasoningEffort]
+		budget := map[string]int{"minimal": 1024, "low": 1024, "medium": 4096, "high": 16000, "xhigh": 32768, "max": 65536}[strings.ToLower(strings.TrimSpace(in.ReasoningEffort))]
 		if budget > 0 {
 			if out.MaxTokens <= budget {
-				out.MaxTokens = budget + 4096
+				if (in.MaxCompletionTokens != nil || in.MaxTokens != nil) && (budget >= 32768 || strings.EqualFold(in.ReasoningEffort, "minimal")) {
+					if out.MaxTokens <= 1024 {
+						return nil, fmt.Errorf("max_tokens too low for thinking")
+					}
+					budget = out.MaxTokens - 1
+				} else {
+					out.MaxTokens = budget + 4096
+				}
 			}
 			b, _ := json.Marshal(map[string]any{"type": "enabled", "budget_tokens": budget})
 			out.Thinking = b

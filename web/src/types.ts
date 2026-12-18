@@ -169,7 +169,15 @@ export interface RoutableModel {
 }
 
 // ---------- Accounts ----------
+export interface ReasoningInfo {
+  levels?: string[];
+  default?: string;
+  ultra_effort?: string;
+  persistent?: boolean;
+}
+
 export interface ModelMapping {
+  reasoning_levels?: string[];
   responses_features?: string[];
   id?: number;
   request_model: string;
@@ -177,6 +185,7 @@ export interface ModelMapping {
 }
 
 export interface Account {
+  discovered_reasoning?: Record<string, ReasoningInfo>;
   id: number;
   name: string;
   provider: string;
@@ -250,6 +259,8 @@ export interface AccountListParams extends PageParams {
 export type ActivationStatus = 'open' | 'not_open' | 'not_found' | 'unknown';
 
 export interface DiscoverInput {
+  responses_mode?: string;
+  type?: ModelType;
   provider: string;
   account_type?: string;
   protocols?: string[];
@@ -601,6 +612,8 @@ export interface ComplianceTestResult {
 export type UsageStatus = 'confirmed' | 'partial' | 'unknown' | 'none';
 
 export interface LogAttempt {
+  requested_effort?: string;
+  effective_effort?: string;
   account_id: number;
   account_name: string;
   provider: string;
@@ -661,6 +674,8 @@ export interface CallLog {
   body_read_ms?: number;
   header_wait_ms?: number;
   first_event_ms?: number;
+  requested_effort?: string;
+  effective_effort?: string;
   failure_stage?: string;
   /** First event carrying generated content written to the client, from request start. */
   first_content_ms?: number;
@@ -1110,7 +1125,9 @@ export interface BalanceEntry {
   partial?: boolean;
 }
 
-export interface ModelProfile {
+export interface ModelProfile extends ReasoningInfo {
+  chat?: boolean;
+  chat_only?: boolean;
   features: string[];
   verified: string[];
   context?: number;

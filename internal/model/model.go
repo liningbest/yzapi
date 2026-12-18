@@ -239,6 +239,8 @@ type Account struct {
 }
 
 type ModelMapping struct {
+	// Empty means auto. ["off"] disables explicit fixed efforts, independently of Codex Persistent.
+	ReasoningLevels StringList `gorm:"type:text" json:"reasoning_levels,omitempty"`
 	// Empty inherits the legacy account selection or preset. ["basic"] disables extras.
 	ResponsesFeatures StringList `gorm:"type:text" json:"responses_features,omitempty"`
 	ID                uint       `gorm:"primaryKey" json:"id"`
@@ -277,6 +279,8 @@ const (
 
 // CallLog records one data-plane request. RequestID is unique so journal replays are idempotent.
 type CallLog struct {
+	RequestedEffort  string `gorm:"size:16" json:"requested_effort,omitempty"`
+	EffectiveEffort  string `gorm:"size:16" json:"effective_effort,omitempty"`
 	ID               uint   `gorm:"primaryKey" json:"id"`
 	RequestID        string `gorm:"size:40;uniqueIndex:uq_call_logs_request_id" json:"request_id"`
 	UserID           uint   `gorm:"index" json:"user_id"`

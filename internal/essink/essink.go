@@ -30,6 +30,8 @@ type Record struct {
 	APIKeyName        string    `json:"api_key_name"`
 	AccountName       string    `json:"account_name"`
 	Provider          string    `json:"provider"`
+	RequestedEffort   string    `json:"requested_effort,omitempty"`
+	EffectiveEffort   string    `json:"effective_effort,omitempty"`
 	RequestModel      string    `json:"request_model"`
 	UpstreamModel     string    `json:"upstream_model"`
 	APIType           string    `json:"api_type"`
@@ -99,7 +101,7 @@ func (s *Sink) Record(l *model.CallLog, reqBody, respBody []byte, reqTrunc, resp
 		return
 	}
 	r := &Record{RequestID: l.RequestID, Timestamp: l.CreatedAt, UserID: l.UserID, Username: l.Username, GroupName: l.GroupName,
-		APIKeyName: l.APIKeyName, AccountName: l.AccountName, Provider: l.Provider, RequestModel: l.RequestModel,
+		APIKeyName: l.APIKeyName, AccountName: l.AccountName, Provider: l.Provider, RequestModel: l.RequestModel, RequestedEffort: l.RequestedEffort, EffectiveEffort: l.EffectiveEffort,
 		UpstreamModel: l.UpstreamModel, APIType: l.APIType, Result: l.Result, StatusCode: l.StatusCode, LatencyMs: l.LatencyMs,
 		TotalTokens: l.TotalTokens, ClientIP: l.ClientIP, Request: string(reqBody), Response: string(respBody),
 		RequestTruncated: reqTrunc, ResponseTruncated: respTrunc}

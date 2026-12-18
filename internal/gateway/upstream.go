@@ -203,14 +203,16 @@ type upstreamCall struct {
 }
 
 type attemptRecord struct {
-	AccountID   uint   `json:"account_id"`
-	AccountName string `json:"account_name"`
-	Provider    string `json:"provider"`
-	Protocol    string `json:"protocol"`
-	Model       string `json:"model"`
-	StatusCode  int    `json:"status_code"`
-	LatencyMs   int64  `json:"latency_ms"`
-	Error       string `json:"error,omitempty"`
+	RequestedEffort string `json:"requested_effort,omitempty"`
+	EffectiveEffort string `json:"effective_effort,omitempty"`
+	AccountID       uint   `json:"account_id"`
+	AccountName     string `json:"account_name"`
+	Provider        string `json:"provider"`
+	Protocol        string `json:"protocol"`
+	Model           string `json:"model"`
+	StatusCode      int    `json:"status_code"`
+	LatencyMs       int64  `json:"latency_ms"`
+	Error           string `json:"error,omitempty"`
 	// Per-attempt usage: only the attempt that produced the response carries counts;
 	// failed attempts are "none" (rejected before generation) or "unknown".
 	UsageStatus          string `json:"usage_status"`

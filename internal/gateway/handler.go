@@ -46,6 +46,9 @@ type request struct {
 	nativeOnly, longCache bool
 	legacyPrevious        bool
 	codexPersistent       bool
+	requestedEffort       string
+	convertedEffort       string
+	updatedEfforts        []string
 	ws                    *responseSession
 	skipSyncBinding       bool
 	mappingModel          string
@@ -449,11 +452,20 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		req.w.Header().Set("Retry-After", "5")
 		return e
 	}
+	if req.proto == model.ProtoOpenAIChat {
+		req.log.RequestedEffort = logEffort(req.readEffort())
+	}
 	if e := g.prepareNative(req); e != nil {
 		return e
 	}
 	if e := enforceReasoningEffort(req); e != nil {
 		return e
+	}
+	if req.proto == model.ProtoOpenAIChat || req.group.MaxReasoningEffort != "" {
+		req.requestedEffort = req.readEffort()
+	}
+	if req.proto == model.ProtoOpenAIResponses && req.scan.configUpdate {
+		return req.checkEffortUpdates()
 	}
 	return nil
 }
@@ -857,11 +869,18 @@ func (g *Gateway) HandleModels(w http.ResponseWriter, r *http.Request) {
 		if p.KeyModels != nil && !p.KeyModels[mi.Name] {
 			continue
 		}
-		out = append(out, g.visibleModelEntry(mi, snap.BuiltAt))
+		entry := g.visibleModelEntry(mi, snap.BuiltAt)
+		addReasoningFields(entry, mi, snap, grp, r.URL.Query().Get("client_version"))
+		out = append(out, entry)
 	}
 	// Both list envelopes: OpenAI reads object/data, the Anthropic SDK reads data/has_more.
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": out, "has_more": false})
+	payload := map[string]any{"object": "list", "data": out, "has_more": false}
+	if r.URL.Query().Has("client_version") {
+		payload["models"] = codexRows(snap, grp, p, r.URL.Query().Get("client_version"))
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func (g *Gateway) handleText(w http.ResponseWriter, r *http.Request, proto string) {
@@ -992,6 +1011,8 @@ func (g *Gateway) forward(req *request, cands []string) {
 	var uploadError *GatewayError
 	var uploadEligible bool
 
+	var effortError *GatewayError
+	var effortEligible bool
 	var wsUpgradeFailed bool
 	var lastRetryAfter time.Duration
 	skey := computeSessionKey(req)
@@ -1001,7 +1022,13 @@ func (g *Gateway) forward(req *request, cands []string) {
 		if len(ups) == 0 {
 			ups = req.snap.PassthroughFor(req.apiType) // unmapped name: accounts that take anything
 		}
-		for ui, up := range orderUpstreamsSticky(ups, stickyID) {
+		ordered := orderUpstreamsSticky(ups, stickyID)
+		effort := req.requestedEffort
+		if len(req.updatedEfforts) > 0 {
+			effort = req.updatedEfforts[len(req.updatedEfforts)-1]
+		}
+		preferEffort(ordered, cand, effort, stickyID)
+		for ui, up := range ordered {
 			if tries >= maxTries {
 				break
 			}
@@ -1033,6 +1060,31 @@ func (g *Gateway) forward(req *request, cands []string) {
 			if proto == "" {
 				continue
 			}
+			var ultra string
+			if req.requestedEffort == "ultra" {
+				ultra = up.reasoningFor(cand).Ultra
+				if ultra == "" || (proto != model.ProtoOpenAIResponses && proto != model.ProtoOpenAIChat) {
+					if effortError == nil {
+						effortError = newErr(400, "unsupported_reasoning_effort", "Ultra is not available for this model")
+					}
+					continue
+				}
+				if cap, ok := effortRank(req.group.MaxReasoningEffort); ok && effortExceeds(ultra, cap) {
+					if strings.EqualFold(req.group.ReasoningEffortAction, "reject") {
+						effortError = newErr(400, "reasoning_effort_exceeded", "Ultra exceeds the group limit")
+						continue
+					}
+					allowed := up.AllowedReasoning(cand, req.group).Levels
+					if len(allowed) == 0 {
+						effortError = newErr(400, "reasoning_effort_exceeded", "No allowed reasoning level")
+						continue
+					}
+					ultra = allowed[len(allowed)-1]
+				}
+			} else if !up.acceptsFixed(cand, req.requestedEffort) || !up.acceptsUpdates(cand, req.updatedEfforts) {
+				effortError = newErr(400, "unsupported_reasoning_effort", "Requested reasoning effort is not configured for this model")
+				continue
+			}
 			var upload uploadRoute
 			if req.isFile() {
 				route, invalid := up.uploadRoute(cand, req.upload)
@@ -1045,6 +1097,20 @@ func (g *Gateway) forward(req *request, cands []string) {
 				upload, uploadEligible = route, true
 			} else if !up.supportsRequest(req, proto, cand) {
 				continue
+			}
+			// Only subscription routes interpret disabled as the Codex wire value.
+			if req.requestedEffort == "disabled" && proto == model.ProtoOpenAIResponses && up.subscriptionEffort(cand) {
+				if req.proto != model.ProtoOpenAIResponses || req.scan.background || req.endpointPath != "" || req.scan.effortSpan.valid() || len(req.updatedEfforts) > 0 {
+					effortError = newErr(400, "invalid_persistent", "Codex Persistent requires a synchronous Responses turn")
+					continue
+				}
+				if !req.group.AllowCodexPersistent || req.group.PersistentMaxTokens > 0 {
+					effortError = newErr(403, "codex_persistent_disabled", "Codex Persistent is unavailable for this group")
+					continue
+				}
+				if !up.feature(cand, "codex_persistent") {
+					continue
+				}
 			}
 			if !req.isFile() && req.limits.money() && !g.priced(up.Provider, upstreamModel) {
 				// A spending limit applies: an unpriced call could never be charged to it.
@@ -1060,13 +1126,26 @@ func (g *Gateway) forward(req *request, cands []string) {
 				lastMsg, lastStatus = rec.Error, 400
 				continue
 			}
-			body, dropUsage, err := g.buildBody(req, proto, upstreamModel)
+			var body []byte
+			var dropUsage bool
+			var err error
+			req.convertedEffort = ""
+			if ultra != "" {
+				body, dropUsage, err = g.buildUltraBody(req, proto, upstreamModel, ultra)
+			} else {
+				body, dropUsage, err = g.buildBody(req, proto, upstreamModel)
+			}
 			if err != nil {
 				rec.Error = "conversion: " + err.Error()
 				req.attempts = append(req.attempts, rec)
 				lastMsg, lastStatus = rec.Error, 400
 				continue
 			}
+			if req.convertedEffort != "" && !up.acceptsFixed(cand, req.convertedEffort) {
+				effortError = newErr(400, "unsupported_reasoning_effort", "Converted reasoning effort is not available for this model")
+				continue
+			}
+			effortEligible = true
 			ctr := g.accounts.get(up.ID)
 			if !ctr.tryAcquire(int64(up.MaxConcurrency)) {
 				continue
@@ -1107,6 +1186,19 @@ func (g *Gateway) forward(req *request, cands []string) {
 				}
 			}
 			tries++
+			sent := effort
+			switch {
+			case req.codexPersistent:
+				sent = "disabled"
+			case ultra != "":
+				sent = ultra
+			case req.convertedEffort != "":
+				sent = req.convertedEffort
+			case req.log.RequestedEffort == "persistent" && req.scan.background:
+				sent = "persistent"
+			}
+			req.log.EffectiveEffort = logEffort(sent)
+			rec.RequestedEffort, rec.EffectiveEffort = req.log.RequestedEffort, req.log.EffectiveEffort
 			done := func() bool {
 				defer ctr.release()
 				probing := g.health.isProbingModel(up.ID, upstreamModel)
@@ -1394,6 +1486,10 @@ func (g *Gateway) forward(req *request, cands []string) {
 		return
 	}
 	if lastStatus == 0 {
+		if effortError != nil && !effortEligible && tries == 0 && !req.skipUnpriced {
+			g.fail(req, effortError)
+			return
+		}
 		if req.skipUnpriced {
 			g.fail(req, ErrUnpricedModel)
 			return
@@ -1714,6 +1810,18 @@ func (g *Gateway) buildBody(req *request, proto, upstreamModel string) (body []b
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if (req.proto == model.ProtoAnthropicMessages || req.proto == model.ProtoGemini) && (proto == model.ProtoOpenAIChat || proto == model.ProtoOpenAIResponses) {
+		req.convertedEffort = chat.ReasoningEffort
+		if req.group != nil {
+			if rank, limited := effortRank(req.group.MaxReasoningEffort); limited && effortExceeds(req.convertedEffort, rank) {
+				if strings.EqualFold(req.group.ReasoningEffortAction, "reject") {
+					return nil, false, errors.New("converted effort exceeds group limit")
+				}
+				req.convertedEffort = req.group.MaxReasoningEffort
+				chat.ReasoningEffort = req.convertedEffort
+			}
+		}
 	}
 	chat.Model = upstreamModel
 	chat.Stream = req.stream // Gemini decides streaming by URL, so the body flag comes from the request

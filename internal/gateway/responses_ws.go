@@ -45,10 +45,8 @@ func wsError(ctx context.Context, c *websocket.Conn, e *GatewayError) {
 // upstream work. A second create waits for the previous terminal event.
 func (g *Gateway) readWS(ctx context.Context, s *responseSession, frames chan<- wsFrame) {
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, 60*time.Minute)
-		kind, rd, err := s.client.Reader(readCtx)
+		kind, rd, err := s.client.Reader(ctx)
 		if err != nil || kind != websocket.MessageText {
-			cancel()
 			return
 		}
 		perf := g.settings.Get().Performance
@@ -61,12 +59,10 @@ func (g *Gateway) readWS(ctx context.Context, s *responseSession, frames chan<- 
 		}
 		limit = min(limit, 128<<20)
 		if !g.bodyBudget.acquire(ctx, limit, time.Duration(max(perf.QueueTimeoutSec, 1))*time.Second) {
-			cancel()
 			wsError(ctx, s.client, ErrMemoryBudget)
 			return
 		}
 		b, err := io.ReadAll(io.LimitReader(rd, limit+1))
-		cancel()
 		if err != nil || int64(len(b)) > limit {
 			g.bodyBudget.release(limit)
 			wsError(ctx, s.client, ErrBodyTooLarge)
@@ -112,6 +108,10 @@ func (g *Gateway) readWS(ctx context.Context, s *responseSession, frames chan<- 
 }
 
 func (g *Gateway) HandleResponsesWS(w http.ResponseWriter, r *http.Request) {
+	g.handleResponsesWS(w, r, time.Hour)
+}
+
+func (g *Gateway) handleResponsesWS(w http.ResponseWriter, r *http.Request, idleTimeout time.Duration) {
 	p, e := g.authenticate(r)
 	if e != nil {
 		writeError(w, false, e)
@@ -150,11 +150,18 @@ func (g *Gateway) HandleResponsesWS(w http.ResponseWriter, r *http.Request) {
 			s.up.CloseNow()
 		}
 	}()
+	// Only time out while waiting for a new turn. The reader stays live for
+	// cancellation; upstream progress is governed by StreamIdleTimeout.
+	idle := time.NewTimer(idleTimeout)
+	defer idle.Stop()
 	for !s.failed {
 		select {
 		case <-ctx.Done():
 			return
+		case <-idle.C:
+			return
 		case f := <-frames:
+			idle.Stop()
 			turn := r.Clone(ctx)
 			turn.Method = http.MethodPost
 			turn.ContentLength = int64(len(f.body))
@@ -165,6 +172,7 @@ func (g *Gateway) HandleResponsesWS(w http.ResponseWriter, r *http.Request) {
 				req.body = f.body
 				req.reserved = f.reserved
 			})
+			idle.Reset(idleTimeout)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -40,6 +41,7 @@ type jsonScan struct {
 	cacheOptions, tools, maxOutput    byteSpan
 	shortTTL, longTTL, defaultTTL     bool
 	serviceTierSpan                   byteSpan
+	configUpdate                      bool
 	reasoningSpan                     byteSpan
 	effortSpan                        byteSpan
 	thinkingSpan                      byteSpan
@@ -248,6 +250,17 @@ func (s *jsonScanner) scanObject(depth int, root *jsonScan) error {
 		valStart := s.pos
 		parent := s.scope
 		if s.references {
+			// Reject ambiguous casing only on protocol control fields.
+			if depth == 0 {
+				for _, field := range [...]string{"input", "reasoning", "reasoning_effort", "background", "max_output_tokens"} {
+					if !keyIs(rk, field) && strings.EqualFold(rk.str(), field) {
+						return errInvalidJSON
+					}
+				}
+			}
+			if parent == scopeItem && depth == 2 && !keyIs(rk, "type") && strings.EqualFold(rk.str(), "type") {
+				return errInvalidJSON
+			}
 			s.scope = childScope(depth, parent, rk)
 		}
 		if err := s.scanValue(depth + 1); err != nil {
@@ -271,6 +284,9 @@ func (s *jsonScanner) scanObject(depth int, root *jsonScan) error {
 				s.result.fileIDs = append(s.result.fileIDs, ids...)
 			case (parent == scopeItem || parent == scopeContent) && keyIs(rk, "type") && valEnd-valStart < 128:
 				typ, _ := decodeJSONStringFast(s.b[valStart:valEnd])
+				if parent == scopeItem && depth == 2 && typ == "configuration_update" {
+					s.result.configUpdate = true
+				}
 				if typ == "input_audio" {
 					s.result.audio = true
 				}

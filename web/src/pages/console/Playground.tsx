@@ -42,6 +42,13 @@ export default function Playground() {
     current.protocols.includes(i ? 'openai-responses' : 'openai-completions'));
   const protocol = available.includes(proto) ? proto : available[0];
   const responses = protocol === 'Responses';
+  const routes = (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
+  const fixed = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(v => routes.some(p => p.levels?.includes(v)));
+  const special = [
+    ...(routes.some(p => p.ultra_effort) ? [{ value: 'ultra', label: 'Ultra' }] : []),
+    ...(responses && routes.some(p => p.features.includes('codex_persistent')) ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
+  ];
+  const selected = !file && effort && (fixed.includes(effort) || special.some(v => v.value === effort)) ? effort : undefined;
   const types = attachmentTypes(current, responses);
   const video = file?.type === 'video/mp4';
   const reset = () => { setMessages([]); setFile(undefined); setEffort(undefined); setLimit(undefined); };
@@ -66,7 +73,7 @@ export default function Playground() {
     setStreaming(true);
     try {
       await play({ baseUrl, model: activeModel, key: apiKey.trim(), prompt, system: systemPrompt, file, limit,
-        effort, responses, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
+        effort: selected, responses, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
         cleanupWarning: () => message.warning(t('portal.cleanup'), 10),
         emit: text => {
           ttftMs ??= Math.round(performance.now() - start);
@@ -143,16 +150,19 @@ export default function Playground() {
           <Segmented disabled={streaming} value={protocol} options={available} onChange={p => { reset(); setProto(String(p)); }} />
           {!video && <InputNumber min={1} precision={0} disabled={streaming} style={{ width: 165 }} value={limit ?? null}
             placeholder={t('portal.limit')} onChange={v => setLimit(v || undefined)} />}
-          {responses && !file && !!current?.profiles?.length && <Select allowClear disabled={streaming} style={{ width: 170 }}
-            placeholder={t('portal.effort')} value={effort} onChange={setEffort}
-            options={['low','medium','high', ...(current.profiles.some(p => p.features.includes('codex_persistent')) ? ['disabled'] : [])]
-              .map(v => ({ value: v, label: v === 'disabled' ? 'Codex Persistent' : v }))} />}
+          {!file && (fixed.length > 0 || special.length > 0) && <Select allowClear disabled={streaming} style={{ width: 190 }}
+            placeholder={t('portal.effort')} value={selected} onChange={setEffort}
+            options={[
+              ...(fixed.length ? [{ label: t('portal.effort'), options: fixed.map(v => ({ value: v, label: v })) }] : []),
+              ...(special.length ? [{ label: t('reason.modes'), options: special }] : []),
+            ]} />}
           <input hidden type="file" ref={picker} accept={types.join(',')} onChange={e => {
             const f = e.target.files?.[0];
             e.target.value = '';
             if (!f) return;
             if (!types.includes(f.type) || !f.size || f.size > (f.type === 'video/mp4' ? 32 : 10) * 1024 * 1024)
               return void message.warning(t('portal.fileLimit'));
+            setEffort(undefined);
             setFile(f);
           }} />
           <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>
@@ -161,6 +171,8 @@ export default function Playground() {
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
           {t('portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
         </Typography.Paragraph>
+        {(selected === 'ultra' || selected === 'persistent') &&
+          <Alert type="info" showIcon message={t(selected === 'ultra' ? 'reason.ultraHint' : 'reason.persistentHint')} />}
         {file && <Alert showIcon type="info" message={t('portal.attachmentHint') + (video ? ' ' + t('portal.videoGuide') : '')} />}
 
       </Card>

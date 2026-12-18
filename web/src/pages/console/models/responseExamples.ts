@@ -18,6 +18,14 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
     'print(r.json())',
   ];
   const blocks = [{ title: 'Python · Responses', code: [...setup, ...post('"input": "Hello"')].join('\n') }];
+  const routes = model.profiles?.filter(p => !p.chat_only);
+  const effort = routes?.find(p => p.default)?.default;
+  if (effort) blocks.push({ title: 'Python · ' + label('effort'), code: [
+    ...setup, ...post('"input": "Review this design", "reasoning": {"effort": ' + JSON.stringify(effort) + '}'),
+  ].join('\n') });
+  if (routes?.some(p => p.ultra_effort)) blocks.push({ title: 'Python · Ultra', code: [
+    ...setup, ...post('"input": "Review this design", "reasoning": {"effort": "ultra"}'),
+  ].join('\n') });
   if (supports('websocket')) blocks.push({ title: 'Python · WebSocket (websocket-client)', code: [
     'import json, os, websocket',
     'ws = websocket.create_connection(' + JSON.stringify(root.replace(/^http/, 'ws') + '/v1/responses') + ',',
@@ -48,7 +56,7 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
     ].join('\n') });
   }
   if (supports('codex_persistent')) blocks.push({ title: 'Codex Persistent', code: [
-    ...setup, ...post('"input":"Review this design", "reasoning":{"effort":"disabled"}'),
+    ...setup, ...post('"input":"Review this design", "reasoning":{"effort":"persistent"}'),
   ].join('\n') });
   if (supports('background')) {
     const extra = model.persistent ? ', "tools":[{"type":"clock"}], "reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}, "max_output_tokens":' + Math.min(4096,model.persistent_max_tokens || 4096) : '';

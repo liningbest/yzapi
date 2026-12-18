@@ -111,9 +111,11 @@ export default function ModelCard({ model }: Props) {
         </> : <Typography.Text type="secondary">{t('common:portal.noRate')}</Typography.Text>}
       </div>
       {profiles.map((p, i) => <div key={i} style={{ borderTop: '1px solid var(--yz-border)', padding: '8px 0', fontSize: 12 }}>
-        <div style={{ marginBottom: 5 }}>Responses {profiles.length > 1 && ' · ' + (i + 1)}
+        <div style={{ marginBottom: 5 }}>{p.chat_only ? 'Chat' : p.chat ? 'Chat / Responses' : 'Responses'} {profiles.length > 1 && ' · ' + (i + 1)}
           {p.context && ' · ' + t('common:portal.context', { n: p.context.toLocaleString() })}</div>
         <Space size={[4, 4]} wrap>
+          {p.levels?.length ? <Tag style={{ margin: 0, whiteSpace: 'normal' }}>{t('common:portal.effort')} · {p.levels.join(' / ')}</Tag> : null}
+          {p.ultra_effort && <Tag color="purple" style={{ margin: 0 }}>Ultra · {p.ultra_effort}</Tag>}
           {p.features.map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0 }}>
             {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}
           </Tag>)}

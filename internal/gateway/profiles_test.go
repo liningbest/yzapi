@@ -63,6 +63,7 @@ func TestProfilesRouting(t *testing.T) {
 					t.Fatal(w.Body.String())
 				}
 			}
+			e.g.Snapshot().UpstreamsFor(astra)[0].PublishReasoning(map[string]Reasoning{astra: {Persistent: true}})
 			req := httptest.NewRequest("GET", "/v1/codex/models", nil)
 			req.Header.Set("Authorization", "Bearer "+e.key)
 			w := httptest.NewRecorder()

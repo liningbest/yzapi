@@ -39,7 +39,14 @@ func (s *Server) refreshRuntimes(names ...string) []runtimeFailure {
 		case "prices":
 			add("prices", "price_reload_failed", s.pricer.Reload())
 		case "gateway":
-			add("gateway", "gateway_reload_failed", s.gw.Reload())
+			err := s.gw.Reload()
+			add("gateway", "gateway_reload_failed", err)
+			if err == nil {
+				select {
+				case s.reasoningWake <- struct{}{}:
+				default:
+				}
+			}
 		case "compliance":
 			if s.eng.Compliance != nil {
 				add("compliance", "compliance_reload_failed", s.eng.Compliance.Reload())

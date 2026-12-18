@@ -56,6 +56,19 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 	if req.proto != model.ProtoOpenAIResponses && req.proto != model.ProtoOpenAIChat {
 		return nil
 	}
+	if s.reasoningSpan.valid() {
+		obj := jsonObject(req.fieldBytes(s.reasoningSpan))
+		for key := range obj {
+			if (key != "effort" && strings.EqualFold(key, "effort")) || (key != "experimental" && strings.EqualFold(key, "experimental")) {
+				return ErrBadJSON
+			}
+		}
+		for key := range jsonObject(obj["experimental"]) {
+			if key != "persistent" && strings.EqualFold(key, "persistent") {
+				return ErrBadJSON
+			}
+		}
+	}
 	for _, id := range s.fileIDs {
 		if e := g.pinResource(req, filesPath, id); e != nil {
 			return e
@@ -142,7 +155,14 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 	if s.reasoningSpan.valid() {
 		reasoning := jsonObject(req.fieldBytes(s.reasoningSpan))
 		persistent := jsonObject(reasoning["experimental"])["persistent"]
-		if codexEffort(jsonString(reasoning, "effort")) {
+		req.requestedEffort = strings.ToLower(strings.TrimSpace(jsonString(reasoning, "effort")))
+		if req.log != nil {
+			req.log.RequestedEffort = logEffort(req.requestedEffort)
+			if persistent != nil {
+				req.log.RequestedEffort = "persistent"
+			}
+		}
+		if codexEffort(req.requestedEffort) {
 			if !req.group.AllowCodexPersistent {
 				return newErr(403, "codex_persistent_disabled", "Codex Persistent is disabled for this group")
 			}
@@ -153,11 +173,9 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 				return newErr(403, "persistent_limit_unsupported", "Subscription relays cannot guarantee the configured output limit")
 			}
 			req.codexPersistent, req.nativeOnly = true, true
-			video := s.video
 			reasoning["effort"] = json.RawMessage(`"disabled"`)
 			b, _ := json.Marshal(reasoning)
 			spliceSpan(req, s.reasoningSpan, b)
-			s.video = video
 			req.raw = nil
 		}
 		if persistent != nil {

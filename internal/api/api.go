@@ -62,6 +62,7 @@ type ESSink interface {
 }
 
 type Server struct {
+	reasoningWake chan struct{}
 	// adminMu serialises every operation that can reduce the number of enabled
 	// administrators (disable / demote / delete), so the count check and the write
 	// form one critical section instead of two racing requests both seeing "2 admins".
@@ -115,7 +116,7 @@ func New(cfg *config.Config, db *gorm.DB, gw *gateway.Gateway, st *settings.Stor
 		}
 		convert.SetReasoningToContent(all.Basic.ReasoningToContent)
 	})
-	return &Server{cfg: cfg, db: db, gw: gw, st: st, cipher: cipher, eng: eng, auth: a, version: version, started: time.Now(), pricer: pr, imports: newImportPlans()}, nil
+	return &Server{reasoningWake: make(chan struct{}, 1), cfg: cfg, db: db, gw: gw, st: st, cipher: cipher, eng: eng, auth: a, version: version, started: time.Now(), pricer: pr, imports: newImportPlans()}, nil
 }
 
 // SetEngines installs subsystems after construction (they need the server's embed func).

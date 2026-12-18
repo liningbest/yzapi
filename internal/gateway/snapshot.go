@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -30,6 +31,8 @@ type Upstream struct {
 	ResponsesMode     string
 	ResponsesFeatures []string
 	MappingFeatures   map[string][]string
+	MappingLevels     map[string][]string
+	reasoning         *reasoningCache
 	ID                uint
 	Name              string
 	Provider          string
@@ -511,7 +514,16 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		for _, pr := range a.Protocols {
 			u.Protocols[pr] = true
 		}
+		if a.Type == model.TypeText && len(a.Mappings) > 0 && !u.HasProtocol(model.ProtoCustomJSON) && (u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses)) {
+			u.reasoning = &reasoningCache{}
+		}
 		for _, m := range a.Mappings {
+			if len(m.ReasoningLevels) > 0 && u.reasoning != nil {
+				if u.MappingLevels == nil {
+					u.MappingLevels = make(map[string][]string)
+				}
+				u.MappingLevels[m.RequestModel] = m.ReasoningLevels
+			}
 			u.Mappings[m.RequestModel] = m.UpstreamModel
 			if len(m.ResponsesFeatures) > 0 {
 				if u.MappingFeatures == nil {
@@ -525,6 +537,13 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 				modelProviders[m.RequestModel] = map[string]bool{}
 			}
 			modelProviders[m.RequestModel][a.Provider] = true
+		}
+		if prev := h.get(); prev != nil && u.reasoning != nil {
+			old := prev.Accounts[a.ID]
+			if old != nil && old.reasoning != nil && old.ProbeIdentity == u.ProbeIdentity &&
+				(old.ResponsesMode == "magpie") == (u.ResponsesMode == "magpie") && old.HasProtocol(model.ProtoOpenAIResponses) == u.HasProtocol(model.ProtoOpenAIResponses) && maps.Equal(old.Mappings, u.Mappings) {
+				u.reasoning = old.reasoning
+			}
 		}
 		snap.Accounts[a.ID] = u
 	}

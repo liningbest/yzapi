@@ -155,7 +155,10 @@ func (g *Gateway) HandleModel(w http.ResponseWriter, r *http.Request) {
 	for _, mi := range snap.Models {
 		if mi.Name == canonical {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(g.visibleModelEntry(mi, snap.BuiltAt))
+			w.Header().Set("Cache-Control", "private, no-store")
+			entry := g.visibleModelEntry(mi, snap.BuiltAt)
+			addReasoningFields(entry, mi, snap, grp, r.URL.Query().Get("client_version"))
+			_ = json.NewEncoder(w).Encode(entry)
 			return
 		}
 	}

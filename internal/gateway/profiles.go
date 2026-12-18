@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"yzapi/internal/model"
@@ -11,7 +12,7 @@ import (
 
 func codexEffort(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "persistent", "disabled":
+	case "persistent":
 		return true
 	}
 	return false
@@ -149,7 +150,24 @@ func (g *Gateway) HandleCodexModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, false, ErrGroupDisabled)
 		return
 	}
-	canPersist := grp.AllowCodexPersistent && grp.PersistentMaxTokens == 0
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"models": codexRows(snap, grp, p, r.URL.Query().Get("client_version"))})
+}
+
+// Old Codex builds cannot deserialize newer effort enum values. Leave
+// unversioned requests and non-Codex clients on the complete catalog.
+func oldCodex(version string, threshold int) bool {
+	major, rest, _ := strings.Cut(strings.TrimPrefix(version, "v"), ".")
+	minor, _, _ := strings.Cut(rest, ".")
+	n, err := strconv.Atoi(minor)
+	return major == "0" && err == nil && n >= 0 && n < threshold
+}
+
+func codexRows(snap *Snapshot, grp *GroupView, p *Principal, version string) []map[string]any {
+	hideMax := oldCodex(version, 144)
+	modern := !oldCodex(version, 177)
+	canPersist := grp.AllowCodexPersistent && grp.PersistentMaxTokens == 0 && modern
 	rows := []map[string]any{}
 	for _, m := range snap.Models {
 		if m.Type != model.TypeText || m.Kind != "model" || grp.Allowed != nil && !grp.Allowed[m.Name] || p.KeyModels != nil && !p.KeyModels[m.Name] {
@@ -157,15 +175,18 @@ func (g *Gateway) HandleCodexModels(w http.ResponseWriter, r *http.Request) {
 		}
 		var selected *Upstream
 		for _, up := range snap.UpstreamsFor(m.Name) {
-			if !up.HasProtocol(model.ProtoOpenAIResponses) || up.legacyPassthrough(m.Name) {
+			meta := up.DiscoveredReasoning()[up.mapModel(m.Name)]
+			listed := len(meta.Levels) > 0 || up.advertisePersistent(m.Name, meta.Persistent)
+			if !up.HasProtocol(model.ProtoOpenAIResponses) || (up.legacyPassthrough(m.Name) && !listed && len(up.MappingLevels[m.Name]) == 0) {
 				continue
 			}
 			// Mappings are priority ordered. Prefer the first usable Persistent
 			// account, otherwise keep the first eligible mapping.
-			if selected == nil || (canPersist && up.feature(m.Name, "codex_persistent")) {
+			eligible := canPersist && up.advertisePersistent(m.Name, meta.Persistent)
+			if selected == nil || eligible {
 				selected = up
 			}
-			if !canPersist || selected.feature(m.Name, "codex_persistent") {
+			if !canPersist || eligible {
 				break
 			}
 		}
@@ -173,29 +194,54 @@ func (g *Gateway) HandleCodexModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		modes := []string{"text", "image"}
-		if selected.feature(m.Name, "audio") {
+		declared := func(f string) bool {
+			return selected.feature(m.Name, f) && (!selected.legacyPassthrough(m.Name) || slices.Contains(selected.MappingFeatures[m.Name], "+"+f))
+		}
+		if modern && declared("audio") {
 			modes = append(modes, "audio")
 		}
-		row := map[string]any{"slug": m.Name, "display_name": m.Name, "visibility": "list", "supported_in_api": true, "prefer_websockets": selected.feature(m.Name, "websocket"), "input_modalities": modes, "supports_video_read": selected.feature(m.Name, "video")}
+		row := map[string]any{"slug": m.Name, "display_name": m.Name, "visibility": "list", "supported_in_api": true, "prefer_websockets": declared("websocket"), "input_modalities": modes, "supports_video_read": declared("video")}
 		if NativeModel("gpt-6.3-astra", selected.mapModel(m.Name)) {
 			row["context_window"] = 272000
 			row["max_context_window"] = 872000
-			levels := []map[string]string{}
-			for _, v := range []string{"low", "medium", "high", "xhigh", "max"} {
-				if cap, ok := effortRank(grp.MaxReasoningEffort); ok && effortExceeds(v, cap) {
-					continue
-				}
-				levels = append(levels, map[string]string{"effort": v, "description": v})
-			}
-			if canPersist && selected.feature(m.Name, "codex_persistent") {
-				levels = append(levels, map[string]string{"effort": "disabled", "description": "Persistent"})
-				row["supports_persistent"] = true
-			}
-			row["supported_reasoning_levels"] = levels
 		}
+		row["base_instructions"] = "You are Codex, a coding assistant. Follow the user’s instructions and the project guidance."
+		row["shell_type"] = "unified_exec"
+		row["priority"] = len(rows)
+		row["support_verbosity"] = false
+		row["truncation_policy"] = map[string]any{"mode": "tokens", "limit": 10000}
+		row["experimental_supported_tools"] = []string{}
+		hints := catalogReasoning(snap, m.Name, grp, true, hideMax)
+		levels := make([]map[string]string, 0, len(hints.Levels)+2)
+		for _, v := range hints.Levels {
+			levels = append(levels, map[string]string{"effort": v, "description": v})
+		}
+		if hints.Default != "" {
+			row["default_reasoning_level"] = hints.Default
+		}
+		if hints.Ultra != "" {
+			levels = append(levels, map[string]string{"effort": "ultra", "description": "Ultra"})
+			row["multi_agent_reasoning_effort"] = hints.Ultra
+			version := hints.MultiVersion
+			if version == "" {
+				version = "v2"
+			}
+			row["multi_agent_version"] = version
+		}
+		if canPersist && hints.Persistent {
+			levels = append(levels, map[string]string{"effort": "persistent", "description": "Persistent"})
+			row["supports_persistent"] = true
+			// Codex owns the turn timer. Do not forward provider-supplied instructions.
+			row["model_messages"] = map[string]any{"persistent_turn_budget": map[string]any{
+				"budget_seconds": 86400, "instructions": "Work toward the requested goal within the allotted time.", "deadline_template": "Task deadline: {{ deadline }}",
+			}}
+		}
+		row["supported_reasoning_levels"] = levels
 		rows = append(rows, row)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "private, no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"models": rows})
+	return rows
+}
+
+func (u *Upstream) subscriptionEffort(name string) bool {
+	return u.ResponsesMode == "magpie" || u.ResponsesMode == "cpa" || u.feature(name, "codex_persistent") || u.DiscoveredReasoning()[u.mapModel(name)].Persistent
 }

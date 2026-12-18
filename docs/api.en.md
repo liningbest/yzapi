@@ -274,14 +274,35 @@ Metering reliability (stated conditionally, with no unconditional promises):
 
 See the [Chinese integration examples](api.md#gpt-63-astra-与原生-responses) and [OpenAI model reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
 
+### Reasoning levels and Codex modes
+
+Eligible Chat and Responses text accounts merge `GET /models` and `GET /models?client_version=0.177.1` in the background. Magpie also checks `GET /codex/models` for names with a `codex/` prefix. Key pools expose common levels only. Saving changes wakes the refresh worker. Successful catalogs, including empty results, refresh after three hours. Failures retry after 15 minutes and retain previous results for up to six hours. Inference does not wait. Custom JSON, async tasks, image and embedding routes are excluded.
+
+`POST /api/admin/accounts/discover` accepts `type`, `protocols`, `responses_mode` and an optional saved `account_id`. Alongside `models`, the response can include `reasoning` keyed by upstream name. Account details return `discovered_reasoning` for mapped models only. Pools use the cached intersection. Entries may include `levels`, `default`, `ultra_effort`, `multi_agent_version` and `persistent`. These are declarations without a generation test.
+
+Set `mappings[].reasoning_levels` in the account editor or quick mapping editor.
+
+- Omit the field to preserve an existing mapping or send `[]` to restore discovery. When no key declares fixed levels, even if the catalog lists `persistent`, the gateway preserves legacy forwarding without inferring levels from model names. Once any key declares fixed levels, automatic mode accepts only fixed levels common to all keys. Leaving OpenAI-compatible protocols clears the override.
+- For example, `["low","medium","high","xhigh","max","ultra"]` limits explicit selections and enables Ultra. Other supported fixed values are `none` and `minimal`. Use `["off"]` to disable explicit fixed levels and Ultra. Requests without an effort retain upstream defaults.
+- Chat accepts `"reasoning_effort":"high"`. Responses accepts `"reasoning":{"effort":"high"}`. Explicit fixed levels exclude known mismatches. Preserve account priority and session affinity, then prefer declared matches within each tier. Manual limits apply per mapping. Group caps still apply.
+
+The console shows separate anonymous profiles and filters playground choices by protocol. Both `GET /v1/models` and `GET /v1/models/:id` include `reasoning_levels` and `default_reasoning_level` when known. With `client_version`, the response also includes a Codex `models` catalog alongside `data`.
+
+- **Ultra** requires a fixed level. The gateway resolves `ultra` to the selected mapping's `multi_agent_reasoning_effort` when available, otherwise the highest selected level. The playground and API send one model request. Codex coordinates agents.
+- **Codex Persistent** requires the separate `codex_persistent` feature and group authorization. Discovery never grants access. The playground tests the request parameter. Codex manages the timer and repeated calls. Official background reasoning continues to use `clock` and `deadline` without a fixed effort.
+
+Ordinary Chat and non-subscription Responses accept `disabled` to disable reasoning. Subscription Responses routes treat it as the Codex Persistent wire value and enforce authorization. Historical `configuration_update` items cannot enable persistent reasoning.
+
+Call logs and ES archives include `requested_effort` and `effective_effort`. Administrators can filter by either field. These reflect gateway input and forwarding. Upstream execution is unverified and Codex may resolve Ultra to a fixed level before sending the request.
+
 ### Magpie, CPA and OpenAI API routing
 
 Select a Responses preset in the account editor. All presets offer the same mapping controls and probes. Changing presets preserves explicit mapping overrides. To clear an old account selection without changing presets, select “Clear legacy account overrides and use this preset” and save. Separate subscription and API pools. Existing accounts retain compatibility routing until explicitly configured. The gateway does not infer entitlements from a URL.
 
 - `responses_mode` accepts `legacy`, `openai`, `magpie`, `cpa` or `custom` (basic Responses by default). Omission on update preserves the mode. Compatibility accounts keep HTTP routing. WebSocket requires a supporting preset or an explicit mapping override.
 - Ordinary names in `mappings[].responses_features` form a complete allowlist. Signed entries such as `["+websocket","-video"]` change only those inherited features. Use signed entries only on mappings and never mix the two formats. Send `[]` to inherit the legacy account-level `responses_features` or service defaults. Send `["basic"]` for basic requests only. Omitting the field on an update preserves the override for an unchanged request name. Unmapped passthrough names inherit the account settings. All mappings can select `websocket`, `compact`, `audio`, `video`, `server_video`, `storage`, `files`, `cache`, `background` and `codex_persistent`. Existing account defaults stay in effect after upgrade. Magpie and CPA default to WebSocket, compact, audio and Codex Persistent. Server video is opt-in per mapping.
-- Enable group permission `allow_codex_persistent` separately. For synchronous subscription requests the gateway maps `reasoning.effort="persistent"` to `"disabled"`. A nonzero persistent token cap blocks these turns because relays may discard the limit. Do not combine this with official background reasoning.
-- Authenticated `GET /v1/codex/models` and `GET /backend-api/codex/models` describe visible explicit mappings based on settings. The catalog excludes model groups and unmapped passthrough names. It does not verify subscription access.
+- Enable group permission `allow_codex_persistent` separately. Send `reasoning.effort="persistent"` to select an eligible subscription route in a mixed pool. The gateway then forwards `"disabled"` to the subscription upstream. A nonzero persistent token cap blocks these turns because relays may discard the limit. Do not combine this with official background reasoning.
+- Authenticated `GET /v1/codex/models` and `GET /backend-api/codex/models` describe visible explicit mappings based on configuration and upstream metadata. The catalog excludes model groups and unmapped passthrough names. It does not verify subscription access.
 - Upgrade `GET /v1/responses` with Bearer credentials. Send one `response.create` at a time with model and input. Per-turn authentication, admission, compliance and billing apply. The connection stays on the same upstream account and key. Reference the latest ID on the same connection or send `response.cancel` for the active turn. Disconnected turns are never replayed automatically. Use HTTP for background requests.
 - Both catalog URLs share the data-plane CORS policy. Priority order is preserved among eligible accounts. Groups allowed to use Codex Persistent without an output cap prefer the first mapping supporting it.
 - Failed upstream upgrades can use the next eligible account within the retry budget. Exhaustion returns `ws_upgrade_failed`. Failed upgrades and upstream disconnects trigger cooldown. Client disconnects do not penalize upstreams. Both `response.canceled` and `response.cancelled` settle terminal usage.

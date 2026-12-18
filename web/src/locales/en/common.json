@@ -1,4 +1,20 @@
 {
+  "reason": {
+    "requested": "Requested effort",
+    "effective": "Forwarded effort",
+    "capConflict": "A nonzero output limit disables Codex Persistent. Official background reasoning still enforces the limit.",
+    "manual": "Manual",
+    "auto": "Automatic",
+    "off": "No explicit levels",
+    "unknown": "Unknown, keep existing forwarding",
+    "override": "Override for this mapping",
+    "reported": "The upstream catalog lists Codex Persistent",
+    "hint": "Automatic mode reads the model catalog. Manual mode accepts only selected levels. Clear all to allow requests without an explicit level. Ultra uses the upstream multi-agent level when selected, otherwise the highest selected level.",
+    "persistent": "Persistent requires separate Responses capability and group permission.",
+    "modes": "Special modes",
+    "ultraHint": "The playground sends the fixed level for Ultra. Codex coordinates multiple agents.",
+    "persistentHint": "The playground tests the Persistent parameter only. Codex manages deadlines and repeated tool calls."
+  },
   "portal": {
     "upstream": "Show upstream details",
     "upstreamHint": "Public mode hides providers, upstream models and protocol headers by default. Account names and route order stay hidden. Native response bodies may contain model names.",

@@ -176,6 +176,7 @@ func main() {
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	defer schedCancel()
 	mgmt.StartBackupScheduler(schedCtx)
+	mgmt.StartReasoningRefresh(schedCtx)
 
 	srv := server.New(cfg, database, gw, mgmt, func(w *metrics.Writer) {
 		ls := logs.Stats()

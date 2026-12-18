@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#user-console">User console</a> ·
   <a href="#capability-routing">Capability routing</a> ·
   <a href="#coding-tools">Coding tools</a> ·
   <a href="docs/deploy.en.md">Deployment</a> ·
@@ -33,8 +34,8 @@ Connect Claude Code, Codex, OpenCode, Gemini CLI and your own apps to OpenAI, Cl
 
 | Use case | What you can do |
 |---|---|
-| **Internal teams** | Grant model access by project, set monthly budgets per user and track usage and estimated costs by user, model or client. |
-| **Customer-facing APIs** | Offer self-service or invite-only registration. Set model access and billing rates by group. Customers can redeem prepaid credits, pay by usage and review charges in the user console. |
+| **Internal teams** | Grant model access by project and set monthly budgets per user. Members can try models and copy client settings in the [user console](#user-console). Admins track usage and estimated costs by user, model or client. |
+| **Customer-facing APIs** | Offer self-service or invite-only registration. Set model access and billing rates by group. Customers can compare prices, redeem prepaid credits and check individual charges. |
 
 The gateway supports OpenAI Chat Completions, Responses, Anthropic Messages and Gemini. It translates common chat requests across protocols. Native tools and stateful requests require a compatible upstream. Map one model name to multiple providers, route requests by capability and compare estimated costs with user charges. Inspect individual attempts to diagnose slow requests and HTTP 499 disconnects.
 
@@ -100,11 +101,35 @@ make run   # run locally with ./data as the data directory
 4. Create accounts in **Users** and assign them to groups. To allow sign-ups, enable public operation mode and self-registration in **Settings → Operation / SSO**. You can require an invite code.
 5. In **Settings → Basic**, set the gateway URL users will connect to, such as `https://gateway.example.com/v1`.
 
-Users can sign in to the console, create an API key and copy the configuration for their tool from the setup guide.
-
 For **usage-based billing**, check model prices and group billing factors before enabling prepaid balances. You can issue redemption codes and set 5-hour and 24-hour spending limits. Send a test request and compare the estimated cost with the amount charged to the test user.
 
-[![User console with the gateway URL, smart routing, model groups and individual models](docs/screenshots/models-en.png)](docs/screenshots/models-en.png)
+In public mode, the user console hides group usage, route order and upstream details by default. Admins can opt to show providers and upstream models. Set `YZAPI_METRICS_TOKEN` separately to protect the [monitoring endpoint](docs/deploy.en.md).
+
+## User console
+
+Open **Models** to compare protocols and standard rates for your account. Create a personal API key, then choose **Playground** on a model card to send a test request or **Client setup** to copy your configuration.
+
+[![Model catalog comparing input, output and cached input rates alongside capabilities for each Responses route](docs/screenshots/models-en.png)](docs/screenshots/models-en.png)
+
+In this example, `gpt-6.3-astra` offers files and server-side video reading on separate routes. A single request can only combine capabilities from the same row. Blue labels show configured features. A ✓ marks a check that passed in the last hour. These screenshots use demo settings and a mock upstream.
+
+<details>
+<summary>Playground · Send a text file with Responses and check time to first token</summary>
+
+Choose Chat or Responses where available. Depending on the model, you can attach an image, document, audio clip or video. The key stays in page memory and clears on refresh. Playground requests go through the gateway and may incur charges.
+
+[![Playground showing a breakdown of protocol usage from an attached file, time to first token and total latency](docs/screenshots/playground-en.png)](docs/screenshots/playground-en.png)
+
+</details>
+
+<details>
+<summary>Balance · Redeem credits and check charges by request</summary>
+
+With prepaid billing enabled, review your available balance, redemptions and settled charges from the last seven days. Match a request ID with **My Logs** to check the model and final charge. Caching, long contexts and service tiers can affect the amount.
+
+[![Balance page listing the time, model, request ID and amount for each settled charge](docs/screenshots/balance-en.png)](docs/screenshots/balance-en.png)
+
+</details>
 
 ## Capability routing
 
@@ -170,6 +195,7 @@ Model names are resolved leniently (case, vendor prefix, date suffix). `count_to
 | Area | What you can do |
 |---|---|
 | Chat and tools | Stream responses, call functions, send images and map reasoning budgets across four chat protocols. Authenticate with Bearer, `x-api-key` or `x-goog-api-key`. |
+| Reasoning levels | Discover levels from upstream catalogs or override each mapping. The console and Codex respect group permissions. Compare requested and forwarded levels in logs. See [Ultra and Codex Persistent](docs/api.en.md#reasoning-levels-and-codex-modes). |
 | Native Responses | Configure ten capabilities per mapping, including WebSocket sessions, compaction, files, audio, video, stored responses, background tasks and Codex Persistent. Poll, cancel and resume background streams. |
 | Other APIs | Serve embeddings, image generation, edits, variations and custom JSON endpoints. Track asynchronous 3D and video generation by owner and settle usage at completion. |
 | Accounts and routing | Discover models, rotate keys, configure proxies and weights, and fail over in order. Unhealthy accounts cool down before a probe. Use `yz-auto` for context rules and vector similarity. |
@@ -178,7 +204,7 @@ Model names are resolved leniently (case, vendor prefix, date suffix). `count_to
 | Pricing and reconciliation | Preview price updates from LiteLLM, EasyCLIProxyAPI, a URL or a file. Track cache reads and writes, retain per-call prices, replay the metering journal and reconcile hourly totals. |
 | Monitoring and audit | Inspect account attempts and 499 disconnects, export Prometheus `/metrics`, block or audit keyword and semantic matches, and optionally archive bodies in Elasticsearch. |
 | Configuration and recovery | Review snapshots, roll back changes, schedule backups and restore the database, metering journal and keys. |
-| Member console | Browse models, test prompts in the playground, copy client settings and manage personal keys, usage and logs. |
+| [User console](#user-console) | Compare models and prices, try the playground, copy client settings, manage keys and review usage, logs, balances, charges and announcements. |
 
 ## Providers
 

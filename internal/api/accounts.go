@@ -32,20 +32,48 @@ func (s *Server) listModels(c *gin.Context) {
 }
 
 type mappingIn struct {
+	ReasoningLevels   []string `json:"reasoning_levels"`
 	RequestModel      string   `json:"request_model"`
 	UpstreamModel     string   `json:"upstream_model"`
 	ResponsesFeatures []string `json:"responses_features"`
 }
 
+func hasReasoningProtocol(typ string, protocols []string) bool {
+	return typ == model.TypeText && !slices.Contains(protocols, model.ProtoCustomJSON) &&
+		(slices.Contains(protocols, model.ProtoOpenAIChat) || slices.Contains(protocols, model.ProtoOpenAIResponses))
+}
+
 func (m *mappingIn) normalizeFeatures(existing *model.Account) string {
 	// Older clients send only the two model names. Only an explicit [] resets overrides.
-	if m.ResponsesFeatures == nil && existing != nil {
+	if existing != nil && (m.ResponsesFeatures == nil || m.ReasoningLevels == nil) {
 		for _, old := range existing.Mappings {
 			if old.RequestModel == strings.TrimSpace(m.RequestModel) {
-				m.ResponsesFeatures = slices.Clone(old.ResponsesFeatures)
+				if m.ResponsesFeatures == nil {
+					m.ResponsesFeatures = slices.Clone(old.ResponsesFeatures)
+				}
+				if m.ReasoningLevels == nil {
+					m.ReasoningLevels = slices.Clone(old.ReasoningLevels)
+				}
 				break
 			}
 		}
+	}
+	if len(m.ReasoningLevels) > 0 {
+		fixed := false
+		for _, level := range m.ReasoningLevels {
+			if gateway.FixedEffort(level) {
+				fixed = true
+				continue
+			}
+			if level != "ultra" && !(level == "off" && len(m.ReasoningLevels) == 1) {
+				return "无效的推理档位"
+			}
+		}
+		if !fixed && slices.Contains(m.ReasoningLevels, "ultra") {
+			return "Ultra 需要至少一个固定推理档位"
+		}
+		slices.Sort(m.ReasoningLevels)
+		m.ReasoningLevels = slices.Compact(m.ReasoningLevels)
 	}
 	patch := gateway.InheritsResponseFeatures(m.ResponsesFeatures)
 	for _, f := range m.ResponsesFeatures {
@@ -174,8 +202,20 @@ func (s *Server) accountView(a *model.Account) gin.H {
 	if a.Mappings == nil {
 		a.Mappings = []model.ModelMapping{}
 	}
+	var discovered map[string]gateway.Reasoning
+	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && up.ProbeIdentity == gateway.ProbeIdentity(a) {
+		if rows := up.DiscoveredReasoning(); len(rows) > 0 {
+			discovered = map[string]gateway.Reasoning{}
+			for _, m := range a.Mappings {
+				if row, ok := rows[m.UpstreamModel]; ok {
+					discovered[m.UpstreamModel] = row
+				}
+			}
+		}
+	}
 	return gin.H{
-		"id": a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
+		"discovered_reasoning": discovered,
+		"id":                   a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
 		"base_url": a.BaseURL, "proxy_url": redactProxyURL(a.ProxyURL), "has_key": key != "", "api_key_masked": maskKey(key),
 		"extra_api_keys_masked": maskedExtras, "key_count": keyCount,
 		"responses_mode": a.ResponsesMode, "responses_features": a.ResponsesFeatures, "protocols": a.Protocols, "mappings": a.Mappings, "test_model": a.TestModel,
@@ -386,6 +426,9 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 			return "请求模型名称重复: " + m.RequestModel
 		}
 		seen[m.RequestModel] = true
+		if !hasReasoningProtocol(in.Type, protos) {
+			m.ReasoningLevels = []string{}
+		}
 		if msg := m.normalizeFeatures(existing); msg != "" {
 			return msg
 		}
@@ -466,7 +509,7 @@ func (s *Server) createAccount(c *gin.Context) {
 		APIKeyEnc: enc, APIKeysEnc: extraEnc, ResponsesMode: in.ResponsesMode, ResponsesFeatures: in.ResponsesFeatures, Protocols: in.Protocols, TestModel: in.TestModel, Priority: in.Priority, Weight: in.Weight, MaxConcurrency: in.MaxConcurrency, PassthroughModels: in.PassthroughModels,
 		Endpoints: model.StringList(in.Endpoints), AsyncEndpoints: model.StringList(in.AsyncEndpoints), Enabled: in.Enabled == nil || *in.Enabled, Health: model.HealthAvailable, Note: in.Note}
 	for _, m := range in.Mappings {
-		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures})
+		a.Mappings = append(a.Mappings, model.ModelMapping{RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures, ReasoningLevels: m.ReasoningLevels})
 	}
 	disabled := !a.Enabled // decided before Create: gorm writes default:true back into the struct
 	if err := createWithEnabled(s.db, &a, disabled); err != nil {
@@ -561,7 +604,7 @@ func accountMatches(a *model.Account, in *accountIn, key string, extraKeys []str
 		return false
 	}
 	for _, m := range in.Mappings {
-		if up, ok := m1[m.RequestModel]; !ok || up.UpstreamModel != m.UpstreamModel || !slices.Equal(up.ResponsesFeatures, m.ResponsesFeatures) {
+		if up, ok := m1[m.RequestModel]; !ok || up.UpstreamModel != m.UpstreamModel || !slices.Equal(up.ResponsesFeatures, m.ResponsesFeatures) || !slices.Equal(up.ReasoningLevels, m.ReasoningLevels) {
 			return false
 		}
 	}
@@ -657,7 +700,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 		}
 		var maps []model.ModelMapping
 		for _, m := range in.Mappings {
-			maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures})
+			maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: m.RequestModel, UpstreamModel: m.UpstreamModel, ResponsesFeatures: m.ResponsesFeatures, ReasoningLevels: m.ReasoningLevels})
 		}
 		if len(maps) == 0 {
 			return nil // gorm rejects Create on an empty slice
@@ -797,13 +840,15 @@ func (s *Server) upstreamRequest(ctx context.Context, method, url, key, proto, p
 
 func (s *Server) discoverModels(c *gin.Context) {
 	var in struct {
-		Provider    string   `json:"provider"`
-		AccountType string   `json:"account_type"`
-		Protocols   []string `json:"protocols"`
-		BaseURL     string   `json:"base_url"`
-		ProxyURL    string   `json:"proxy_url"`
-		APIKey      string   `json:"api_key"`
-		AccountID   uint     `json:"account_id"`
+		ResponsesMode string   `json:"responses_mode"`
+		Type          string   `json:"type"`
+		Provider      string   `json:"provider"`
+		AccountType   string   `json:"account_type"`
+		Protocols     []string `json:"protocols"`
+		BaseURL       string   `json:"base_url"`
+		ProxyURL      string   `json:"proxy_url"`
+		APIKey        string   `json:"api_key"`
+		AccountID     uint     `json:"account_id"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
@@ -814,6 +859,18 @@ func (s *Server) discoverModels(c *gin.Context) {
 	if in.AccountID > 0 {
 		var a model.Account
 		if err := s.db.First(&a, in.AccountID).Error; err == nil {
+			if in.Type == "" {
+				in.Type = a.Type
+			}
+			if in.Protocols == nil {
+				in.Protocols = a.Protocols
+			}
+			if in.Provider == "" {
+				in.Provider = a.Provider
+			}
+			if in.ResponsesMode == "" {
+				in.ResponsesMode = a.ResponsesMode
+			}
 			if proxyURL == "" || (a.ProxyURL != "" && proxyURL == redactProxyURL(a.ProxyURL)) {
 				proxyURL = a.ProxyURL
 			}
@@ -850,11 +907,15 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 	defer cancel()
+	reasoning := hasReasoningProtocol(in.Type, in.Protocols)
+	if p, ok := provider.Get(in.Provider); ok && (!p.Discover || p.DiscoverProbe != "" || p.DiscoverAPI != "") {
+		reasoning = false
+	}
 	discoverProto := ""
 	switch {
 	case in.Provider == "anthropic":
 		discoverProto = model.ProtoAnthropicMessages
-	case geminiEndpoint(in.Provider, in.AccountType, in.Protocols):
+	case !reasoning && geminiEndpoint(in.Provider, in.AccountType, in.Protocols):
 		discoverProto = model.ProtoGemini
 	}
 	resp, err := s.upstreamRequest(ctx, http.MethodGet, base+"/models", key, discoverProto, proxyURL, nil)
@@ -864,7 +925,15 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode >= 300 {
+	versioned := false
+	if reasoning && discoverProto == "" && (resp.StatusCode == 400 || resp.StatusCode == 404) {
+		// Preserve model discovery on relays that only expose a versioned list.
+		if b, status := s.fetchCatalog(ctx, base+codexCatalogQuery, key, proxyURL); status == 200 && parseReasoningCatalog(b) != nil {
+			raw = b
+			versioned = true
+		}
+	}
+	if !versioned && resp.StatusCode >= 300 {
 		fail(c, 502, "discover_failed", fmt.Sprintf("上游返回 %d: %s", resp.StatusCode, truncateStr(string(raw), 200)))
 		return
 	}
@@ -876,6 +945,7 @@ func (s *Server) discoverModels(c *gin.Context) {
 			APISupported map[string]bool `json:"api_supported"`
 		} `json:"data"`
 		Models []struct {
+			Slug string `json:"slug"`
 			Name string `json:"name"`
 			ID   string `json:"id"`
 		} `json:"models"`
@@ -912,6 +982,9 @@ func (s *Server) discoverModels(c *gin.Context) {
 		id := d.ID
 		if id == "" {
 			id = strings.TrimPrefix(d.Name, "models/") // Gemini lists "models/gemini-2.5-pro"
+			if id == "" && in.Type == model.TypeText && discoverProto == "" {
+				id = d.Slug
+			}
 		}
 		if id != "" && !seen[id] {
 			seen[id] = true
@@ -927,7 +1000,39 @@ func (s *Server) discoverModels(c *gin.Context) {
 		c.JSON(200, gin.H{"models": models, "status": s.probeActivation(pctx, base+discoverProbe, key, proxyURL, models)})
 		return
 	}
-	c.JSON(200, gin.H{"models": models})
+	out := gin.H{"models": models}
+	if reasoning && discoverProto == "" && discoverAPI == "" && discoverProbe == "" {
+		up := s.gw.Snapshot().Accounts[in.AccountID]
+		// A preview must not replace a saved account's catalog if it uses a
+		// different protocol, credential, provider, endpoint or proxy.
+		matches := up != nil && up.BaseURL == base && up.ProxyURL == proxyURL && up.Provider == in.Provider &&
+			len(up.APIKeys) > 0 && up.APIKeys[0] == key && len(up.Protocols) == len(in.Protocols) &&
+			(in.ResponsesMode == "magpie") == (up.ResponsesMode == "magpie")
+		for _, p := range in.Protocols {
+			matches = matches && up.HasProtocol(p)
+		}
+		if up != nil && len(up.APIKeys) > 1 {
+			if matches {
+				out["reasoning"] = up.DiscoveredReasoning()
+			}
+			c.JSON(200, out)
+			return
+		}
+		rows := s.readLevels(ctx, base, key, proxyURL, in.ResponsesMode == "magpie", raw, versioned)
+		if matches && rows != nil {
+			mapped := make(map[string]gateway.Reasoning)
+			for _, actual := range up.Mappings {
+				if row, ok := rows[actual]; ok {
+					mapped[actual] = row
+				}
+			}
+			up.PublishReasoning(mapped)
+		}
+		if len(rows) > 0 {
+			out["reasoning"] = rows
+		}
+	}
+	c.JSON(200, out)
 }
 
 // Activation states reported by discovery for presets with a DiscoverProbe.
@@ -1274,11 +1379,14 @@ func (s *Server) updateAccountMappings(c *gin.Context) {
 			return
 		}
 		seen[rq] = true
+		if !hasReasoningProtocol(a.Type, a.Protocols) {
+			m.ReasoningLevels = []string{}
+		}
 		if msg := m.normalizeFeatures(&a); msg != "" {
 			badRequest(c, msg)
 			return
 		}
-		maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: rq, UpstreamModel: up, ResponsesFeatures: m.ResponsesFeatures})
+		maps = append(maps, model.ModelMapping{AccountID: a.ID, RequestModel: rq, UpstreamModel: up, ResponsesFeatures: m.ResponsesFeatures, ReasoningLevels: m.ReasoningLevels})
 	}
 	if len(maps) == 0 {
 		badRequest(c, "至少保留一条模型映射")

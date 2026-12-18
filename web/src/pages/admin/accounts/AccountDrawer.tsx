@@ -29,10 +29,11 @@ import { accountsApi } from '@/api';
 import { committedResult } from '@/api/client';
 import type { NormalizedError } from '@/api';
 import { FormDrawer, ProviderAvatar } from '@/components';
-import type { AccountInput, AccountTestResult, ActivationStatus, ModelMapping, ModelType, Protocol, Provider } from '@/types';
+import type { AccountInput, AccountTestResult, ActivationStatus, ReasoningInfo, ModelMapping, ModelType, Protocol, Provider } from '@/types';
 import { MODEL_TYPES, PROTOCOLS_BY_TYPE, PROTOCOL_LABELS } from '@/utils/constants';
 import { PROVIDER_DOCS } from '@/utils/provider';
 import MappingFeatures from './MappingFeatures';
+import MappingReasoning from './MappingReasoning';
 import DiscoverModal, { type MissingMapping } from './DiscoverModal';
 
 interface Props {
@@ -115,7 +116,8 @@ function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?
       ...(m.id ? { id: m.id } : {}),
       request_model: m.request_model.trim(),
       upstream_model: m.upstream_model.trim(),
-      responses_features: v.protocols?.includes('openai-responses') ? m.responses_features : [],
+      reasoning_levels: v.type === 'text' && v.protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') ? m.reasoning_levels ?? [] : [],
+      responses_features: v.protocols?.includes('openai-responses') ? m.responses_features ?? [] : [],
     })),
     test_model: v.test_model || undefined,
     priority: v.priority ?? 100,
@@ -153,6 +155,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   // whose upstream model disappeared from the provider's list.
   const [discovered, setDiscovered] = useState<{
     models: string[];
+    reasoning?: Record<string, ReasoningInfo>;
     status?: Record<string, ActivationStatus>;
   } | null>(null);
   const prevDefault = useRef('');
@@ -198,7 +201,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       protocols: a.protocols ?? [],
       responses_mode: a.responses_mode || 'legacy',
       clear_response_defaults: false,
-      mappings: (a.mappings ?? []).map((m) => ({ ...m, responses_features: m.responses_features ?? [] })),
+      mappings: (a.mappings ?? []).map((m) => ({ ...m, responses_features: m.responses_features ?? [], reasoning_levels: m.reasoning_levels ?? [] })),
       priority: a.priority,
       weight: a.weight ?? 1,
       max_concurrency: a.max_concurrency,
@@ -259,7 +262,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       }
       const curMaps = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
       const nextMaps = (p.default_mappings ?? []).map((m) => ({ request_model: m.request_model, upstream_model: m.upstream_model }));
-      const mapsKey = (ms: ModelMapping[]) => JSON.stringify(ms.map((m) => [m?.request_model ?? '', m?.upstream_model ?? '', m?.responses_features ?? []]));
+      const mapsKey = (ms: ModelMapping[]) => JSON.stringify(ms.map((m) => [m?.request_model ?? '', m?.upstream_model ?? '', m?.responses_features ?? [], m?.reasoning_levels ?? []]));
       if (!curMaps.some((m) => m?.request_model?.trim()) ? nextMaps.length > 0 : prev.maps !== '' && mapsKey(curMaps) === prev.maps) {
         form.setFieldValue('mappings', nextMaps);
       }
@@ -332,7 +335,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     onSuccess: (r) => {
       const models = r.models ?? [];
       setDiscover({ open: true, models, status: r.status });
-      setDiscovered(models.length > 0 ? { models, status: r.status } : null);
+      setDiscovered(models.length > 0 ? { models, status: r.status, reasoning: r.reasoning } : null);
     },
   });
 
@@ -370,6 +373,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       return;
     }
     discoverMut.mutate({
+      type,
+      responses_mode: mode,
       provider: providerKey,
       account_type: (form.getFieldValue('account_type') as string | undefined) || undefined,
       protocols: (form.getFieldValue('protocols') as string[] | undefined) || undefined,
@@ -382,7 +387,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
 
   const onDiscoverConfirm = (names: string[]) => {
     const cur = (form.getFieldValue('mappings') as ModelMapping[] | undefined) ?? [];
-    form.setFieldValue('mappings', [...cur, ...names.map((n) => ({ request_model: n, upstream_model: n }))]);
+    form.setFieldValue('mappings', [...cur, ...names.map((n) => ({ request_model: n, upstream_model: n, reasoning_levels: [] }))]);
     setDiscover({ open: false, models: [] });
     void form.validateFields(['mappings']).catch(() => undefined);
   };
@@ -807,6 +812,12 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                               inherited={!clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode ? detail.data?.responses_features : undefined} />
                           </Form.Item>
                         )}
+                        {type === 'text' && protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') && (
+                          <Form.Item name={[f.name, 'reasoning_levels']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
+                            <MappingReasoning responses={protocols.includes('openai-responses')}
+                              discovered={(discovered?.reasoning ?? detail.data?.discovered_reasoning)?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
+                          </Form.Item>
+                        )}
                       </div>
                     ))}
                     <Form.ErrorList errors={errors} />
@@ -814,7 +825,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                       <Button
                         icon={<PlusOutlined />}
                         disabled={fields.length >= 100}
-                        onClick={() => add({ request_model: '', upstream_model: '' })}
+                        onClick={() => add({ request_model: '', upstream_model: '', reasoning_levels: [] })}
                       >
                         {t('accounts:form.addMapping')}
                       </Button>

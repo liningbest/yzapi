@@ -20,6 +20,8 @@ interface Filters {
   account_id?: number;
   provider?: string;
   api_type?: string;
+  requested_effort?: string;
+  effective_effort?: string;
   result?: LogResult;
   status_code?: number;
   model?: string;
@@ -363,6 +365,13 @@ export default function Logs() {
             onChange={(v) => setFilters({ api_type: v })}
             options={MODEL_TYPES.map((m) => ({ value: m, label: t(`common:type.${m}`) }))}
           />
+          {(['requested', 'effective'] as const).map(kind => (
+            <Select key={kind} style={{ width: 152 }} allowClear
+              placeholder={t(`common:reason.${kind}`)}
+              value={filters[`${kind}_effort`]}
+              onChange={v => setFilters({ [`${kind}_effort`]: v })}
+              options={['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'disabled'].map(value => ({ value, label: value }))} />
+          ))}
           <Select
             style={{ width: 140 }}
             allowClear

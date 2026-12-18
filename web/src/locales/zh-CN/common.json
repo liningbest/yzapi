@@ -1,4 +1,20 @@
 {
+  "reason": {
+    "requested": "请求思考档位",
+    "effective": "转发思考档位",
+    "capConflict": "设置非零输出上限后，Codex Persistent 将不可用。官方后台持续推理仍按上限执行。",
+    "manual": "手动",
+    "auto": "自动",
+    "off": "不接受固定档位",
+    "unknown": "未获取，沿用原有转发",
+    "override": "单独设置此映射",
+    "reported": "上游目录声明支持 Codex Persistent",
+    "hint": "自动读取上游模型目录。手动模式只接受勾选的档位，全部取消后仍可发送不指定档位的请求。Ultra 优先使用上游指定的多智能体档位，否则使用已选最高档。",
+    "persistent": "Persistent 由 Responses 能力和用户组单独授权。",
+    "modes": "特殊模式",
+    "ultraHint": "体验页会发送 Ultra 对应的固定档位。多智能体协作由 Codex 客户端负责。",
+    "persistentHint": "体验页只测试持续推理参数。任务计时和多轮工具执行由 Codex 客户端负责。"
+  },
   "portal": {
     "upstream": "向用户显示上游信息",
     "upstreamHint": "对外运营时默认隐藏供应商、上游模型和协议响应头。开启后仍隐藏账号名称和路由顺序。上游原始响应正文可能包含模型名。",

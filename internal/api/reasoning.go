@@ -1,0 +1,280 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"yzapi/internal/gateway"
+	"yzapi/internal/provider"
+)
+
+const codexCatalogQuery = "/models?client_version=0.177.1"
+
+type catalogEntry struct {
+	ID       string          `json:"id"`
+	Slug     string          `json:"slug"`
+	Levels   json.RawMessage `json:"supported_reasoning_levels"`
+	Flat     json.RawMessage `json:"reasoning_levels"`
+	Default  string          `json:"default_reasoning_level"`
+	Version  string          `json:"multi_agent_version"`
+	Multi    string          `json:"multi_agent_reasoning_effort"`
+	Thinking json.RawMessage `json:"thinking"`
+}
+
+func catalogLevels(raw json.RawMessage) []string {
+	var list []json.RawMessage
+	if len(raw) > 16384 || json.Unmarshal(raw, &list) != nil {
+		return nil
+	}
+	var out []string
+	for _, val := range list {
+		var v string
+		if json.Unmarshal(val, &v) != nil {
+			var item struct {
+				Effort string `json:"effort"`
+			}
+			if json.Unmarshal(val, &item) != nil {
+				continue
+			}
+			v = item.Effort
+		}
+		v = strings.ToLower(strings.TrimSpace(v))
+		if gateway.FixedEffort(v) || v == "ultra" || v == "persistent" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func parseReasoningCatalog(raw []byte) map[string]gateway.Reasoning {
+	return parseCatalogWithCodexIDs(raw, nil)
+}
+
+func parseCatalogWithCodexIDs(raw []byte, codexIDs map[string]bool) map[string]gateway.Reasoning {
+	results := map[string]gateway.Reasoning{}
+	var doc struct{ Data, Models []json.RawMessage }
+	if json.Unmarshal(raw, &doc) != nil || doc.Data == nil && doc.Models == nil {
+		return nil
+	}
+	for _, item := range append(doc.Data, doc.Models...) {
+		var row catalogEntry
+		if json.Unmarshal(item, &row) != nil {
+			continue
+		}
+		name := row.Slug
+		if name == "" {
+			name = row.ID
+		}
+		if name == "" || len(name) > 512 {
+			continue
+		}
+		// Magpie can list bare IDs in /models and declare their levels only
+		// under unprefixed slugs in /codex/models.
+		if codexIDs != nil {
+			id := row.ID
+			if id == "" {
+				id = name
+			}
+			if len(id) <= 512 && strings.HasPrefix(id, "codex/") {
+				codexIDs[id] = true
+			}
+		}
+		levels := catalogLevels(row.Levels)
+		if len(levels) == 0 {
+			levels = catalogLevels(row.Flat)
+		}
+		var thinking struct{ Levels, Modes json.RawMessage }
+		if len(row.Thinking) > 0 && json.Unmarshal(row.Thinking, &thinking) == nil {
+			if len(levels) == 0 {
+				levels = catalogLevels(thinking.Levels)
+			}
+			levels = append(levels, catalogLevels(thinking.Modes)...)
+		}
+		if len(levels) == 0 {
+			continue
+		}
+		r := gateway.NormalizeReasoning(levels, row.Default, row.Multi)
+		if r.Ultra != "" {
+			switch row.Version {
+			case "v1", "v2", "v3":
+				r.MultiVersion = row.Version
+			}
+		}
+		if len(r.Levels) > 0 || r.Persistent {
+			results[name] = r
+		}
+	}
+	return results
+}
+
+// A non-nil empty list is a successful negative result. Do not retry
+// credentials or throttled endpoints through alternate paths.
+func (s *Server) fetchCatalog(ctx context.Context, url, key, proxy string) ([]byte, int) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	resp, err := s.upstreamRequest(ctx, http.MethodGet, url, key, "", proxy, nil)
+	if err != nil {
+		return nil, 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, resp.StatusCode
+	}
+	const limit = 8 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(b) > limit {
+		return nil, 0
+	}
+	return b, 200
+}
+
+func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie bool, raw []byte, versioned bool) map[string]gateway.Reasoning {
+	var rows map[string]gateway.Reasoning
+	if raw == nil {
+		b, status := s.fetchCatalog(ctx, base+"/models", key, proxy)
+		if status != 200 && status != 400 && status != 404 {
+			return nil
+		}
+		raw = b
+	}
+	codexIDs := make(map[string]bool)
+	if raw != nil {
+		rows = parseCatalogWithCodexIDs(raw, codexIDs)
+		if rows == nil {
+			return nil
+		}
+	}
+	// The unversioned catalog can contain only a subset of the models.
+	// Chat-only relays can expose exactly the same Codex catalog.
+	for _, path := range []string{codexCatalogQuery, "/codex/models"} {
+		if path == codexCatalogQuery && versioned {
+			continue
+		}
+		if path == "/codex/models" && !magpie && len(codexIDs) == 0 {
+			continue
+		}
+		b, status := s.fetchCatalog(ctx, base+path, key, proxy)
+		if status == 400 || status == 404 || status == 405 {
+			continue
+		}
+		if status != 200 {
+			if len(rows) > 0 {
+				return rows
+			}
+			return nil
+		}
+		var extra map[string]gateway.Reasoning
+		if path == codexCatalogQuery {
+			extra = parseCatalogWithCodexIDs(b, codexIDs)
+		} else {
+			extra = parseReasoningCatalog(b)
+		}
+		if extra == nil {
+			continue
+		}
+		if rows == nil {
+			rows = make(map[string]gateway.Reasoning)
+		}
+		for id, entry := range extra {
+			if path == "/codex/models" && !strings.Contains(id, "/") && codexIDs["codex/"+id] {
+				id = "codex/" + id
+			}
+			rows[id] = entry
+		}
+	}
+	return rows
+}
+
+// A pool rotates credentials after route selection. Only advertise an
+// effort common to every key. A failed read never publishes partial data.
+func (s *Server) refreshReasoning(ctx context.Context, up *gateway.Upstream) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	common := make(map[string]gateway.Reasoning)
+	for i, key := range up.APIKeys {
+		rows := s.readLevels(ctx, up.BaseURL, key, up.ProxyURL, up.ResponsesMode == "magpie", nil, false)
+		if rows == nil {
+			up.PublishReasoning(nil)
+			return
+		}
+		for requestModel, actual := range up.Mappings {
+			if actual == "" {
+				actual = requestModel
+			}
+			other, listed := rows[actual]
+			row, seen := common[actual]
+			if i == 0 {
+				if listed {
+					common[actual] = other
+				}
+				continue
+			}
+			if !seen && !listed {
+				continue
+			}
+			hadFixed := len(row.Levels) > 0 || len(other.Levels) > 0
+			row.Levels = slices.DeleteFunc(row.Levels, func(v string) bool { return !slices.Contains(other.Levels, v) })
+			if hadFixed && len(row.Levels) == 0 {
+				row.NoCommonLevels = true
+			}
+			if row.Default != other.Default {
+				row.Default = ""
+			}
+			if row.MultiVersion != other.MultiVersion {
+				row.MultiVersion = ""
+			}
+			if row.Ultra != other.Ultra || !slices.Contains(row.Levels, row.Ultra) {
+				row.Ultra, row.MultiVersion = "", ""
+			}
+			row.Persistent = row.Persistent && other.Persistent
+			// Keep a known empty intersection distinct from a missing catalog.
+			common[actual] = row
+		}
+	}
+	up.PublishReasoning(common)
+}
+
+// Run independently of inference, login and snapshot rebuilds. Never run
+// provider activation checks, inference requests or custom task endpoints.
+func (s *Server) StartReasoningRefresh(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			var wg sync.WaitGroup
+			slots := make(chan struct{}, 3)
+			for _, up := range s.gw.Snapshot().Accounts {
+				if !up.NeedsReasoningRefresh() || len(up.APIKeys) == 0 || up.Provider == "anthropic" || up.Provider == "gemini" {
+					continue
+				}
+				if p, ok := provider.Get(up.Provider); ok && (!p.Discover || p.DiscoverProbe != "" || p.DiscoverAPI != "") {
+					continue
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case slots <- struct{}{}:
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-slots }()
+					s.refreshReasoning(ctx, up)
+				}()
+			}
+			wg.Wait()
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.reasoningWake:
+			case <-ticker.C:
+			}
+		}
+	}()
+}

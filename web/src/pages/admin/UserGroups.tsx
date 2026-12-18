@@ -503,15 +503,6 @@ export default function UserGroups() {
               ]}
             />
           </Form.Item>
-          <Form.Item name="allow_codex_persistent" valuePropName="checked" label="Codex Persistent" extra={t('common:adminExt.codexHint')}>
-            <Switch />
-          </Form.Item>
-          <Form.Item name="allow_persistent" valuePropName="checked" label={t('common:adminExt.persistent')} extra={t('common:adminExt.persistentHint')}>
-            <Switch />
-          </Form.Item>
-          <Form.Item name="persistent_max_tokens" label={t('common:adminExt.persistentLimit')} extra={t('common:adminExt.persistentLimitHint')}>
-            <InputNumber min={0} max={128000} precision={0} style={{ width: '100%' }} />
-          </Form.Item>
           <Form.Item
             name="reasoning_effort_action"
             label={t('common:adminExt.effortAction')}
@@ -523,6 +514,19 @@ export default function UserGroups() {
                 { value: 'reject', label: t('common:adminExt.effortReject') },
               ]}
             />
+          </Form.Item>
+          <Form.Item name="allow_codex_persistent" valuePropName="checked" label="Codex Persistent" extra={t('common:adminExt.codexHint')}>
+            <Switch />
+          </Form.Item>
+          <Form.Item name="allow_persistent" valuePropName="checked" label={t('common:adminExt.persistent')} extra={t('common:adminExt.persistentHint')}>
+            <Switch />
+          </Form.Item>
+          <Form.Item name="persistent_max_tokens" label={t('common:adminExt.persistentLimit')} extra={t('common:adminExt.persistentLimitHint')}>
+            <InputNumber min={0} max={128000} precision={0} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item noStyle dependencies={['allow_codex_persistent', 'persistent_max_tokens']}>
+            {({ getFieldValue }) => getFieldValue('allow_codex_persistent') && getFieldValue('persistent_max_tokens') > 0
+              ? <Typography.Paragraph type="warning">{t('common:reason.capConflict')}</Typography.Paragraph> : null}
           </Form.Item>
           <Form.Item
             name="model_group_ids"

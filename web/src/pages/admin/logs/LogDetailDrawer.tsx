@@ -195,6 +195,8 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
             <Descriptions.Item label={t('common:common.account')}>{log.account_name || dash}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.requestModel')}>{log.request_model || dash}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.upstreamModel')}>{log.upstream_model || dash}</Descriptions.Item>
+            {log.requested_effort && <Descriptions.Item label={t('common:reason.requested')}>{log.requested_effort}</Descriptions.Item>}
+            {log.effective_effort && <Descriptions.Item label={t('common:reason.effective')}>{log.effective_effort}</Descriptions.Item>}
             <Descriptions.Item label={t('common:common.modelGroup')}>{log.model_group || dash}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.apiType')}>
               {log.api_type ? <TypeTag type={log.api_type} /> : dash}
@@ -315,6 +317,10 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
                       <Secondary>({a.provider || dash})</Secondary>
                       <Secondary>·</Secondary>
                       <span>{a.model || dash}</span>
+                      {a.effective_effort && (
+                        <Secondary>{a.requested_effort && a.requested_effort !== a.effective_effort
+                          ? `${a.requested_effort} → ${a.effective_effort}` : a.effective_effort}</Secondary>
+                      )}
                       {a.protocol ? (
                         <>
                           <Secondary>·</Secondary>

@@ -86,6 +86,12 @@ func logSortOrder(c *gin.Context) string {
 func (s *Server) listLogs(c *gin.Context) {
 	pg := paging(c)
 	q := applyLogFilters(c, s.db.Model(&model.CallLog{}), 0)
+	if v := c.Query("requested_effort"); v != "" {
+		q = q.Where("requested_effort = ?", v)
+	}
+	if v := c.Query("effective_effort"); v != "" {
+		q = q.Where("effective_effort = ?", v)
+	}
 	var total int64
 	q.Count(&total)
 	var rows []model.CallLog
@@ -244,7 +250,7 @@ func (s *Server) userLogs(c *gin.Context) {
 		out = append(out, gin.H{
 			"id": l.ID, "request_id": l.RequestID, "api_key_id": l.APIKeyID, "api_key_name": l.APIKeyName,
 			"provider": l.Provider, "request_model": l.RequestModel, "upstream_model": l.UpstreamModel, "api_type": l.APIType,
-			"client_protocol": l.ClientProtocol, "stream": l.Stream, "client": l.Client, "client_ip": l.ClientIP,
+			"requested_effort": l.RequestedEffort, "effective_effort": l.EffectiveEffort, "client_protocol": l.ClientProtocol, "stream": l.Stream, "client": l.Client, "client_ip": l.ClientIP,
 			"prompt_tokens": l.PromptTokens, "completion_tokens": l.CompletionTokens, "total_tokens": l.TotalTokens,
 			"cached_tokens": l.CachedTokens, "tokens_known": l.TokensKnown, "result": l.Result, "status_code": l.StatusCode,
 			"failure_stage": l.FailureStage, "body_read_ms": l.BodyReadMs, "first_event_ms": l.FirstEventMs,

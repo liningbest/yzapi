@@ -1,4 +1,20 @@
 {
+  "reason": {
+    "requested": "請求思考檔位",
+    "effective": "轉送思考檔位",
+    "capConflict": "設定非零輸出上限後，Codex Persistent 將無法使用。官方背景持續推理仍依上限執行。",
+    "manual": "手動",
+    "auto": "自動",
+    "off": "不接受固定檔位",
+    "unknown": "未取得，沿用原有轉送",
+    "override": "單獨設定此映射",
+    "reported": "上游目錄宣告支援 Codex Persistent",
+    "hint": "自動讀取上游模型目錄。手動模式只接受勾選的檔位，全部取消後仍可傳送未指定檔位的請求。Ultra 優先使用上游指定的多代理檔位，否則使用已選最高檔。",
+    "persistent": "Persistent 由 Responses 能力與使用者群組單獨授權。",
+    "modes": "特殊模式",
+    "ultraHint": "體驗頁會傳送 Ultra 對應的固定檔位。多代理協作由 Codex 用戶端負責。",
+    "persistentHint": "體驗頁只測試持續推理參數。任務計時與多輪工具執行由 Codex 用戶端負責。"
+  },
   "portal": {
     "upstream": "向使用者顯示上游資訊",
     "upstreamHint": "對外營運時預設隱藏供應商、上游模型和協定回應標頭。開啟後仍隱藏帳號名稱和路由順序。上游原始回應本文可能包含模型名稱。",

@@ -302,6 +302,27 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 参考 [模型与价格](https://developers.openai.com/api/docs/models/gpt-6.3-astra)、[持续推理](https://developers.openai.com/api/docs/guides/persistent-reasoning)、[缓存](https://developers.openai.com/api/docs/guides/prompt-caching)、[音频](https://developers.openai.com/api/docs/guides/audio-understanding) 和 [视频](https://developers.openai.com/api/docs/guides/tools-video-understanding)。
 
+### 思考等级与 Codex 模式
+
+支持模型发现的 OpenAI Chat 和 Responses 文本账号会在后台读取上游 `GET /models` 和 `GET /models?client_version=0.177.1`，合并普通和 Codex 目录。Magpie 还会查询 `GET /codex/models`，匹配 `codex/` 前缀。多 Key 账号取共同声明的档位。保存配置后会唤醒刷新。成功获取的目录（含无档位的空结果）缓存 3 小时，失败后 15 分钟重试，旧结果最长保留 6 小时。推理请求不等待刷新。自定义 JSON、异步任务、图片与向量接口不参与。
+
+`POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号使用已缓存的交集。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version` 和 `persistent`。目录是上游声明，未执行生成测试。
+
+管理员可以在账号编辑或快捷映射中单独覆盖 `mappings[].reasoning_levels`。
+
+- 省略字段会保留同名映射的原配置，`[]` 恢复自动。上游未声明固定档位（包括仅声明 `persistent`）时保留原有转发行为，不按模型名称推断档位。多 Key 账号只要有 Key 声明了固定档位，自动模式就只接受所有 Key 共有的固定档位。切换到非 OpenAI 协议时会清空原档位覆盖。
+- 示例 `["low","medium","high","xhigh","max","ultra"]` 限定可显式指定的档位并启用 Ultra。固定档位还可选 `none`、`minimal`。`["off"]` 禁止显式固定档位和 Ultra。未指定档位的请求继续沿用上游默认行为。
+- Chat 传 `"reasoning_effort":"high"`，Responses 传 `"reasoning":{"effort":"high"}`。明确指定固定档位时，排除已声明档位且缺少目标档位的映射。保留账号优先级和会话粘性，同级其余候选优先使用已声明支持的映射。手动限制仅作用于对应映射。用户组上限继续生效。
+
+模型广场按匿名路由分别显示档位。在线体验按所选协议提供选项。`GET /v1/models` 及 `GET /v1/models/:id` 在有档位时返回 `reasoning_levels` 和 `default_reasoning_level`。带 `client_version` 时另附 Codex 的 `models` 目录，保留原有 `data`。
+
+- **Ultra** 需要至少一个固定档位。网关将 `ultra` 解析为该映射的 `multi_agent_reasoning_effort`，没有可用指定值时取已选最高档。在线体验和 API 只调用一次模型，多智能体编排由 Codex 完成。
+- **Codex Persistent** 使用独立的映射能力 `codex_persistent` 和用户组授权。上游目录声明不会自动打开权限。客户端负责计时和持续执行，体验页只测试请求参数。官方后台持续推理仍使用 `clock` 和 `deadline`，不指定固定档位。
+
+普通 Chat 和非订阅 Responses 可以使用 `disabled` 关闭思考。订阅型 Responses 将其视作 Codex Persistent 的传输值，仍检查权限。历史 `configuration_update` 只能调整固定档位，不能启用持续推理。
+
+调用日志及 ES 正文归档记录 `requested_effort` 和 `effective_effort`，管理员可按这两个字段筛选。记录反映网关收到和转发的档位，不能证明上游内部执行了哪种推理。Codex 可能在发送前已把 Ultra 转为固定档位。
+
 ### Magpie、CPA 与官方 API
 
 账号池 → 编辑账号 → 协议配置中，启用 OpenAI Responses 后选择「Responses 能力预设」。保留原有服务地址和密钥。代理的订阅池与 API 池请分别建账号，同一账号的所有密钥应具备相同能力。网关按每条模型映射筛选，不会猜测 URL 背后的订阅权限。
@@ -319,8 +340,8 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 - 可选项为 `websocket`、`compact`、`audio`、`video`、`server_video`、`storage`、`files`、`cache`、`background` 和 `codex_persistent`。原有 `video` 保留原生视频工具的转发逻辑。`server_video` 只在具体映射上显式启用，兼容旧名 `cpa_video`。二者可同时勾选。
 - 例如 Magpie 和 CPA 都映射 `gpt-6.3-astra`，Magpie 优先级数字更小。Magpie 没有文件上传或视频暂存能力，仅在 CPA 该映射设置 `["websocket","compact","audio","codex_persistent","server_video"]` 时，MP4 上传选 CPA。两边都启用时，按原有优先级、权重和会话规则在符合条件的账号中选择。普通请求继续使用原有策略。模型组先展开候选模型，再按各自映射检查能力和资源归属。没有可用候选时返回 `503 no_available_upstream`。
 
-- Codex 持续推理由用户组 `allow_codex_persistent` 独立授权，默认关闭。使用 `reasoning.effort="disabled"`，网关也会把 `"persistent"` 映射为该值。禁用后台模式，不能混用官方持续推理字段。若配置了非零 `persistent_max_tokens`，订阅代理无法保证执行限额，网关会拒绝此次请求。
-- `GET /v1/codex/models` 和 `GET /backend-api/codex/models` 返回按组和 Key 过滤的显式模型映射、推理档位及输入能力。两个目录入口使用相同的跨域策略。按账号优先级选择能力，允许 Codex 持续推理且未设置输出上限时，优先选首个支持该能力的账号。目录来自网关配置，不能证明某个订阅实际有权使用。模型组和仅透传的名称不会列入。
+- Codex 持续推理由用户组 `allow_codex_persistent` 独立授权，默认关闭。请求时使用 `reasoning.effort="persistent"`，在混合账号池中明确选择支持该能力的订阅通道。网关选路后将其转换为 `"disabled"`。禁用后台模式，不能混用官方持续推理字段。若配置了非零 `persistent_max_tokens`，订阅代理无法保证执行限额，网关会拒绝此次请求。
+- `GET /v1/codex/models` 和 `GET /backend-api/codex/models` 返回按组和 Key 过滤的显式模型映射、推理档位及输入能力。两个目录入口使用相同的跨域策略。按账号优先级选择能力，允许 Codex 持续推理且未设置输出上限时，优先选首个支持该能力的账号。目录综合网关配置和上游声明，不能证明某个订阅实际有权使用。模型组和仅透传的名称不会列入。
 - `GET /v1/responses` 使用 WebSocket Upgrade 与 Bearer 鉴权。每轮发送完整的 `{"type":"response.create","model":"gpt-6.3-astra","input":"hello","store":false}`。每条连接串行执行，一次一个生成任务，后续可带上一轮返回的 `previous_response_id`。每轮重新授权、限流、审查和计费，连接固定到原上游账号与密钥。可发送 `response.cancel` 取消当前生成，实际取消取决于上游。断开后不自动重发，订阅通道跨连接请重传上下文。反向代理须允许 WebSocket 升级。官方后台任务请用 HTTP 和 SSE 续流。
 - 上游握手失败时按重试设置和账号优先级尝试其他可用账号。全部握手失败时返回 `ws_upgrade_failed`。上游握手故障和生成中断触发冷却，客户端断开不惩罚上游。生成请求发出后不会自动重放。`response.canceled` 和 `response.cancelled` 都按终态用量结算。
 - 单实例最多同时保持 512 条 WebSocket 连接，每用户 16 条、每个 Key 8 条，空闲连接也计入。全局、组和 Key 的并发设置若更低，优先使用更低值。每分钟最多允许每个 Key 60 次、每组 600 次握手，配置了更低的 RPM 时按低值执行。连接和生成分别计数，超过限制在升级前返回 HTTP 429。浏览器握手保留同源检查。

@@ -152,7 +152,10 @@ export async function play(o: RequestOptions) {
     turns.push({ role: 'user', content: part ? [part, { type: o.responses ? 'input_text' : 'text', text: o.prompt }] : o.prompt });
     payload[o.responses ? 'input' : 'messages'] = turns;
     if (!video && o.limit) payload[o.responses ? 'max_output_tokens' : 'max_tokens'] = o.limit;
-    if (!file && o.responses && o.effort) payload.reasoning = { effort: o.effort };
+    if (!file && o.effort) {
+      if (o.responses) payload.reasoning = { effort: o.effort };
+      else payload.reasoning_effort = o.effort;
+    }
     o.signal.throwIfAborted();
     const resp = await send(o.responses ? '/responses' : '/chat/completions', {
       method: 'POST', signal: o.signal, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),

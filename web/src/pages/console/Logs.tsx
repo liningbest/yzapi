@@ -258,7 +258,9 @@ export default function Logs() {
               </Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.time')}>{formatDateTime(selected.created_at)}</Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.apiKey')}>{selected.api_key_name || '-'}</Descriptions.Item>
-              <Descriptions.Item label={t('console:logs.fields.requestModel')}>{selected.request_model || '-'}</Descriptions.Item>
+              {selected.requested_effort && <Descriptions.Item label={t('common:reason.requested')}>{selected.requested_effort}</Descriptions.Item>}
+            {selected.effective_effort && <Descriptions.Item label={t('common:reason.effective')}>{selected.effective_effort}</Descriptions.Item>}
+            <Descriptions.Item label={t('console:logs.fields.requestModel')}>{selected.request_model || '-'}</Descriptions.Item>
               {selected.upstream_model && <Descriptions.Item label={t('console:logs.fields.upstreamModel')}>{selected.upstream_model || '-'}</Descriptions.Item>}
               <Descriptions.Item label={t('console:logs.fields.apiType')}>
                 <TypeTag type={selected.api_type} />
