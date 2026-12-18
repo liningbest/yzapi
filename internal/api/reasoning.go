@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"yzapi/internal/gateway"
-	"yzapi/internal/provider"
 )
 
 const codexCatalogQuery = "/models?client_version=0.177.1"
@@ -102,6 +102,14 @@ func readCatalogFeatures(item json.RawMessage, r *gateway.Reasoning) {
 // Combine complementary declarations only within this key and exact model.
 // A capability-only row must not erase fixed levels from another endpoint.
 func mergeCatalogEntry(old, next gateway.Reasoning) gateway.Reasoning {
+	for proto, d := range old.Declarations {
+		if current := next.Declaration(proto); current == nil || d.Scoped && !current.Scoped {
+			next.Declare(d)
+		}
+	}
+	if old.Native != nil && next.Declaration(old.Native.Protocol) == nil {
+		next.Declare(old.Native)
+	}
 	if len(next.Levels) == 0 {
 		next.Levels, next.Default = old.Levels, old.Default
 		next.Ultra, next.MultiVersion = old.Ultra, old.MultiVersion
@@ -121,8 +129,11 @@ func parseReasoningCatalog(raw []byte) map[string]gateway.Reasoning {
 
 func parseCatalogWithCodexIDs(raw []byte, codexIDs map[string]bool) map[string]gateway.Reasoning {
 	results := map[string]gateway.Reasoning{}
-	var doc struct{ Data, Models []json.RawMessage }
-	if json.Unmarshal(raw, &doc) != nil || doc.Data == nil && doc.Models == nil {
+	var doc struct {
+		Data, Models []json.RawMessage
+		Error        json.RawMessage
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.Data == nil && doc.Models == nil || len(doc.Error) > 0 && string(doc.Error) != "null" {
 		return nil
 	}
 	for _, item := range append(doc.Data, doc.Models...) {
@@ -173,9 +184,13 @@ func parseCatalogWithCodexIDs(raw []byte, codexIDs map[string]bool) map[string]g
 // A non-nil empty list is a successful negative result. Do not retry
 // credentials or throttled endpoints through alternate paths.
 func (s *Server) fetchCatalog(ctx context.Context, url, key, proxy string) ([]byte, int) {
+	return s.fetchCatalogProtocol(ctx, url, key, proxy, "")
+}
+
+func (s *Server) fetchCatalogProtocol(ctx context.Context, url, key, proxy, proto string) ([]byte, int) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	resp, err := s.upstreamRequest(ctx, http.MethodGet, url, key, "", proxy, nil)
+	resp, err := s.upstreamRequest(ctx, http.MethodGet, url, key, proto, proxy, nil)
 	if err != nil {
 		return nil, 0
 	}
@@ -192,6 +207,10 @@ func (s *Server) fetchCatalog(ctx context.Context, url, key, proxy string) ([]by
 }
 
 func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie bool, raw []byte, versioned bool) map[string]gateway.Reasoning {
+	return s.readCatalogLevels(ctx, base, key, proxy, magpie, raw, versioned)
+}
+
+func (s *Server) readCatalogLevels(ctx context.Context, base, key, proxy string, magpie bool, raw []byte, versioned bool, protocols ...string) map[string]gateway.Reasoning {
 	var rows map[string]gateway.Reasoning
 	if raw == nil {
 		b, status := s.fetchCatalog(ctx, base+"/models", key, proxy)
@@ -207,6 +226,11 @@ func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie
 			return nil
 		}
 	}
+	// On mixed relays consume explicit native declarations from the same
+	// primary document. Do not issue additional requests or switch credentials.
+	if rows != nil && len(protocols) > 0 {
+		readInlineNative(raw, protocols, rows)
+	}
 	// The unversioned catalog can contain only a subset of the models.
 	// Chat-only relays can expose exactly the same Codex catalog.
 	for _, path := range []string{codexCatalogQuery, "/codex/models"} {
@@ -221,10 +245,7 @@ func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie
 			continue
 		}
 		if status != 200 {
-			if len(rows) > 0 {
-				return rows
-			}
-			return nil
+			return nil // never replace a complete catalog with a partial refresh
 		}
 		var extra map[string]gateway.Reasoning
 		if path == codexCatalogQuery {
@@ -232,8 +253,11 @@ func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie
 		} else {
 			extra = parseReasoningCatalog(b)
 		}
+		if extra != nil && path == codexCatalogQuery && len(protocols) > 0 {
+			readInlineNative(b, protocols, extra)
+		}
 		if extra == nil {
-			continue
+			return nil
 		}
 		if rows == nil {
 			rows = make(map[string]gateway.Reasoning)
@@ -248,54 +272,91 @@ func (s *Server) readLevels(ctx context.Context, base, key, proxy string, magpie
 	return rows
 }
 
-// A pool rotates credentials after route selection. Only advertise an
-// effort common to every key. A failed read never publishes partial data.
-func (s *Server) refreshReasoning(ctx context.Context, up *gateway.Upstream) {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	common := make(map[string]gateway.Reasoning)
-	for i, key := range up.APIKeys {
-		rows := s.readLevels(ctx, up.BaseURL, key, up.ProxyURL, up.ResponsesMode == "magpie", nil, false)
-		if rows == nil {
-			up.PublishReasoning(nil)
-			return
-		}
-		for requestModel, actual := range up.Mappings {
-			if actual == "" {
-				actual = requestModel
-			}
-			other, listed := rows[actual]
-			row, seen := common[actual]
-			if i == 0 {
-				if listed {
-					common[actual] = other
-				}
-				continue
-			}
-			if !seen && !listed {
-				continue
-			}
-			hadFixed := len(row.Levels) > 0 || len(other.Levels) > 0
-			row.Levels = slices.DeleteFunc(row.Levels, func(v string) bool { return !slices.Contains(other.Levels, v) })
-			if hadFixed && len(row.Levels) == 0 {
-				row.NoCommonLevels = true
-			}
-			if row.Default != other.Default {
-				row.Default = ""
-			}
-			if row.MultiVersion != other.MultiVersion {
-				row.MultiVersion = ""
-			}
-			if row.Ultra != other.Ultra || !slices.Contains(row.Levels, row.Ultra) {
-				row.Ultra, row.MultiVersion = "", ""
-			}
-			row.Persistent = row.Persistent && other.Persistent
-			row.Features = slices.DeleteFunc(row.Features, func(f string) bool { return !slices.Contains(other.Features, f) })
-			// Keep a known empty intersection distinct from a missing catalog.
-			common[actual] = row
+// A pool rotates credentials after route selection. Manual and scheduled
+// discovery both need the intersection of every key, including empty rows.
+func intersectCatalog(common, rows map[string]gateway.Reasoning) {
+	for id, other := range rows {
+		if _, ok := common[id]; !ok && len(other.Levels) > 0 {
+			common[id] = gateway.Reasoning{NoCommonLevels: true, PoolLevels: "incomplete"}
 		}
 	}
-	up.PublishReasoning(common)
+	for id, row := range common {
+		other := rows[id]
+		hadFixed := len(row.Levels) > 0 || len(other.Levels) > 0
+		missing := (len(row.Levels) == 0 && !row.NoCommonLevels) || len(other.Levels) == 0
+		row.Levels = slices.DeleteFunc(row.Levels, func(v string) bool { return !slices.Contains(other.Levels, v) })
+		if hadFixed && len(row.Levels) == 0 {
+			row.NoCommonLevels = true
+			if missing || row.PoolLevels == "incomplete" {
+				row.PoolLevels = "incomplete"
+			} else {
+				row.PoolLevels = "disjoint"
+			}
+		}
+		if row.Default != other.Default {
+			row.Default = ""
+		}
+		if row.MultiVersion != other.MultiVersion {
+			row.MultiVersion = ""
+		}
+		if row.Ultra != other.Ultra || !slices.Contains(row.Levels, row.Ultra) {
+			row.Ultra, row.MultiVersion = "", ""
+		}
+		row.Persistent = row.Persistent && other.Persistent
+		row.Features = slices.DeleteFunc(row.Features, func(f string) bool { return !slices.Contains(other.Features, f) })
+		old := row
+		row.Native = nil
+		row.Declarations = nil
+		for _, p := range textProtocols {
+			n := gateway.CommonNative(old.Declaration(p), other.Declaration(p))
+			// No shared fallback needs masking when the pool has no levels.
+			if n != nil && n.Scoped && len(row.Levels) == 0 && len(n.Levels) == 0 && !n.Thinking && len(n.Features) == 0 {
+				continue
+			}
+			row.Declare(n)
+		}
+		if len(row.Levels) == 0 && !row.NoCommonLevels && !row.Persistent && len(row.Features) == 0 && len(row.Declarations) == 0 {
+			delete(common, id)
+		} else {
+			common[id] = row
+		}
+	}
+}
+
+func (s *Server) poolCatalog(ctx context.Context, up *gateway.Upstream, first map[string]gateway.Reasoning) map[string]gateway.Reasoning {
+	protocols := slices.Collect(maps.Keys(up.Protocols))
+	proto := nativeCatalogProtocol(up.Type, protocols)
+	common := first
+	for i, key := range up.APIKeys {
+		if i == 0 && first != nil {
+			continue
+		}
+		var rows map[string]gateway.Reasoning
+		if proto != "" {
+			rows, _ = s.readNativeCatalog(ctx, up.BaseURL, key, up.ProxyURL, proto, nil, protocols...)
+		} else {
+			rows = s.readCatalogLevels(ctx, up.BaseURL, key, up.ProxyURL, up.ResponsesMode == "magpie", nil, false, protocols...)
+		}
+		if rows == nil {
+			return nil
+		}
+		if i == 0 {
+			common = rows
+		} else {
+			intersectCatalog(common, rows)
+		}
+	}
+	return common
+}
+
+func (s *Server) refreshReasoning(ctx context.Context, up *gateway.Upstream) {
+	ticket := s.gw.BeginCatalog(up, false)
+	if ticket == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	s.gw.FinishCatalog(up, ticket, s.poolCatalog(ctx, up, nil))
 }
 
 // Run independently of inference, login and snapshot rebuilds. Never run
@@ -308,10 +369,7 @@ func (s *Server) StartReasoningRefresh(ctx context.Context) {
 			var wg sync.WaitGroup
 			slots := make(chan struct{}, 3)
 			for _, up := range s.gw.Snapshot().Accounts {
-				if !up.NeedsReasoningRefresh() || len(up.APIKeys) == 0 || up.Provider == "anthropic" || up.Provider == "gemini" {
-					continue
-				}
-				if p, ok := provider.Get(up.Provider); ok && (!p.Discover || p.DiscoverProbe != "" || p.DiscoverAPI != "") {
+				if !up.NeedsReasoningRefresh() || len(up.APIKeys) == 0 || !catalogProvider(up.Provider) {
 					continue
 				}
 				select {

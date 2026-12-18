@@ -273,7 +273,7 @@ func (g *Gateway) forwardWS(ctx context.Context, r *request, u *Upstream, a atte
 		}
 		g.fail(r, newErr(rec.StatusCode, "ws_disconnected", rec.Error))
 	}
-	if writeWS(ctx, s.up, body) != nil {
+	if writeImageWS(ctx, s.up, body, r.images) != nil {
 		fail(false)
 		return
 	}

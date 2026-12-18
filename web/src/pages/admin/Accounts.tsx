@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Grid,
   Input,
   Modal,
   Popconfirm,
@@ -64,6 +65,7 @@ function saveCols(cols: OptionalCol[]) {
 }
 
 export default function Accounts() {
+  const { md } = Grid.useBreakpoint();
   const { t } = useTranslation(['accounts', 'common']);
   const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const { message } = App.useApp();
@@ -82,6 +84,13 @@ export default function Accounts() {
   const listQ = useQuery({
     queryKey: ['admin', 'accounts', params],
     queryFn: () => accountsApi.list(params),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: q => {
+      const items = q.state.data?.items ?? [];
+      if (items.some(a => a.catalog_status?.state === 'refreshing' || a.catalog_status?.state === 'pending')) return 3000;
+      return items.some(a => a.catalog_status) ? 60000 : false;
+    },
     placeholderData: keepPreviousData,
   });
   const providers = providersQ.data ?? [];
@@ -125,7 +134,7 @@ export default function Accounts() {
     {
       title: t('accounts:columns.account'),
       key: 'account',
-      fixed: 'left',
+      fixed: md ? 'left' : undefined,
       width: 260,
       render: (_, a) => {
         const p = providerOf(a.provider);
@@ -249,7 +258,7 @@ export default function Accounts() {
     {
       title: t('accounts:columns.actions'),
       key: 'actions',
-      fixed: 'right',
+      fixed: md ? 'right' : undefined,
       width: 150,
       align: 'center',
       render: (_, a) => (

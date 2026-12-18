@@ -549,7 +549,7 @@ type Setting struct {
 
 func All() []any {
 	return []any{
-		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &APIKey{},
+		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &ModelCatalog{}, &APIKey{},
 		&CallLog{}, &UsageHourly{}, &RouteSample{}, &RouteDecision{},
 		&PolicyGroup{}, &SensitiveWord{}, &AuditSample{}, &AuditLog{}, &Setting{}, &ModelPrice{}, &ConfigSnapshot{},
 		&CustomTask{}, &RedemptionCode{}, &RedemptionUse{}, &InviteCode{}, &Announcement{}, &BalanceDebit{}, &BalanceAdjustment{},
@@ -728,4 +728,12 @@ type BalanceAdjustment struct {
 	AmountMicros int64 `gorm:"not null"`
 	Initial      bool
 	CreatedAt    time.Time
+}
+
+// ModelCatalog is disposable runtime metadata, never an account override.
+type ModelCatalog struct {
+	AccountID uint      `gorm:"primaryKey;autoIncrement:false"`
+	Identity  string    `gorm:"size:64;not null"`
+	FetchedAt time.Time `gorm:"not null"`
+	Payload   JSON      `gorm:"type:text;not null"`
 }

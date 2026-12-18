@@ -295,6 +295,7 @@ func (g *Gateway) HandleFiles(w http.ResponseWriter, r *http.Request) {
 	req := g.newRequest(w, r, model.ProtoOpenAIResponses)
 	defer g.releaseBudget(req)
 	req.endpointPath = filesPath
+	req.markFileRequest()
 	if r.Method == http.MethodGet {
 		g.listFiles(req)
 		return
@@ -307,32 +308,44 @@ func (g *Gateway) HandleFiles(w http.ResponseWriter, r *http.Request) {
 		g.fail(req, e)
 		return
 	}
+	if req.upload.local {
+		g.storeImage(req)
+		return
+	}
 	g.runSimple(req)
 }
 
 // Never relay a project-wide list. Return metadata saved at upload for this key.
-func (g *Gateway) listFiles(req *request) {
+func (g *Gateway) admitFileRead(req *request) func() {
 	p, e := g.authenticate(req.r)
 	if e != nil {
 		g.fail(req, e)
-		return
+		return nil
 	}
 	req.principal = p
 	grp := resolveGroup(g.snap.get(), p.GroupID)
 	if grp == nil {
 		g.fail(req, ErrGroupDisabled)
-		return
+		return nil
 	}
 	req.group = grp
 	g.activeUsers.touch(p.UserID)
 	g.keys.touch(p.KeyID)
 	if e := g.rates.admitPair("k:"+strconv.FormatUint(uint64(p.KeyID), 10), p.KeyRPM, p.KeyTPM, "g:"+strconv.FormatUint(uint64(grp.ID), 10), grp.RequestsPerMinute, grp.TokensPerMinute); e != nil {
 		g.fail(req, e)
-		return
+		return nil
 	}
 	release, e := g.acquire(req)
 	if e != nil {
 		g.fail(req, e)
+		return nil
+	}
+	return release
+}
+
+func (g *Gateway) listFiles(req *request) {
+	release := g.admitFileRead(req)
+	if release == nil {
 		return
 	}
 	defer release()
@@ -341,6 +354,7 @@ func (g *Gateway) listFiles(req *request) {
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
+	p, grp := req.principal, req.group
 	db := g.db.Model(&model.CustomTask{}).Where("user_id = ? AND api_key_id = ? AND endpoint = ? AND native = ?", p.UserID, p.KeyID, filesPath, true)
 	if p.KeyModels != nil || grp.Allowed != nil {
 		allowed := []string{}
@@ -365,7 +379,31 @@ func (g *Gateway) listFiles(req *request) {
 		db = db.Where("1=0")
 	}
 	asc := q.Get("order") == "asc"
-	if cursor := q.Get("after"); cursor != "" {
+	// Native rows keep their existing cursor order. Local images form a
+	// second page sequence. Messages clients only see Messages metadata.
+	local := g.images.list(req, asc)
+	cursor := q.Get("after")
+	if req.anthropic {
+		cursor = q.Get("after_id")
+		if before := q.Get("before_id"); before != "" {
+			i := slices.IndexFunc(local, func(f *imageFile) bool { return f.ID == before })
+			if i < 0 || cursor != "" {
+				g.fail(req, ErrEndpointNotFound)
+				return
+			}
+			local = local[:i]
+		}
+		db = db.Where("1=0")
+	}
+	if strings.HasPrefix(cursor, imagePrefix) {
+		i := slices.IndexFunc(local, func(f *imageFile) bool { return f.ID == cursor })
+		if i < 0 {
+			g.fail(req, ErrEndpointNotFound)
+			return
+		}
+		local = local[i+1:]
+		db = db.Where("1=0")
+	} else if cursor != "" {
 		var row model.CustomTask
 		if db.Session(&gorm.Session{}).Where("task_id = ?", cursor).First(&row).Error != nil {
 			g.fail(req, ErrEndpointNotFound)
@@ -399,9 +437,25 @@ func (g *Gateway) listFiles(req *request) {
 		last = t.TaskID
 		data = append(data, json.RawMessage(t.FileMetadata))
 	}
-	req.w.Header().Set("Content-Type", "application/json")
-	err := json.NewEncoder(req.w).Encode(map[string]any{"object": "list", "data": data, "first_id": first, "last_id": last, "has_more": len(rows) > limit})
-	g.finishTaskCall(req, 200, err)
+	for _, f := range local {
+		if len(data) >= limit {
+			break
+		}
+		if first == "" {
+			first = f.ID
+		}
+		last = f.ID
+		b, _ := json.Marshal(f.metadata())
+		data = append(data, b)
+	}
+	result := map[string]any{"data": data, "first_id": first, "last_id": last, "has_more": len(rows)+len(local) > limit}
+	if !req.anthropic {
+		result["object"] = "list"
+	} else if len(data) == 0 {
+		result["first_id"] = nil
+		result["last_id"] = nil
+	}
+	g.fileJSON(req, result)
 }
 
 func (g *Gateway) HandleResource(w http.ResponseWriter, r *http.Request) {
@@ -421,6 +475,13 @@ func (g *Gateway) HandleResource(w http.ResponseWriter, r *http.Request) {
 	req := g.newRequest(w, r, model.ProtoOpenAIResponses)
 	defer g.releaseBudget(req)
 	req.endpointPath = ep
+	if ep == filesPath {
+		req.markFileRequest()
+		if strings.HasPrefix(parts[1], imagePrefix) {
+			g.imageResource(req, parts[1], sub)
+			return
+		}
+	}
 	g.handleCustomTask(req, ep, parts[1], sub)
 }
 
@@ -515,6 +576,9 @@ func (g *Gateway) fileModel(req *request) string {
 				ups = req.snap.PassthroughFor(model.TypeText)
 			}
 			for _, u := range ups {
+				if req.upload.local && u.Type == model.TypeText {
+					return n
+				}
 				route, invalid := u.uploadRoute(name, req.upload)
 				if route != noUpload {
 					return n

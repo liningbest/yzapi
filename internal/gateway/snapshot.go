@@ -7,6 +7,7 @@ import (
 	"maps"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +36,7 @@ type Upstream struct {
 	reasoning         *reasoningCache
 	ID                uint
 	Name              string
+	AccountType       string
 	Provider          string
 	Type              string
 	BaseURL           string
@@ -428,6 +430,7 @@ func (s *Snapshot) ModelGroupNameFor(g *GroupView, m string) string {
 }
 
 type snapshotHolder struct {
+	mu     sync.Mutex
 	db     *gorm.DB
 	cipher *crypto.Cipher
 	cur    atomic.Pointer[Snapshot]
@@ -436,6 +439,8 @@ type snapshotHolder struct {
 func (h *snapshotHolder) get() *Snapshot { return h.cur.Load() }
 
 func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	virtualModel, smartEnabled := sr.VirtualModel, sr.Enabled
 	snap := &Snapshot{
 		SmartRoute:  sr,
@@ -489,7 +494,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		for ki, kv := range keys {
 			keyHashes[ki] = crypto.HashAPIKey(kv)
 		}
-		u := &Upstream{ProbeIdentity: ProbeIdentity(a),
+		u := &Upstream{ProbeIdentity: ProbeIdentity(a), AccountType: a.AccountType,
 			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type,
 			BaseURL: strings.TrimRight(a.BaseURL, "/"), APIKey: key, APIKeys: keys, APIKeyHashes: keyHashes, keyCursor: &atomic.Uint64{},
 			ProxyURL: strings.TrimSpace(a.ProxyURL), AuthHeader: auth,
@@ -514,11 +519,12 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		for _, pr := range a.Protocols {
 			u.Protocols[pr] = true
 		}
-		if a.Type == model.TypeText && len(a.Mappings) > 0 && !u.HasProtocol(model.ProtoCustomJSON) && (u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses)) {
-			u.reasoning = &reasoningCache{}
+		if a.Type == model.TypeText && len(a.Mappings) > 0 && !u.HasProtocol(model.ProtoCustomJSON) &&
+			(u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses) || u.HasProtocol(model.ProtoAnthropicMessages) || u.HasProtocol(model.ProtoGemini)) {
+			u.reasoning = &reasoningCache{identity: CatalogIdentity(a)}
 		}
 		for _, m := range a.Mappings {
-			if len(m.ReasoningLevels) > 0 && u.reasoning != nil {
+			if len(m.ReasoningLevels) > 0 && u.reasoning != nil && (u.HasProtocol(model.ProtoOpenAIChat) || u.HasProtocol(model.ProtoOpenAIResponses)) {
 				if u.MappingLevels == nil {
 					u.MappingLevels = make(map[string][]string)
 				}
@@ -539,10 +545,12 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 			modelProviders[m.RequestModel][a.Provider] = true
 		}
 		if prev := h.get(); prev != nil && u.reasoning != nil {
-			old := prev.Accounts[a.ID]
-			if old != nil && old.reasoning != nil && old.ProbeIdentity == u.ProbeIdentity &&
-				(old.ResponsesMode == "magpie") == (u.ResponsesMode == "magpie") && old.HasProtocol(model.ProtoOpenAIResponses) == u.HasProtocol(model.ProtoOpenAIResponses) && maps.Equal(old.Mappings, u.Mappings) {
-				u.reasoning = old.reasoning
+			if old := prev.Accounts[a.ID]; old != nil && old.reasoning != nil && old.reasoning.identity == u.reasoning.identity {
+				if maps.Equal(old.Mappings, u.Mappings) {
+					u.reasoning = old.reasoning
+				} else {
+					u.inheritCatalog(old.reasoning.current.Load())
+				}
 			}
 		}
 		snap.Accounts[a.ID] = u
@@ -628,6 +636,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 			slog.Warn("custom endpoint declared both synchronous and asynchronous; serving it as asynchronous", "path", ep)
 		}
 	}
+	h.restoreCatalogs(snap)
 	h.cur.Store(snap)
 	return nil
 }

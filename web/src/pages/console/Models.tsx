@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Button, Card, Grid, Input, Select, Segmented, Skeleton, Typography } from 'antd';
 import { ReadOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { userApi } from '@/api';
+import { useUserModels } from './models/useUserModels';
 import { EmptyState, FilterBar, PageHeader } from '@/components';
 import type { ModelType, UserModel } from '@/types';
 import { MODEL_TYPES } from '@/utils/constants';
@@ -19,7 +18,7 @@ export default function Models() {
   const [keyword, setKeyword] = useState('');
   const [docOpen, setDocOpen] = useState(false);
 
-  const query = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
+  const query = useUserModels();
   const models: UserModel[] = useMemo(() => query.data?.models ?? [], [query.data]);
   const baseUrl = query.data?.base_url ?? '';
 

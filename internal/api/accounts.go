@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	neturl "net/url"
 	"slices"
@@ -202,18 +203,59 @@ func (s *Server) accountView(a *model.Account) gin.H {
 	if a.Mappings == nil {
 		a.Mappings = []model.ModelMapping{}
 	}
+	var status *gateway.CatalogStatus
 	var discovered map[string]gateway.Reasoning
-	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && up.ProbeIdentity == gateway.ProbeIdentity(a) {
+	var verified map[string]map[string][]string
+	var checkedFeatures map[string][]string
+	if up := s.gw.Snapshot().Accounts[a.ID]; up != nil && len(up.APIKeys) > 0 && up.MatchesCatalog(a) && catalogProvider(a.Provider) {
+		status = up.CatalogStatus()
+		for _, m := range a.Mappings {
+			actual := m.UpstreamModel
+			if actual == "" {
+				actual = m.RequestModel
+			}
+			if up.Mappings[m.RequestModel] != m.UpstreamModel {
+				continue
+			}
+			for _, p := range a.Protocols {
+				if levels := s.verifiedLevels(up, m.RequestModel, actual, p); len(levels) > 0 {
+					if verified == nil {
+						verified = map[string]map[string][]string{}
+					}
+					if verified[m.RequestModel] == nil {
+						verified[m.RequestModel] = map[string][]string{}
+					}
+					verified[m.RequestModel][p] = levels
+				}
+			}
+			if up.HasProtocol(model.ProtoOpenAIResponses) {
+				for _, f := range capabilities {
+					if s.checks.verified(probeScope{up.ProbeIdentity, m.RequestModel, actual, f}, len(up.APIKeys)) {
+						if checkedFeatures == nil {
+							checkedFeatures = map[string][]string{}
+						}
+						checkedFeatures[m.RequestModel] = append(checkedFeatures[m.RequestModel], f)
+					}
+				}
+			}
+		}
 		if rows := up.DiscoveredReasoning(); len(rows) > 0 {
 			discovered = map[string]gateway.Reasoning{}
 			for _, m := range a.Mappings {
-				if row, ok := rows[m.UpstreamModel]; ok {
-					discovered[m.UpstreamModel] = row
+				name := m.UpstreamModel
+				if name == "" {
+					name = m.RequestModel
+				}
+				if row, ok := rows[name]; ok {
+					discovered[name] = row
 				}
 			}
 		}
 	}
 	return gin.H{
+		"catalog_status":       status,
+		"verified_efforts":     verified,
+		"verified_features":    checkedFeatures,
 		"discovered_reasoning": discovered,
 		"id":                   a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
 		"base_url": a.BaseURL, "proxy_url": redactProxyURL(a.ProxyURL), "has_key": key != "", "api_key_masked": maskKey(key),
@@ -683,6 +725,7 @@ func (s *Server) updateAccount(c *gin.Context) {
 			return
 		}
 	}
+	before := gateway.CatalogIdentity(&a)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		upd := map[string]any{"name": in.Name, "provider": in.Provider, "account_type": in.AccountType, "base_url": in.BaseURL, "proxy_url": in.ProxyURL,
 			// A plain []string in an Updates map is rendered by gorm as a SQL row value "(?, ?)"
@@ -722,6 +765,9 @@ func (s *Server) updateAccount(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
+	if gateway.CatalogIdentity(&a) != before {
+		s.discardCatalog(id, before)
+	}
 	if keyChanged || baseChanged {
 		s.gw.ResetHealth(a.ID) // the old cooldown belonged to the old endpoint / credentials
 	}
@@ -735,6 +781,18 @@ func (s *Server) updateAccount(c *gin.Context) {
 func mustDecrypt(s *Server, enc string) string {
 	v, _ := s.cipher.Decrypt(enc)
 	return v
+}
+
+// The catalog is disposable. Keep cleanup outside the account transaction
+// (a failed SQL statement would abort the entire transaction on PostgreSQL).
+func (s *Server) discardCatalog(id uint, identity string) {
+	q := s.db.Where("account_id = ?", id)
+	if identity != "" {
+		q = q.Where("identity = ?", identity)
+	}
+	if err := q.Delete(&model.ModelCatalog{}).Error; err != nil {
+		slog.Warn("catalog cleanup unavailable", "account", id, "error", err)
+	}
 }
 
 func (s *Server) deleteAccount(c *gin.Context) {
@@ -756,6 +814,7 @@ func (s *Server) deleteAccount(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
+	s.discardCatalog(id, "")
 	if !s.reloadRuntimes(c, "vector", "gateway") {
 		return
 	}
@@ -859,6 +918,9 @@ func (s *Server) discoverModels(c *gin.Context) {
 	if in.AccountID > 0 {
 		var a model.Account
 		if err := s.db.First(&a, in.AccountID).Error; err == nil {
+			if in.AccountType == "" {
+				in.AccountType = a.AccountType
+			}
 			if in.Type == "" {
 				in.Type = a.Type
 			}
@@ -907,24 +969,56 @@ func (s *Server) discoverModels(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 	defer cancel()
-	reasoning := hasReasoningProtocol(in.Type, in.Protocols)
-	if p, ok := provider.Get(in.Provider); ok && (!p.Discover || p.DiscoverProbe != "" || p.DiscoverAPI != "") {
-		reasoning = false
+	reasoning := hasReasoningProtocol(in.Type, in.Protocols) && catalogProvider(in.Provider)
+	native := nativeCatalogProtocol(in.Type, in.Protocols)
+	discoverProto := native
+	if discoverProto == "" {
+		switch {
+		case in.Provider == "anthropic":
+			discoverProto = model.ProtoAnthropicMessages
+		case !reasoning && geminiEndpoint(in.Provider, in.AccountType, in.Protocols):
+			discoverProto = model.ProtoGemini
+		}
 	}
-	discoverProto := ""
-	switch {
-	case in.Provider == "anthropic":
-		discoverProto = model.ProtoAnthropicMessages
-	case !reasoning && geminiEndpoint(in.Provider, in.AccountType, in.Protocols):
-		discoverProto = model.ProtoGemini
+	catalogEnabled := catalogProvider(in.Provider) && (native != "" || reasoning && discoverProto == "")
+	up := s.gw.Snapshot().Accounts[in.AccountID]
+	matches := catalogEnabled && up != nil && up.Type == in.Type && up.BaseURL == base && up.ProxyURL == proxyURL && up.Provider == in.Provider && up.AccountType == in.AccountType &&
+		len(up.APIKeys) > 0 && up.APIKeys[0] == key && len(up.Protocols) == len(in.Protocols) && (in.ResponsesMode == "magpie") == (up.ResponsesMode == "magpie")
+	seenProtocols := map[string]bool{}
+	for _, p := range in.Protocols {
+		matches = matches && up.HasProtocol(p) && !seenProtocols[p]
+		seenProtocols[p] = true
 	}
+	var ticket uint64
+	if matches {
+		ticket = s.gw.BeginCatalog(up, true)
+		if ticket == 0 {
+			fail(c, 409, "stale_discovery", "账号配置已更新，请重新发现模型")
+			return
+		}
+	}
+	defer func() {
+		if ticket != 0 {
+			s.gw.FinishCatalog(up, ticket, nil)
+		}
+	}()
+	catalogBase := base
 	resp, err := s.upstreamRequest(ctx, http.MethodGet, base+"/models", key, discoverProto, proxyURL, nil)
+	if err == nil && catalogEnabled && versionedNativeFallback(native, base, resp.StatusCode) {
+		resp.Body.Close()
+		catalogBase += "/v1"
+		resp, err = s.upstreamRequest(ctx, http.MethodGet, catalogBase+"/models", key, discoverProto, proxyURL, nil)
+	}
 	if err != nil {
 		fail(c, 502, "discover_failed", "请求失败: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
+	if readErr != nil || len(raw) > 8<<20 {
+		fail(c, 502, "discover_failed", "模型目录读取失败或超过 8 MiB")
+		return
+	}
 	versioned := false
 	if reasoning && discoverProto == "" && (resp.StatusCode == 400 || resp.StatusCode == 404) {
 		// Preserve model discovery on relays that only expose a versioned list.
@@ -1001,34 +1095,49 @@ func (s *Server) discoverModels(c *gin.Context) {
 		return
 	}
 	out := gin.H{"models": models}
-	if reasoning && discoverProto == "" && discoverAPI == "" && discoverProbe == "" {
-		up := s.gw.Snapshot().Accounts[in.AccountID]
-		// A preview must not replace a saved account's catalog if it uses a
-		// different protocol, credential, provider, endpoint or proxy.
-		matches := up != nil && up.BaseURL == base && up.ProxyURL == proxyURL && up.Provider == in.Provider &&
-			len(up.APIKeys) > 0 && up.APIKeys[0] == key && len(up.Protocols) == len(in.Protocols) &&
-			(in.ResponsesMode == "magpie") == (up.ResponsesMode == "magpie")
-		for _, p := range in.Protocols {
-			matches = matches && up.HasProtocol(p)
-		}
-		if up != nil && len(up.APIKeys) > 1 {
-			if matches {
-				out["reasoning"] = up.DiscoveredReasoning()
+	if catalogEnabled && discoverAPI == "" && discoverProbe == "" {
+		var rows map[string]gateway.Reasoning
+		if native != "" {
+			var names []string
+			rows, names = s.readNativeCatalog(ctx, catalogBase, key, proxyURL, native, raw, in.Protocols...)
+			if names == nil {
+				fail(c, 502, "discover_failed", "上游模型目录无效，请稍后重试")
+				return
 			}
-			c.JSON(200, out)
+			out["models"] = names
+		} else {
+			rows = s.readCatalogLevels(ctx, base, key, proxyURL, in.ResponsesMode == "magpie", raw, versioned, in.Protocols...)
+		}
+		if native == "" && rows == nil && parseReasoningCatalog(raw) == nil {
+			fail(c, 502, "discover_failed", "上游模型目录无效或不完整，请稍后重试")
 			return
 		}
-		rows := s.readLevels(ctx, base, key, proxyURL, in.ResponsesMode == "magpie", raw, versioned)
-		if matches && rows != nil {
-			mapped := make(map[string]gateway.Reasoning)
-			for _, actual := range up.Mappings {
-				if row, ok := rows[actual]; ok {
-					mapped[actual] = row
-				}
+		if rows != nil && up != nil && len(up.APIKeys) > 1 {
+			if !matches {
+				// A preview can list model names but cannot speak for the saved pool.
+				out["catalog_status"] = gateway.CatalogStatus{State: "preview"}
+				c.JSON(200, out)
+				return
 			}
-			up.PublishReasoning(mapped)
+			rows = s.poolCatalog(ctx, up, rows)
 		}
-		if len(rows) > 0 {
+		if ticket != 0 {
+			current := s.gw.FinishCatalog(up, ticket, rows)
+			ticket = 0
+			if !current {
+				fail(c, 409, "stale_discovery", "账号配置或发现结果已更新，请重新发现模型")
+				return
+			}
+			out["catalog_status"] = up.CatalogStatus()
+			if rows == nil {
+				rows = up.DiscoveredReasoning()
+			}
+		} else if rows == nil {
+			out["catalog_status"] = gateway.CatalogStatus{State: "failed"}
+		} else {
+			out["catalog_status"] = gateway.CatalogStatus{State: "preview"}
+		}
+		if rows != nil {
 			out["reasoning"] = rows
 		}
 	}

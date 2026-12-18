@@ -1,3 +1,4 @@
+import { useUserModels } from './models/useUserModels';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Col, Input, InputNumber, Segmented, Row, Select, Space, Tag, Typography, message } from 'antd';
 import { PaperClipOutlined, SendOutlined, StopOutlined, ClearOutlined } from '@ant-design/icons';
@@ -8,7 +9,7 @@ import { PageHeader } from '@/components';
 import { useSiteStore } from '@/stores/site';
 import { useSearchParams } from 'react-router-dom';
 import { BalanceLink, RedeemButton } from './BalanceControls';
-import { hasCodexPersistent } from './models/reasoning';
+import { effortChoices, hasCodexPersistent } from './models/reasoning';
 import { play, attachmentTypes, type ChatMsg } from './playgroundRequest';
 
 export default function Playground() {
@@ -18,9 +19,9 @@ export default function Playground() {
   const balanceEnabled = useSiteStore((s) => s.balanceEnabled);
   const [params] = useSearchParams();
 
-  const modelsQ = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
+  const modelsQ = useUserModels();
   const annQ = useQuery({ queryKey: ['user', 'announcements'], queryFn: userApi.announcements });
-  const textModels = (modelsQ.data?.models ?? []).filter((m) => m.type === 'text' && (!m.protocols || m.protocols.some(p => p === 'openai-completions' || p === 'openai-responses')));
+  const textModels = (modelsQ.data?.models ?? []).filter((m) => m.type === 'text' && (!m.protocols || m.protocols.some(p => ['openai-completions', 'openai-responses', 'anthropic-messages', 'gemini-generate'].includes(p))));
   const [model, setModel] = useState(params.get('model') || '');
   const [apiKey, setApiKey] = useState<string>('');
   const [systemPrompt, setSystemPrompt] = useState<string>('');
@@ -29,7 +30,9 @@ export default function Playground() {
   const [streaming, setStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [proto, setProto] = useState(params.get('protocol') === 'responses' ? 'Responses' : 'Chat');
+  const requested = params.get('protocol');
+  const [proto, setProto] = useState(requested === 'responses' ? 'Responses' :
+    requested === 'anthropic-messages' ? 'Messages' : requested === 'gemini-generate' ? 'Gemini' : 'Chat');
   const [file, setFile] = useState<File>();
   const [limit, setLimit] = useState<number>();
   const [effort, setEffort] = useState<string>();
@@ -39,12 +42,15 @@ export default function Playground() {
   }, [model, textModels]);
   const current = textModels.find(m => m.name === model) ?? (!model ? textModels[0] : undefined);
   const activeModel = current?.name || '';
-  const available = ['Chat', 'Responses'].filter((_, i) => !current?.protocols ? !i :
-    current.protocols.includes(i ? 'openai-responses' : 'openai-completions'));
+  const protocols = current?.protocols ?? ['openai-completions'];
+  const available = ['Chat', 'Responses', 'Messages', 'Gemini'].filter((_, i) =>
+    protocols.includes(['openai-completions', 'openai-responses', 'anthropic-messages', 'gemini-generate'][i]));
   const protocol = available.includes(proto) ? proto : available[0];
   const responses = protocol === 'Responses';
-  const routes = (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
-  const fixed = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(v => routes.some(p => p.levels?.includes(v)));
+  const native = protocol === 'Messages' ? 'anthropic-messages' : protocol === 'Gemini' ? 'gemini-generate' : undefined;
+  const choices = effortChoices(current, native ?? (responses ? 'openai-responses' : 'openai-completions'));
+  const routes = native ? [] : (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
+  const fixed = choices.map(c => c.value);
   const persistent = available.includes('Responses') && current?.profiles?.some(hasCodexPersistent);
   const automatic = responses ? [...new Set(routes.flatMap(p => p.automatic ?? []))] : [];
   const special = [
@@ -52,7 +58,7 @@ export default function Playground() {
     ...(responses && persistent ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
   ];
   const selected = !file && effort && (fixed.includes(effort) || special.some(v => v.value === effort)) ? effort : undefined;
-  const types = attachmentTypes(current, responses);
+  const types = native ? [] : attachmentTypes(current, responses);
   const video = file?.type === 'video/mp4';
   const reset = () => { setMessages([]); setFile(undefined); setEffort(undefined); setLimit(undefined); };
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -76,10 +82,10 @@ export default function Playground() {
     setStreaming(true);
     try {
       await play({ baseUrl, model: activeModel, key: apiKey.trim(), prompt, system: systemPrompt, file, limit,
-        effort: selected, responses, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
+        effort: selected, responses, native, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
         cleanupWarning: () => message.warning(t('portal.cleanup'), 10),
         emit: text => {
-          ttftMs ??= Math.round(performance.now() - start);
+          if (!native && !video) ttftMs ??= Math.round(performance.now() - start);
           acc += text;
           update(acc);
         },
@@ -150,13 +156,15 @@ export default function Playground() {
           </Col>
         </Row>
         <Space wrap style={{ marginTop: 16 }}>
-          <Segmented disabled={streaming} value={protocol} options={available} onChange={p => { reset(); setProto(String(p)); }} />
+          <Segmented style={{ maxWidth: '100%', overflowX: 'auto' }} disabled={streaming} value={protocol} options={available} onChange={p => { reset(); setProto(String(p)); }} />
           {!video && <InputNumber min={1} precision={0} disabled={streaming} style={{ width: 165 }} value={limit ?? null}
             placeholder={t('portal.limit')} onChange={v => setLimit(v || undefined)} />}
           {!file && (fixed.length > 0 || special.length > 0) && <Select allowClear disabled={streaming} style={{ width: 190 }}
             placeholder={t('portal.effort')} value={selected} onChange={setEffort}
             options={[
-              ...(fixed.length ? [{ label: t('portal.effort'), options: fixed.map(v => ({ value: v, label: v })) }] : []),
+              ...(fixed.length ? [{ label: t('portal.effort'), options: choices.map(c => ({
+                value: c.value, label: c.value + ' · ' + (c.verified ? t('effortCheck.verified') : c.mixed ? t('reason.manual') + ' / ' + t('effortCheck.declared') : t(c.manual ? 'reason.manual' : 'effortCheck.declared')),
+              })) }] : []),
               ...(special.length ? [{ label: t('reason.modes'), options: special }] : []),
             ]} />}
           <input hidden type="file" ref={picker} accept={types.join(',')} onChange={e => {
@@ -168,11 +176,11 @@ export default function Playground() {
             setEffort(undefined);
             setFile(f);
           }} />
-          <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>
+          {!native && <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>}
           {file && <Tag closable={!streaming} onClose={() => setFile(undefined)} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{file.name}</Tag>}
         </Space>
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
-          {t('portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
+          {t(native ? 'catalog.hint' : 'portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
         </Typography.Paragraph>
         {!!automatic.length && <div style={{ fontSize: 12, marginTop: 6, overflowWrap: 'anywhere' }}>
           {t('reason.automatic')} · {automatic.map(f => t('adminExt.cap_' + f)).join(' / ')}

@@ -87,6 +87,25 @@ func geminiModelEntry(name string, mi ModelInfo) map[string]any {
 	}
 }
 
+func visibleGeminiEntry(mi ModelInfo, snap *Snapshot, grp *GroupView, conversion bool) map[string]any {
+	entry := geminiModelEntry(mi.Name, mi)
+	if mi.Type == model.TypeText && mi.Kind == "model" {
+		if n := nativeDeclaration(snap, mi.Name, model.ProtoGemini, grp, conversion); n != nil {
+			if n.Thinking {
+				entry["thinking"] = true
+			}
+			if len(n.Levels) > 0 {
+				levels := make([]string, len(n.Levels))
+				for i, level := range n.Levels {
+					levels[i] = strings.ToUpper(level)
+				}
+				entry["supportedThinkingLevels"] = levels
+			}
+		}
+	}
+	return entry
+}
+
 func (g *Gateway) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 	p, e := g.authenticate(r)
 	if e != nil {
@@ -112,9 +131,10 @@ func (g *Gateway) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 		if mi.Type != model.TypeText && mi.Type != model.TypeEmbedding {
 			continue // images and custom JSON endpoints have no Gemini surface
 		}
-		out = append(out, geminiModelEntry(mi.Name, mi))
+		out = append(out, visibleGeminiEntry(mi, snap, grp, g.settings.Get().Basic.ProtocolConversion))
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"models": out})
 }
 
@@ -140,7 +160,15 @@ func (g *Gateway) handleGeminiModel(w http.ResponseWriter, r *http.Request, name
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(geminiModelEntry(canonical, ModelInfo{Name: canonical, Type: typ}))
+	w.Header().Set("Cache-Control", "private, no-store")
+	mi := ModelInfo{Name: canonical, Type: typ}
+	for _, m := range snap.Models {
+		if m.Name == canonical && m.Type == typ {
+			mi = m
+			break
+		}
+	}
+	_ = json.NewEncoder(w).Encode(visibleGeminiEntry(mi, snap, grp, g.settings.Get().Basic.ProtocolConversion))
 }
 
 // handleGeminiCountTokens answers countTokens with a local estimate after the same auth,
@@ -148,17 +176,16 @@ func (g *Gateway) handleGeminiModel(w http.ResponseWriter, r *http.Request, name
 func (g *Gateway) handleGeminiCountTokens(w http.ResponseWriter, r *http.Request, name string) {
 	req := g.newRequest(w, r, model.ProtoGemini)
 	req.pathModel = name
-	defer func() {
-		if req.reserved > 0 {
-			g.bodyBudget.release(req.reserved)
-		}
-	}()
+	defer g.releaseBudget(req)
 	if e := g.prepare(req); e != nil {
 		writeErrorProto(w, model.ProtoGemini, e)
 		return
 	}
 	raw := req.ensureRaw()
 	n := len(raw["contents"]) + len(raw["systemInstruction"])
+	if req.images != nil {
+		n += int(req.inputSize()) - len(req.body)
+	}
 	if gcr, ok := raw["generateContentRequest"]; ok {
 		n += len(gcr)
 	}

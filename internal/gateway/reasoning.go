@@ -2,26 +2,111 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"yzapi/internal/model"
 )
 
+// NativeCapabilities describes a single native protocol, independent of Responses settings.
+type NativeCapabilities struct {
+	MessagesComplete bool     `json:"messages_complete,omitempty"` // all required flags explicitly reported
+	Protocol         string   `json:"protocol"`
+	Scoped           bool     `json:"scoped,omitempty"` // explicit per-protocol override, including an empty list
+	Thinking         bool     `json:"thinking,omitempty"`
+	Levels           []string `json:"levels,omitempty"`
+	Features         []string `json:"features,omitempty"`
+}
+
+// CommonNative intersects compatible declarations without mutating either snapshot.
+func CommonNative(first, other *NativeCapabilities) *NativeCapabilities {
+	if first == nil || other == nil {
+		// An empty pool intersection must not reopen the shared level list.
+		for _, d := range []*NativeCapabilities{first, other} {
+			if d != nil && d.Scoped {
+				return &NativeCapabilities{Protocol: d.Protocol, Scoped: true}
+			}
+		}
+		return nil
+	}
+	if first.Protocol != other.Protocol {
+		return nil
+	}
+	n := *first
+	n.Scoped = first.Scoped || other.Scoped
+	n.MessagesComplete = first.MessagesComplete && other.MessagesComplete
+	n.Thinking = first.Thinking && other.Thinking
+	n.Levels = slices.DeleteFunc(slices.Clone(n.Levels), func(v string) bool { return !slices.Contains(other.Levels, v) })
+	n.Features = slices.DeleteFunc(slices.Clone(n.Features), func(v string) bool { return !slices.Contains(other.Features, v) })
+	if !n.MessagesComplete && !n.Scoped && !n.Thinking && len(n.Levels) == 0 && len(n.Features) == 0 {
+		return nil
+	}
+	return &n
+}
+
 // Reasoning is an allowlisted view of a catalog entry. Never copy upstream
 // instructions, names, descriptions or other free text to downstream clients.
 type Reasoning struct {
-	Levels       []string `json:"levels,omitempty"`
-	Default      string   `json:"default,omitempty"`
-	MultiVersion string   `json:"multi_agent_version,omitempty"`
-	Ultra        string   `json:"ultra_effort,omitempty"`
-	Persistent   bool     `json:"persistent,omitempty"`
-	Features     []string `json:"responses_features,omitempty"`
+	// Declarations never implicitly grant routing features. Native remains
+	// readable for older snapshots and clients with a single native protocol.
+	Declarations map[string]*NativeCapabilities `json:"declarations,omitempty"`
+	Native       *NativeCapabilities            `json:"native,omitempty"`
+	Levels       []string                       `json:"levels,omitempty"`
+	Default      string                         `json:"default,omitempty"`
+	MultiVersion string                         `json:"multi_agent_version,omitempty"`
+	Ultra        string                         `json:"ultra_effort,omitempty"`
+	Persistent   bool                           `json:"persistent,omitempty"`
+	Features     []string                       `json:"responses_features,omitempty"`
 	// A Persistent-only catalog leaves fixed levels unknown. A key pool
 	// with declared but disjoint levels must reject explicit fixed efforts.
-	NoCommonLevels bool `json:"-"`
+	NoCommonLevels bool   `json:"-"`
+	PoolLevels     string `json:"pool_levels,omitempty"` // admin explanation, never a grant
+}
+
+func (r Reasoning) Declaration(proto string) *NativeCapabilities {
+	if d := r.Declarations[proto]; d != nil && d.Protocol == proto {
+		return d
+	}
+	if r.Native != nil && r.Native.Protocol == proto {
+		return r.Native
+	}
+	return nil
+}
+
+func (r *Reasoning) Declare(d *NativeCapabilities) {
+	if d == nil {
+		return
+	}
+	if r.Declarations == nil {
+		r.Declarations = make(map[string]*NativeCapabilities)
+	}
+	r.Declarations[d.Protocol] = d
+	if d.Protocol == model.ProtoAnthropicMessages || d.Protocol == model.ProtoGemini {
+		if r.Native == nil || r.Native.Protocol == d.Protocol || d.Protocol == model.ProtoAnthropicMessages {
+			r.Native = d
+		}
+	}
+}
+
+// Filter the presentation layer only. Existing manual constraints still apply
+// to OpenAI requests, independently of the native protocol declarations.
+func (u *Upstream) AllowedLevels(name, proto string, levels []string, grp *GroupView) []string {
+	cap, limited := effortRank(grp.MaxReasoningEffort)
+	var manual []string
+	if proto == model.ProtoOpenAIChat || proto == model.ProtoOpenAIResponses {
+		manual = u.MappingLevels[name]
+		row := u.DiscoveredReasoning()[u.mapModel(name)]
+		if len(manual) == 0 {
+			if row.NoCommonLevels {
+				return nil
+			}
+			manual = row.Levels
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(levels), func(l string) bool {
+		return !FixedEffort(l) || limited && effortExceeds(l, cap) || len(manual) > 0 && !slices.Contains(manual, l)
+	})
 }
 
 var fixedLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -55,56 +140,14 @@ func NormalizeReasoning(levels []string, def, multi string) Reasoning {
 	return r
 }
 
-// The cache survives routing-only reloads. A different credential pool,
-// provider, endpoint or proxy always starts with an empty catalog.
-type reasoningCache struct {
-	current atomic.Pointer[reasoningCatalog]
-}
-type reasoningCatalog struct {
-	models           map[string]Reasoning
-	refresh, expires time.Time
-}
-
-func (u *Upstream) NeedsReasoningRefresh() bool {
-	if u.reasoning == nil {
-		return false
-	}
-	c := u.reasoning.current.Load()
-	return c == nil || time.Now().After(c.refresh)
-}
-
-// PublishReasoning takes ownership of an immutable, key-pool-wide result.
-// An error never replaces working metadata with an empty or partial result.
-func (u *Upstream) PublishReasoning(rows map[string]Reasoning) {
-	if u.reasoning == nil {
-		return
-	}
-	now := time.Now()
-	next := reasoningCatalog{models: rows, refresh: now.Add(3 * time.Hour), expires: now.Add(6 * time.Hour)}
-	if rows == nil {
-		if c := u.reasoning.current.Load(); c != nil && now.Before(c.expires) {
-			next = *c
-		}
-		next.refresh = now.Add(15 * time.Minute)
-	}
-	u.reasoning.current.Store(&next)
-}
-
-func (u *Upstream) DiscoveredReasoning() map[string]Reasoning {
-	if u.reasoning != nil {
-		if c := u.reasoning.current.Load(); c != nil && time.Now().Before(c.expires) {
-			return c.models
-		}
-	}
-	return nil
-}
-
 func (u *Upstream) reasoningFor(name string) Reasoning {
 	actual := u.mapModel(name)
 	r := u.DiscoveredReasoning()[actual]
 	if manual := u.MappingLevels[name]; len(manual) > 0 {
 		override := NormalizeReasoning(manual, r.Default, r.Ultra)
 		override.Persistent = r.Persistent
+		override.Native = r.Native
+		override.Declarations = r.Declarations
 		if override.Ultra != "" {
 			override.MultiVersion = r.MultiVersion
 		}
@@ -118,6 +161,27 @@ func (u *Upstream) AllowedReasoning(name string, grp *GroupView) Reasoning {
 	r := u.reasoningFor(name)
 	// A directory entry never grants a subscription feature on its own.
 	r.Features = nil // raw declarations are admin-only
+	if r.Native != nil || len(r.Declarations) > 0 {
+		r.Declarations = maps.Clone(r.Declarations)
+		if r.Native != nil {
+			r.Declare(r.Native)
+		}
+		for proto, n := range r.Declarations {
+			if n == nil {
+				continue
+			}
+			d := *n
+			if proto == model.ProtoOpenAIResponses && slices.Contains(n.Features, "audio_input") && !u.ResponseFeature(name, "audio").Listed {
+				d.Features = slices.DeleteFunc(slices.Clone(n.Features), func(f string) bool { return f == "audio_input" })
+				if !n.Scoped && len(d.Features) == 0 && !n.Thinking && len(n.Levels) == 0 {
+					delete(r.Declarations, proto)
+					continue
+				}
+			}
+			d.Levels = u.AllowedLevels(name, proto, n.Levels, grp)
+			r.Declare(&d)
+		}
+	}
 	r.Persistent = grp.AllowCodexPersistent && grp.PersistentMaxTokens == 0 &&
 		u.HasProtocol(model.ProtoOpenAIResponses) && u.ResponseFeature(name, "codex_persistent").Listed
 	if cap, ok := effortRank(grp.MaxReasoningEffort); ok {
@@ -133,6 +197,21 @@ func (u *Upstream) AllowedReasoning(name string, grp *GroupView) Reasoning {
 	return r.withDefault()
 }
 
+// DisplayFor narrows shared OpenAI hints without changing the routing policy.
+// A manual override is authoritative. An explicit empty scope hides inherited
+// levels but does not forbid requests on an otherwise compatible relay.
+func (r Reasoning) DisplayFor(proto string, manual bool) Reasoning {
+	if d := r.Declaration(proto); !manual && d != nil && d.Scoped {
+		r.Levels = d.Levels
+		if !slices.Contains(r.Levels, r.Ultra) {
+			r.Ultra, r.MultiVersion = "", ""
+		}
+		r = r.withDefault()
+	}
+	r.Native, r.Declarations, r.PoolLevels = nil, nil, ""
+	return r
+}
+
 func (r Reasoning) withDefault() Reasoning {
 	if !slices.Contains(r.Levels, r.Default) {
 		r.Default = ""
@@ -143,6 +222,28 @@ func (r Reasoning) withDefault() Reasoning {
 		}
 	}
 	return r
+}
+
+// Native output settings are audit data. They must never become OpenAI
+// routing constraints, even when the account also supports OpenAI.
+func (r *request) nativeLogEffort() string {
+	var v string
+	switch r.proto {
+	case model.ProtoAnthropicMessages:
+		if sp := r.scan.outputConfigSpan; sp.valid() {
+			v = jsonString(jsonObject(r.fieldBytes(sp)), "effort")
+		}
+	case model.ProtoGemini:
+		if sp := r.scan.generationConfigSpan; sp.valid() {
+			config := jsonObject(r.fieldBytes(sp))
+			v = jsonString(jsonObject(config["thinkingConfig"]), "thinkingLevel")
+		}
+	}
+	v = strings.ToLower(strings.TrimSpace(v))
+	if FixedEffort(v) {
+		return v
+	}
+	return ""
 }
 
 func (r *request) readEffort() string {
@@ -312,12 +413,18 @@ func catalogReasoning(snap *Snapshot, name string, grp *GroupView, responsesOnly
 			continue
 		}
 		info := u.AllowedReasoning(name, grp)
-		levels = append(levels, info.Levels...)
-		if out.Default == "" {
-			out.Default = info.Default
-		}
-		if out.Ultra == "" && info.Ultra != "" && !hideMax {
-			out.Ultra, out.MultiVersion = info.Ultra, info.MultiVersion
+		for _, p := range []string{model.ProtoOpenAIResponses, model.ProtoOpenAIChat} {
+			if !u.HasProtocol(p) || (responsesOnly && p == model.ProtoOpenAIChat) {
+				continue
+			}
+			display := info.DisplayFor(p, len(u.MappingLevels[name]) > 0)
+			levels = append(levels, display.Levels...)
+			if out.Default == "" {
+				out.Default = display.Default
+			}
+			if out.Ultra == "" && display.Ultra != "" && !hideMax {
+				out.Ultra, out.MultiVersion = display.Ultra, display.MultiVersion
+			}
 		}
 		out.Persistent = out.Persistent || info.Persistent
 	}
@@ -328,6 +435,73 @@ func catalogReasoning(snap *Snapshot, name string, grp *GroupView, responsesOnly
 	}
 	return out.withDefault()
 }
+
+// Never combine native claims across protocols or advertise a level that
+// another eligible account on the same protocol did not declare.
+func nativeDeclaration(snap *Snapshot, name, proto string, grp *GroupView, conversion bool) *NativeCapabilities {
+	var common *NativeCapabilities
+	for _, u := range snap.UpstreamsFor(name) {
+		if u.Type != model.TypeText || pickProto(u, proto, conversion) == "" {
+			continue
+		}
+		if !u.HasProtocol(proto) {
+			return nil // a converted fallback can drop the native settings
+		}
+		n := u.AllowedReasoning(name, grp).Declaration(proto)
+		if n == nil || n.Protocol != proto {
+			return nil
+		}
+		if common == nil {
+			common = n
+		} else {
+			common = CommonNative(common, n)
+			if common == nil {
+				return nil
+			}
+		}
+	}
+	return common
+}
+
+// Emit only the native reasoning fields a Models client can use. Never copy
+// upstream descriptions, tool availability or instructions into SDK responses.
+func addMessagesThinking(entry map[string]any, mi ModelInfo, snap *Snapshot, grp *GroupView, conversion bool) {
+	// Anthropic clients validate the complete shape when capabilities is
+	// present. Advertise only fields confirmed on every eligible route.
+	entry["lifecycle"] = "active"
+	if mi.Kind != "model" || mi.Type != model.TypeText {
+		return
+	}
+	n := nativeDeclaration(snap, mi.Name, model.ProtoAnthropicMessages, grp, conversion)
+	// The whole block is optional. Omitting it preserves "unknown" on
+	// partial catalogs and snapshots cached before presence was tracked.
+	if n == nil || !n.MessagesComplete {
+		return
+	}
+	flag := func(ok bool) map[string]bool { return map[string]bool{"supported": ok} }
+	has := func(name string) bool { return slices.Contains(n.Features, name) }
+	effort := map[string]any{"supported": len(n.Levels) > 0}
+	for _, level := range []string{"low", "medium", "high", "max"} {
+		effort[level] = flag(slices.Contains(n.Levels, level))
+	}
+	if slices.Contains(n.Levels, "xhigh") {
+		effort["xhigh"] = flag(true)
+	}
+	entry["capabilities"] = map[string]any{
+		"effort": effort,
+		"thinking": map[string]any{"supported": n.Thinking, "types": map[string]any{
+			"adaptive": flag(has("adaptive")), "between_tools": flag(has("between_tools")),
+			"disabled": flag(has("disabled")), "enabled": flag(has("enabled")),
+		}},
+		"image_input": flag(has("image_input")), "pdf_input": flag(has("pdf_input")),
+		"structured_outputs": flag(has("structured_outputs")),
+		"server_tools": map[string]any{"supported": has("web_search") || has("code_execution"),
+			"web_search": flag(has("web_search")), "code_execution": flag(has("code_execution"))},
+		"async_tools": flag(has("async_tools")), "batch": flag(has("batch")), "citations": flag(has("citations")),
+		"code_execution": flag(has("programmatic_code_execution")), "context_management": flag(has("context_management")),
+	}
+}
+
 func addReasoningFields(entry map[string]any, mi ModelInfo, snap *Snapshot, grp *GroupView, version string) {
 	if mi.Kind != "model" || mi.Type != model.TypeText {
 		return

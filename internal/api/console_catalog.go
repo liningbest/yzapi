@@ -40,6 +40,10 @@ func (c *recentChecks) record(k probeScope, index, count int, r capabilityResult
 func (c *recentChecks) verified(k probeScope, count int) bool {
 	c.RLock()
 	defer c.RUnlock()
+	return c.verifiedLocked(k, count)
+}
+
+func (c *recentChecks) verifiedLocked(k probeScope, count int) bool {
 	stamps := c.results[k]
 	if len(stamps) != max(1, count) {
 		return false
@@ -57,12 +61,15 @@ func (c *recentChecks) verified(k probeScope, count int) bool {
 // different routes into one profile, or expose upstream order/account count.
 type consoleProfile struct {
 	gateway.Reasoning
-	Chat      bool     `json:"chat,omitempty"`
-	ChatOnly  bool     `json:"chat_only,omitempty"`
-	Features  []string `json:"features"`
-	Automatic []string `json:"automatic,omitempty"`
-	Verified  []string `json:"verified"`
-	Context   int      `json:"context,omitempty"`
+	MixedLevels    bool     `json:"mixed_levels,omitempty"`
+	ManualLevels   bool     `json:"manual_levels,omitempty"`
+	ManualFeatures []string `json:"manual_features,omitempty"`
+	Chat           bool     `json:"chat,omitempty"`
+	ChatOnly       bool     `json:"chat_only,omitempty"`
+	Features       []string `json:"features"`
+	Automatic      []string `json:"automatic,omitempty"`
+	Verified       []string `json:"verified"`
+	Context        int      `json:"context,omitempty"`
 }
 type catalogRate struct {
 	Low      [3]float64 `json:"low"`
@@ -90,6 +97,10 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 	}
 	protocols := []string{}
 	profiles := map[string]consoleProfile{}
+	// Native requests keep their existing routing. Offer only declarations
+	// shared by all eligible native routes for this model and protocol.
+	native := map[string]*gateway.NativeCapabilities{}
+	verified := map[string][]string{}
 	var rate *catalogRate
 	unknown := m.Kind == "virtual"
 	for _, name := range names {
@@ -144,18 +155,55 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 				continue
 			}
 			info := up.AllowedReasoning(name, grp)
-			effortKey := strings.Join(info.Levels, "/") + "|" + info.Ultra + "|" + info.Default
-			if !up.HasProtocol(model.ProtoOpenAIResponses) {
-				if up.HasProtocol(model.ProtoOpenAIChat) && len(info.Levels) > 0 {
-					profiles["chat:"+effortKey] = consoleProfile{Reasoning: info, Chat: true, ChatOnly: true, Features: []string{}, Verified: []string{}}
+			for _, p := range textProtocols {
+				if !up.HasProtocol(p) {
+					if cfg.Basic.ProtocolConversion && (p == model.ProtoAnthropicMessages || p == model.ProtoGemini) {
+						// Converted fallbacks may not carry native controls.
+						native[p], verified[p] = nil, nil
+					}
+					continue
 				}
+				n := info.Declaration(p)
+				var levels []string
+				if _, mapped := up.Mappings[name]; mapped {
+					levels = up.AllowedLevels(name, p, s.verifiedLevels(up, name, actual, p), grp)
+				}
+				if prev, ok := verified[p]; ok {
+					levels = slices.DeleteFunc(levels, func(v string) bool { return !slices.Contains(prev, v) })
+				}
+				verified[p] = levels
+				if prev, ok := native[p]; ok {
+					n = gateway.CommonNative(prev, n)
+				}
+				native[p] = n
+			}
+			manual := len(up.MappingLevels[name]) > 0
+			hasResponses := up.HasProtocol(model.ProtoOpenAIResponses)
+			chat := up.HasProtocol(model.ProtoOpenAIChat)
+			chatInfo := info.DisplayFor(model.ProtoOpenAIChat, manual)
+			info = info.DisplayFor(model.ProtoOpenAIResponses, manual)
+			keyFor := func(r gateway.Reasoning) string {
+				return strings.Join(r.Levels, "/") + "|" + r.Ultra + "|" + r.Default
+			}
+			effortKey := keyFor(info)
+			if chat && (!hasResponses || keyFor(chatInfo) != effortKey) {
+				if len(chatInfo.Levels) > 0 {
+					key := "chat:" + keyFor(chatInfo)
+					prev, exists := profiles[key]
+					mixed := exists && (prev.MixedLevels || manual != prev.ManualLevels)
+					profiles[key] = consoleProfile{Reasoning: chatInfo, ManualLevels: manual && (!exists || prev.ManualLevels), MixedLevels: mixed, Chat: true, ChatOnly: true, Features: []string{}, Verified: []string{}}
+				}
+				chat = false
+			} else if !chat {
+				chat = cfg.Basic.ProtocolConversion
+			}
+			if !hasResponses {
 				continue
 			}
-			chat := up.HasProtocol(model.ProtoOpenAIChat) || cfg.Basic.ProtocolConversion
 			if chat {
 				effortKey += "|chat"
 			}
-			profile := consoleProfile{Reasoning: info, Chat: chat, Features: []string{}, Verified: []string{}}
+			profile := consoleProfile{Reasoning: info, ManualLevels: manual, Chat: chat, Features: []string{}, Verified: []string{}}
 			if gateway.NativeModel("gpt-6.3-astra", actual) {
 				profile.Context = 272000
 			}
@@ -170,6 +218,8 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 				}
 				if state.Automatic {
 					profile.Automatic = append(profile.Automatic, feature)
+				} else if !gateway.InheritsResponseFeatures(up.MappingFeatures[name]) || slices.Contains(up.MappingFeatures[name], "+"+feature) || (up.ResponsesMode != "" && len(up.ResponsesFeatures) > 0) {
+					profile.ManualFeatures = append(profile.ManualFeatures, feature)
 				}
 				profile.Features = append(profile.Features, feature)
 				if s.checks.verified(probeScope{up.ProbeIdentity, name, actual, feature}, len(up.APIKeys)) {
@@ -182,6 +232,9 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 			}
 			key := strings.Join(profile.Features, ",") + "|" + effortKey
 			if prev, exists := profiles[key]; exists {
+				profile.MixedLevels = prev.MixedLevels || prev.ManualLevels != profile.ManualLevels
+				profile.ManualLevels = prev.ManualLevels && profile.ManualLevels
+				profile.ManualFeatures = slices.DeleteFunc(profile.ManualFeatures, func(f string) bool { return !slices.Contains(prev.ManualFeatures, f) })
 				profile.Automatic = slices.DeleteFunc(profile.Automatic, func(f string) bool { return !slices.Contains(prev.Automatic, f) })
 				// Only advertise a check when every indistinguishable route passed it.
 				profile.Verified = slices.DeleteFunc(profile.Verified, func(f string) bool { return !slices.Contains(prev.Verified, f) })
@@ -196,6 +249,30 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 	item["protocols"] = protocols
 	if rate != nil && !unknown {
 		item["rates"] = rate
+	}
+	var declarations, compat []gateway.NativeCapabilities
+	for p, v := range verified {
+		if len(v) == 0 {
+			delete(verified, p)
+		}
+	}
+	if len(verified) > 0 {
+		item["verified_efforts"] = verified
+	}
+	for _, p := range protocols {
+		if n := native[p]; n != nil {
+			if p == model.ProtoOpenAIChat || p == model.ProtoOpenAIResponses {
+				compat = append(compat, *n)
+			} else {
+				declarations = append(declarations, *n)
+			}
+		}
+	}
+	if len(compat) > 0 {
+		item["protocol_declarations"] = compat
+	}
+	if len(declarations) > 0 {
+		item["native_profiles"] = declarations
 	}
 	if len(profiles) > 0 {
 		keys := make([]string, 0, len(profiles))

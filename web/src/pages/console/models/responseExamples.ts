@@ -1,4 +1,4 @@
-import { hasCodexPersistent } from './reasoning';
+import { effortChoices, hasCodexPersistent } from './reasoning';
 import type { UserModel } from '@/types';
 
 export function responseExamples(root: string, model: UserModel | undefined, label: (key: string) => string) {
@@ -20,7 +20,8 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
   ];
   const blocks = [{ title: 'Python · Responses', code: [...setup, ...post('"input": "Hello"')].join('\n') }];
   const routes = model.profiles?.filter(p => !p.chat_only);
-  const effort = routes?.find(p => p.default)?.default;
+  const choices = effortChoices(model, 'openai-responses');
+  const effort = routes?.find(p => choices.some(c => c.value === p.default))?.default ?? choices[0]?.value;
   if (effort) blocks.push({ title: 'Python · ' + label('effort'), code: [
     ...setup, ...post('"input": "Review this design", "reasoning": {"effort": ' + JSON.stringify(effort) + '}'),
   ].join('\n') });

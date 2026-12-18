@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,25 +14,70 @@ import (
 // functionResponse parts by function name, in order. When converting to/from OpenAI
 // Chat we synthesise ids ("call_<name>_<n>") and keep a name<->id mapping per request.
 
+// SDKs can mix proto field names (mime_type) with their JSON names
+// (inlineData) in the same part. Decode aliases only in media positions.
+type geminiBlob struct {
+	MimeType    string `json:"mimeType,omitempty"`
+	MimeTypeAlt string `json:"mime_type,omitempty"`
+	Data        string `json:"data"`
+}
+
+type geminiFile struct {
+	MimeType    string `json:"mimeType,omitempty"`
+	MimeTypeAlt string `json:"mime_type,omitempty"`
+	FileURI     string `json:"fileUri,omitempty"`
+	FileURIAlt  string `json:"file_uri,omitempty"`
+}
+
+type geminiFunctionResponse struct {
+	Name     string          `json:"name"`
+	Response json.RawMessage `json:"response,omitempty"`
+	Parts    []GeminiPart    `json:"parts,omitempty"`
+}
+
 type GeminiPart struct {
-	Text       string `json:"text,omitempty"`
-	Thought    bool   `json:"thought,omitempty"`
-	InlineData *struct {
-		MimeType string `json:"mimeType"`
-		Data     string `json:"data"`
-	} `json:"inlineData,omitempty"`
-	FileData *struct {
-		MimeType string `json:"mimeType,omitempty"`
-		FileURI  string `json:"fileUri"`
-	} `json:"fileData,omitempty"`
-	FunctionCall *struct {
-		Name string          `json:"name"`
-		Args json.RawMessage `json:"args,omitempty"`
-	} `json:"functionCall,omitempty"`
-	FunctionResponse *struct {
-		Name     string          `json:"name"`
-		Response json.RawMessage `json:"response,omitempty"`
-	} `json:"functionResponse,omitempty"`
+	Text                string                  `json:"text,omitempty"`
+	Thought             bool                    `json:"thought,omitempty"`
+	InlineData          *geminiBlob             `json:"inlineData,omitempty"`
+	InlineDataAlt       *geminiBlob             `json:"inline_data,omitempty"`
+	FileData            *geminiFile             `json:"fileData,omitempty"`
+	FileDataAlt         *geminiFile             `json:"file_data,omitempty"`
+	FunctionCall        *geminiFunctionCall     `json:"functionCall,omitempty"`
+	FunctionCallAlt     *geminiFunctionCall     `json:"function_call,omitempty"`
+	FunctionResponse    *geminiFunctionResponse `json:"functionResponse,omitempty"`
+	FunctionResponseAlt *geminiFunctionResponse `json:"function_response,omitempty"`
+}
+
+type geminiFunctionCall struct {
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args,omitempty"`
+}
+
+var standardAlphabet = strings.NewReplacer("-", "+", "_", "/", "\r", "", "\n", "")
+
+// Some Google SDKs encode bytes as URL-safe Base64. Convert the alphabet
+// and restore missing padding without decoding a second copy of the image.
+func standardImageData(data string) string {
+	if strings.ContainsAny(data, "-_\r\n") {
+		data = standardAlphabet.Replace(data)
+	}
+	switch len(data) % 4 {
+	case 2:
+		return data + "=="
+	case 3:
+		return data + "="
+	}
+	return data
+}
+
+func (p GeminiPart) mediaURL() string {
+	if blob := cmp.Or(p.InlineData, p.InlineDataAlt); blob != nil {
+		return "data:" + cmp.Or(blob.MimeType, blob.MimeTypeAlt) + ";base64," + standardImageData(blob.Data)
+	}
+	if file := cmp.Or(p.FileData, p.FileDataAlt); file != nil {
+		return cmp.Or(file.FileURI, file.FileURIAlt)
+	}
+	return ""
 }
 
 type GeminiContent struct {
@@ -124,6 +170,7 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 			msg := ChatMessage{Role: "assistant"}
 			var text strings.Builder
 			for _, p := range ct.Parts {
+				p.FunctionCall = cmp.Or(p.FunctionCall, p.FunctionCallAlt)
 				switch {
 				case p.FunctionCall != nil:
 					seq++
@@ -157,7 +204,7 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 				}
 				onlyText := true
 				for _, p := range pendingUser {
-					if p.InlineData != nil || p.FileData != nil {
+					if p.InlineData != nil || p.InlineDataAlt != nil || p.FileData != nil || p.FileDataAlt != nil {
 						onlyText = false
 					}
 				}
@@ -167,11 +214,9 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 				} else {
 					parts = parts[:0]
 					for _, p := range pendingUser {
-						switch {
-						case p.InlineData != nil:
-							parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + p.InlineData.MimeType + ";base64," + p.InlineData.Data}})
-						case p.FileData != nil:
-							parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": p.FileData.FileURI}})
+						switch u := p.mediaURL(); {
+						case u != "":
+							parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": u}})
 						case p.Text != "":
 							parts = append(parts, map[string]any{"type": "text", "text": p.Text})
 						}
@@ -181,7 +226,9 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 				}
 				pendingUser = nil
 			}
+			var toolMedia []GeminiPart
 			for _, p := range ct.Parts {
+				p.FunctionResponse = cmp.Or(p.FunctionResponse, p.FunctionResponseAlt)
 				if p.FunctionResponse == nil {
 					pendingUser = append(pendingUser, p)
 					continue
@@ -195,6 +242,8 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 					seq++
 					id = fmt.Sprintf("call_%s_%d", name, seq)
 				}
+				// Preserve tool screenshots in a user turn after all tool replies.
+				toolMedia = append(toolMedia, p.FunctionResponse.Parts...)
 				resp := p.FunctionResponse.Response
 				if len(resp) == 0 {
 					resp = json.RawMessage(`{}`)
@@ -203,6 +252,7 @@ func GeminiToChatRequest(in *GeminiRequest, upstreamModel string) (*ChatRequest,
 				c, _ := json.Marshal(string(resp))
 				out.Messages = append(out.Messages, ChatMessage{Role: "tool", ToolCallID: id, Content: c})
 			}
+			pendingUser = append(toolMedia, pendingUser...)
 			flushUser()
 		}
 	}
@@ -271,11 +321,9 @@ func chatContentParts(raw json.RawMessage) []map[string]any {
 		return []map[string]any{{"text": s}}
 	}
 	var items []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		ImageURL *struct {
-			URL string `json:"url"`
-		} `json:"image_url"`
+		Type     string    `json:"type"`
+		Text     string    `json:"text"`
+		ImageURL *imageURL `json:"image_url"`
 	}
 	_ = json.Unmarshal(raw, &items)
 	var out []map[string]any
@@ -283,7 +331,7 @@ func chatContentParts(raw json.RawMessage) []map[string]any {
 		switch it.Type {
 		case "text":
 			out = append(out, map[string]any{"text": it.Text})
-		case "image_url":
+		case "image_url", "input_image":
 			if it.ImageURL == nil {
 				continue
 			}

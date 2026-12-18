@@ -147,11 +147,19 @@ func applyUsageFilters(c *gin.Context, q *gorm.DB, scopedUser uint, from, to tim
 	}
 	if v := c.Query("api_type"); v != "" {
 		q = q.Where("api_type = ?", v)
+	} else {
+		// File management has its own report. Keep historical rows (including
+		// null API types) and never suppress any metered activity.
+		q = excludeUnmeteredFiles(q)
 	}
 	if v := c.Query("model"); v != "" {
 		q = q.Where("request_model = ?", v)
 	}
 	return q
+}
+
+func excludeUnmeteredFiles(q *gorm.DB) *gorm.DB {
+	return q.Where("(api_type IS NULL OR api_type <> ? OR total_tokens <> 0 OR cost_micros <> 0 OR bill_micros <> 0)", "files")
 }
 
 // clientDist aggregates the range's call logs by detected client. The hourly rollup has
@@ -162,6 +170,9 @@ func (s *Server) clientDist(c *gin.Context, scopedUser uint, from, to time.Time)
 	// hour, the hour containing `to` inclusive), so the rows add up to the summary.
 	q := applyLogFiltersWindow(c, s.db.Model(&model.CallLog{}).
 		Where("created_at >= ? AND created_at < ?", from.Truncate(time.Hour), to.Truncate(time.Hour).Add(time.Hour)), scopedUser)
+	if c.Query("api_type") == "" {
+		q = excludeUnmeteredFiles(q)
+	}
 	var rows []struct {
 		Client       string
 		Requests     int64

@@ -127,9 +127,29 @@ func isDataPlanePath(p string) bool {
 		p == "/models"
 }
 
+// Some SDKs add /v1 automatically, others use the literal supplied base URL.
+// Normalize only the Files collection and resource paths, before Gin dispatch,
+// without redirecting multipart bodies or changing arbitrary custom routes.
+func canonicalFilePath(p string) string {
+	base := strings.TrimSuffix(p, "/")
+	for _, prefix := range []string{"/files", "/v1/v1/files", "/v1/files"} {
+		if base == prefix {
+			return "/v1/files"
+		}
+		if tail, ok := strings.CutPrefix(base, prefix+"/"); ok && gateway.ValidFileID(strings.TrimSuffix(tail, "/content")) {
+			return "/v1/files/" + tail
+		}
+	}
+	return p
+}
+
 func dataPlaneCORS(next http.Handler) http.Handler {
 	cors := gateway.CORS(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path := canonicalFilePath(r.URL.Path); path != r.URL.Path {
+			r = r.Clone(r.Context())
+			r.URL.Path, r.URL.RawPath = path, ""
+		}
 		if isDataPlanePath(r.URL.Path) {
 			cors.ServeHTTP(w, r)
 			return

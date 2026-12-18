@@ -1,3 +1,4 @@
+import { useUserModels } from './models/useUserModels';
 import { useState } from 'react';
 import { Alert, App, Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Result, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -46,7 +47,7 @@ export default function Keys() {
   const [renameForm] = Form.useForm<KeyForm>();
 
   const keys = useQuery({ queryKey: QUERY_KEY, queryFn: userApi.keys });
-  const models = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
+  const models = useUserModels();
   const modelOptions = (models.data?.models ?? []).map((m) => ({ value: m.name, label: m.name }));
   const invalidate = () => qc.invalidateQueries({ queryKey: QUERY_KEY });
 

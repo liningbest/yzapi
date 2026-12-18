@@ -65,9 +65,22 @@ func (s *Server) putBasic(c *gin.Context) {
 }
 
 func (s *Server) putPerformance(c *gin.Context) {
-	var in settings.Performance
+	// Older clients omit the image settings. Preserve those fields while
+	// keeping the existing replacement semantics for all other settings.
+	old := s.st.Get().Performance
+	in := settings.Performance{
+		ImageStorage: old.ImageStorage, ImageCacheMB: old.ImageCacheMB, ImageDiskMB: old.ImageDiskMB,
+		ImageInflightMB: old.ImageInflightMB, ImageTTLSeconds: old.ImageTTLSeconds,
+	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
+		return
+	}
+	if (in.ImageStorage != "disk" && in.ImageStorage != "memory") ||
+		in.ImageDiskMB < 1 || in.ImageDiskMB > 1048576 || in.ImageCacheMB < 0 || in.ImageCacheMB > 256 ||
+		(in.ImageStorage == "memory" && in.ImageCacheMB == 0) ||
+		in.ImageTTLSeconds < 1 || in.ImageTTLSeconds > 2592000 || in.ImageInflightMB < 0 || in.ImageInflightMB > 65536 {
+		badRequest(c, "图片存储配置无效，请检查容量、过期时间和并发预算")
 		return
 	}
 	if in.MaxConcurrency < 0 || in.QueueSize < 0 || in.QueueTimeoutSec < 0 || in.RequestTimeoutSec < 0 ||

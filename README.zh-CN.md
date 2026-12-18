@@ -199,7 +199,8 @@ curl https://gateway.example.com/v1/chat/completions \
 | 模块 | 能力 |
 |---|---|
 | 对话与工具 | 四种对话协议，流式输出、函数调用、图像输入和推理预算映射。支持 Bearer、`x-api-key` 和 `x-goog-api-key` |
-| 思考等级 | 自动读取上游目录，可按模型映射覆盖。模型广场、在线体验和 Codex 目录按权限展示可用档位。Ultra 和 Codex Persistent 单独处理，调用日志可对照请求与转发档位。详见[思考等级与 Codex 模式](docs/api.md#思考等级与-codex-模式) |
+| Agent 图片 | 支持多图、工具截图和临时文件引用。默认落盘，按用户和密钥隔离，流式转发。详见 [Agent 图片上传](docs/api.md#agent-图片上传) |
+| 思考等级 | 按 Chat、Responses、Messages 和 Gemini 分别保存目录声明，重启后恢复有效结果。可主动检测固定档位，区分上游声明、近期验证和手动配置。OpenAI 档位可按映射覆盖。模型广场、在线体验和 Codex 目录按权限展示可用档位。Ultra 和 Codex Persistent 单独处理，调用日志可对照请求与转发档位。详见[思考等级与 Codex 模式](docs/api.md#思考等级与-codex-模式) |
 | 原生 Responses | 按映射配置 10 项能力，包括 WebSocket 多轮会话、上下文压缩、文件、音视频、存储与续接、后台任务和 Codex 持续推理。支持后台任务查询、取消和断点续流 |
 | 更多接口 | 向量、图像生成与编辑、变体、自定义 JSON 接口，以及 3D 和视频生成异步任务。任务按创建者隔离，终态结算 |
 | 账号与路由 | 模型发现、多密钥、代理、优先级、权重、自动冷却和半开探测。模型组按序故障转移，`yz-auto` 结合上下文、规则和向量相似度选路 |

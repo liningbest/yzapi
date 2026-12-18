@@ -40,6 +40,30 @@
       "extra": "跨協議轉換為 OpenAI Chat 格式時，把上游的思考過程放進正文並以 <think>…</think> 包裹，而不是放在非標準的 reasoning_content 欄位；只影響轉換路徑，同協議直連不改動。"
     }
   },
+  "images": {
+    "title": "Agent 圖片暫存",
+    "mode": "儲存方式",
+    "hint": "僅影響新上傳的相容圖片。原生 Files 和影片保留原有路由。",
+    "disk": "本機磁碟 + 熱門圖片快取",
+    "memory": "僅記憶體（重啟後失效）",
+    "live": "本執行個體 · {{files}} 張圖片 · 磁碟 {{disk}} MiB · 記憶體 {{ram}} MiB · 並行預算已用 {{active}} / {{limit}} MiB · 快取命中 {{cache_hits}} 次 · 拒絕 {{rejected}} 次 · 儲存錯誤 {{storage_errors}} 次",
+    "image_disk_mb": {
+      "label": "磁碟容量",
+      "extra": "每位使用者最多使用磁碟配額的 25%，且不超過 128 MiB。調低限額會保留有效圖片。"
+    },
+    "image_cache_mb": {
+      "label": "圖片記憶體上限",
+      "extra": "磁碟模式下填 0 可關閉快取。僅記憶體模式至少 1 MiB，每位使用者最多使用該容量的 25%。"
+    },
+    "image_ttl_seconds": {
+      "label": "預設有效期",
+      "extra": "用戶端指定的有效期優先。到期立即禁止存取，背景定期清理。"
+    },
+    "image_inflight_mb": {
+      "label": "圖片並行預算",
+      "extra": "按傳輸及轉換開銷計入請求主體總預算。0 表示自動分配一半，最高 512 MiB。"
+    }
+  },
   "performance": {
     "intro": "以下參數在儲存後立即生效，請依上游帳號能力與伺服器資源謹慎調整。",
     "max_concurrency": {

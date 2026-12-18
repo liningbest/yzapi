@@ -40,6 +40,10 @@ type request struct {
 	raw                   map[string]json.RawMessage
 	scan                  jsonScan
 	body                  []byte
+	auditBody             []byte
+	images                *imagePlan
+	imageWeight           int64
+	expandedBytes         int64
 	model                 string
 	pathModel             string // model taken from the URL (Gemini); overrides the body
 	pathStream            bool   // streaming decided by the URL (Gemini streamGenerateContent)
@@ -48,6 +52,7 @@ type request struct {
 	codexPersistent       bool
 	requestedEffort       string
 	convertedEffort       string
+	nativeEffort          string // after group limits, for native audit only
 	updatedEfforts        []string
 	ws                    *responseSession
 	skipSyncBinding       bool
@@ -131,7 +136,11 @@ func (g *Gateway) fail(req *request, e *GatewayError) {
 		req.wrote = true
 	}
 	if !req.wrote {
-		writeErrorProto(req.w, req.proto, clientError)
+		proto := req.proto
+		if req.isFile() && req.anthropic {
+			proto = model.ProtoAnthropicMessages
+		}
+		writeErrorProto(req.w, proto, clientError)
 		req.wrote = true
 	}
 	req.log.StatusCode = e.Status
@@ -153,6 +162,14 @@ func (g *Gateway) fail(req *request, e *GatewayError) {
 }
 
 func (g *Gateway) releaseBudget(req *request) {
+	if req.images != nil {
+		req.images.release()
+		req.images = nil
+	}
+	if req.imageWeight > 0 {
+		g.images.releaseWeight(req.imageWeight)
+		req.imageWeight = 0
+	}
 	if req.reserved > 0 {
 		g.bodyBudget.release(req.reserved)
 		req.reserved = 0
@@ -170,7 +187,7 @@ func (g *Gateway) finish(req *request) {
 	l.TotalTokens = l.PromptTokens + l.CompletionTokens
 	l.TokensKnown = l.UsageStatus == model.UsageConfirmed
 	if l.UsageStatus == model.UsagePartial || l.UsageStatus == model.UsageUnknown {
-		l.EstPromptTokens = int64(len(req.body)) / 4
+		l.EstPromptTokens = req.inputSize() / 4
 	}
 	g.Metrics.Requests.With(metrics.Label("result", l.Result) + "," + metrics.Label("api_type", l.APIType)).Inc()
 	g.Metrics.Latency.Observe(float64(l.LatencyMs) / 1000)
@@ -218,6 +235,9 @@ func (g *Gateway) finish(req *request) {
 	if !req.isFile() && g.BodySink != nil && g.BodySink.Enabled() {
 		reqLimit, _ := g.BodySink.Limits()
 		rb, rt := req.body, false
+		if req.auditBody != nil {
+			rb = req.auditBody
+		}
 		if len(rb) > reqLimit {
 			rb, rt = rb[:reqLimit], true
 		}
@@ -352,9 +372,16 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 			return e
 		}
 		req.form = &multipartBody{outContentType: req.r.Header.Get("Content-Type")}
+		if req.upload.imageType != "" && req.anthropic {
+			req.upload.local = true
+		}
 		req.model = strings.TrimSpace(req.r.Header.Get("X-YZ-Model"))
 		if req.model == "" {
 			req.model = g.fileModel(req)
+			if req.model == "" && !req.upload.local && req.upload.imageType != "" {
+				req.upload.local = true
+				req.model = g.fileModel(req)
+			}
 			if req.model == "" {
 				return newErr(400, "file_model_required", "Set X-YZ-Model to an authorized Responses model")
 			}
@@ -452,8 +479,22 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 		req.w.Header().Set("Retry-After", "5")
 		return e
 	}
+	if req.isFile() && !req.upload.local && req.upload.imageType != "" && !req.hasNativeFileRoute() {
+		req.upload.local = true
+	}
+	if req.scan.hasImageRef {
+		if e := g.expandImages(req); e != nil {
+			if e.Status == 503 {
+				req.w.Header().Set("Retry-After", "1")
+			}
+			return e
+		}
+	}
 	if req.proto == model.ProtoOpenAIChat {
 		req.log.RequestedEffort = logEffort(req.readEffort())
+	} else if req.proto == model.ProtoAnthropicMessages || req.proto == model.ProtoGemini {
+		req.log.RequestedEffort = req.nativeLogEffort()
+		req.nativeEffort = req.log.RequestedEffort
 	}
 	if e := g.prepareNative(req); e != nil {
 		return e
@@ -461,7 +502,9 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	if e := enforceReasoningEffort(req); e != nil {
 		return e
 	}
-	if req.proto == model.ProtoOpenAIChat || req.group.MaxReasoningEffort != "" {
+	if req.group.MaxReasoningEffort != "" && (req.proto == model.ProtoAnthropicMessages || req.proto == model.ProtoGemini) {
+		req.nativeEffort = req.nativeLogEffort()
+	} else if req.proto == model.ProtoOpenAIChat || req.group.MaxReasoningEffort != "" {
 		req.requestedEffort = req.readEffort()
 	}
 	if req.proto == model.ProtoOpenAIResponses && req.scan.configUpdate {
@@ -470,9 +513,7 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	return nil
 }
 
-// readBody reads the request body into req.body under the max_body_kb cap and the
-// gateway-wide body memory budget (released by releaseBudget).
-func (g *Gateway) readBody(req *request) *GatewayError {
+func (g *Gateway) requestBodyLimit(req *request) int64 {
 	perf := g.settings.Get().Performance
 	limit := int64(perf.MaxBodyKB) * 1024
 	if req.proto == model.ProtoOpenAIResponses && perf.NativeBodyKB > 0 {
@@ -484,6 +525,13 @@ func (g *Gateway) readBody(req *request) *GatewayError {
 	if req.proto == model.ProtoOpenAIResponses {
 		limit = min(limit, 128<<20)
 	}
+	return limit
+}
+
+// readBody enforces the request cap and gateway memory budget.
+func (g *Gateway) readBody(req *request) *GatewayError {
+	limit := g.requestBodyLimit(req)
+	queueTimeout := time.Duration(max(g.settings.Get().Performance.QueueTimeoutSec, 1)) * time.Second
 	if req.r.ContentLength > limit {
 		return ErrBodyTooLarge
 	}
@@ -494,12 +542,41 @@ func (g *Gateway) readBody(req *request) *GatewayError {
 	if reserve <= 0 || reserve > limit {
 		reserve = limit
 	}
-	if !g.bodyBudget.acquire(req.r.Context(), reserve, time.Duration(max(perf.QueueTimeoutSec, 1))*time.Second) {
-		return ErrMemoryBudget
+	if req.isFile() && req.anthropic && req.r.ContentLength > 0 {
+		// Reserve against both limits before allocating the upload buffer.
+		if !g.images.reserveWeight(reserve) {
+			req.w.Header().Set("Retry-After", "1")
+			return ErrMemoryBudget
+		}
+		req.imageWeight = reserve
+	} else {
+		if !g.bodyBudget.acquire(req.r.Context(), reserve, queueTimeout) {
+			return ErrMemoryBudget
+		}
+		req.reserved = reserve
 	}
-	req.reserved = reserve
 	readStart := time.Now()
-	body, err := readBodyLimited(http.MaxBytesReader(req.w, req.r.Body, limit), req.r.ContentLength, limit)
+	var reader io.Reader = http.MaxBytesReader(req.w, req.r.Body, limit)
+	var idle *uploadReader
+	if req.isFile() && req.anthropic {
+		idle = &uploadReader{Reader: reader, controller: http.NewResponseController(req.w), idle: 10 * time.Second}
+		reader = idle
+	}
+	body, err := readBodyLimited(reader, req.r.ContentLength, limit)
+	if idle != nil && idle.active {
+		if !idle.timedOut {
+			_ = idle.controller.SetReadDeadline(time.Time{})
+		} else {
+			req.log.BodyReadMs = time.Since(readStart).Milliseconds()
+			req.log.FailureStage = "upload"
+			req.w.Header().Set("Connection", "close")
+			msg := fmt.Sprintf("Image upload stalled: received %d bytes", idle.received)
+			if req.r.ContentLength >= 0 {
+				msg += fmt.Sprintf(", expected %d", req.r.ContentLength)
+			}
+			return newErr(408, "upload_timeout", msg)
+		}
+	}
 	req.log.BodyReadMs = time.Since(readStart).Milliseconds()
 	if err != nil {
 		req.log.FailureStage = "upload"
@@ -871,6 +948,9 @@ func (g *Gateway) HandleModels(w http.ResponseWriter, r *http.Request) {
 		}
 		entry := g.visibleModelEntry(mi, snap.BuiltAt)
 		addReasoningFields(entry, mi, snap, grp, r.URL.Query().Get("client_version"))
+		if r.Header.Get("Anthropic-Version") != "" {
+			addMessagesThinking(entry, mi, snap, grp, g.settings.Get().Basic.ProtocolConversion)
+		}
 		out = append(out, entry)
 	}
 	// Both list envelopes: OpenAI reads object/data, the Anthropic SDK reads data/has_more.
@@ -1129,11 +1209,21 @@ func (g *Gateway) forward(req *request, cands []string) {
 			var body []byte
 			var dropUsage bool
 			var err error
+			if !g.reserveImageConversion(req, proto, up.BaseURL) {
+				req.w.Header().Set("Retry-After", "1")
+				g.fail(req, ErrMemoryBudget)
+				return
+			}
 			req.convertedEffort = ""
 			if ultra != "" {
 				body, dropUsage, err = g.buildUltraBody(req, proto, upstreamModel, ultra)
 			} else {
 				body, dropUsage, err = g.buildBody(req, proto, upstreamModel)
+			}
+			if err == nil && req.images != nil {
+				// A dropped reference is a local conversion error. Do not
+				// count it as an outage on the selected account.
+				_, err = req.images.wire(body)
 			}
 			if err != nil {
 				rec.Error = "conversion: " + err.Error()
@@ -1194,6 +1284,8 @@ func (g *Gateway) forward(req *request, cands []string) {
 				sent = ultra
 			case req.convertedEffort != "":
 				sent = req.convertedEffort
+			case proto == req.proto && req.nativeEffort != "":
+				sent = req.nativeEffort
 			case req.log.RequestedEffort == "persistent" && req.scan.background:
 				sent = "persistent"
 			}
@@ -1786,6 +1878,7 @@ func (g *Gateway) buildBody(req *request, proto, upstreamModel string) (body []b
 		if e := json.Unmarshal(req.body, chat); e != nil {
 			return nil, false, e
 		}
+		chat.PreserveToolImages()
 	case model.ProtoAnthropicMessages:
 		var ar convert.AnthropicRequest
 		if e := json.Unmarshal(req.body, &ar); e != nil {

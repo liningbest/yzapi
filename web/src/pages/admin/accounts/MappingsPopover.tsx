@@ -15,6 +15,8 @@ import { useTranslation } from 'react-i18next';
 import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import CapabilityDialog from './CapabilityDialog';
 import MappingFeatures from './MappingFeatures';
+import EffortDialog from './EffortDialog';
+import { Declarations, VerifiedEfforts, protocolNames } from '@/components/ModelCatalog';
 import MappingReasoning from './MappingReasoning';
 import { accountsApi } from '@/api';
 import type { NormalizedError } from '@/api';
@@ -41,6 +43,7 @@ export default function MappingsPopover({ account }: Props) {
   const qc = useQueryClient();
   const canWrite = useAuthStore((s) => isWriteAdmin(s.user));
   const [open, setOpen] = useState(false);
+  const [effortTarget, setEffortTarget] = useState<ModelMapping | null>(null);
   const [checking, setChecking] = useState<ModelMapping | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModelMapping>({ request_model: '', upstream_model: '' });
@@ -282,7 +285,9 @@ export default function MappingsPopover({ account }: Props) {
           <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
             value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
         )}
-        {showEfforts && <MappingReasoning value={draft.reasoning_levels}
+        {!showEfforts && account.catalog_status && <Declarations status={account.catalog_status}
+          entry={account.discovered_reasoning?.[draft.upstream_model?.trim() || draft.request_model?.trim()]} />}
+        {showEfforts && <MappingReasoning status={account.catalog_status} value={draft.reasoning_levels}
           responses={responses && { ...responses, value: draft.responses_features }}
           discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
           onChange={levels => setDraft(d => ({ ...d, reasoning_levels: levels }))} />}
@@ -299,7 +304,7 @@ export default function MappingsPopover({ account }: Props) {
   const content = (
     <div style={{ width: 'min(640px, calc(100vw - 56px))' }}>
       <div style={{ maxHeight: 'min(360px, 55dvh)', overflow: 'auto', border: '1px solid var(--yz-border)', borderRadius: 6 }}>
-        <table style={{ width: '100%', minWidth: canWrite ? 610 : 480, borderCollapse: 'collapse', fontSize: 13 }}>
+        <table className="yz-mapping-table" style={{ width: '100%', minWidth: canWrite ? 610 : 480, borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr>
               <th style={{ ...head, textAlign: 'left', width: 155 }}>{t('accounts:form.requestModel')}</th>
@@ -335,10 +340,18 @@ export default function MappingsPopover({ account }: Props) {
                       {r.upstream_model}
                     </span>
                     {responses && <MappingFeatures {...responses} discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} value={r.responses_features} />}
-                    {showEfforts && <MappingReasoning value={r.reasoning_levels}
+                    {!showEfforts && account.catalog_status && <Declarations status={account.catalog_status}
+                      entry={account.discovered_reasoning?.[r.upstream_model?.trim() || r.request_model?.trim()]} />}
+                    {showEfforts && <MappingReasoning status={account.catalog_status} value={r.reasoning_levels}
                       responses={responses && { ...responses, value: r.responses_features }}
                       discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} />}
+                    <VerifiedEfforts levels={account.verified_efforts?.[r.request_model]} features={account.verified_features?.[r.request_model]} />
                     {canWrite && renderNative(r)}
+                    {canWrite && account.enabled && r.id && account.type === 'text' && !account.protocols.includes('custom-json') &&
+                      account.protocols.some(p => protocolNames[p]) &&
+                      <Button size="small" type="link" onClick={() => { setEffortTarget(r); setOpen(false); }}>
+                        {t('common:effortCheck.title')}
+                      </Button>}
                   </td>
                   <td style={cell}>
                     <Space size={4}>
@@ -422,7 +435,10 @@ export default function MappingsPopover({ account }: Props) {
         trigger="click"
         placement="bottom"
         autoAdjustOverflow
-        styles={{ root: { maxWidth: 'calc(100vw - 24px)', overflowWrap: 'anywhere' } }}
+        arrow={false}
+        align={{ offset: [0, 0], overflow: { adjustX: true, adjustY: true, shiftX: true, shiftY: true } }}
+        styles={{ root: { maxWidth: 'calc(100vw - 24px)', overflowWrap: 'anywhere' },
+          body: { maxHeight: 'calc(100dvh - 32px)', overflowY: 'auto' } }}
         open={open}
         onOpenChange={(v) => {
           setOpen(v);
@@ -436,6 +452,8 @@ export default function MappingsPopover({ account }: Props) {
       >
         <NeutralTag style={{ cursor: 'pointer' }}>{t('accounts:modelsCount', { count: rows.length })}</NeutralTag>
       </Popover>
+      {effortTarget && canWrite && <EffortDialog account={account} mapping={effortTarget}
+        onClose={() => { setEffortTarget(null); setOpen(true); }} />}
       {checking && canWrite && <CapabilityDialog account={account} mapping={checking}
         onClose={() => { setChecking(null); setOpen(true); }} />}
     </>

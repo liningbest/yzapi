@@ -103,6 +103,16 @@ export interface LiveGroup {
 }
 
 export interface OverviewLive {
+  images?: {
+    files: number;
+    disk_bytes: number;
+    memory_bytes: number;
+    inflight_bytes: number;
+    inflight_limit_bytes: number;
+    rejected: number;
+    cache_hits: number;
+    storage_errors: number;
+  };
   active_users: number;
   streams: number;
   inflight: number;
@@ -169,7 +179,23 @@ export interface RoutableModel {
 }
 
 // ---------- Accounts ----------
+export interface CatalogStatus {
+  state: 'pending' | 'refreshing' | 'ready' | 'failed' | 'undeclared' | 'preview';
+  fetched_at?: string;
+}
+
+export interface NativeCapabilities {
+  scoped?: boolean;
+  protocol: 'anthropic-messages' | 'gemini-generate' | 'openai-completions' | 'openai-responses';
+  thinking?: boolean;
+  levels?: string[];
+  features?: string[];
+}
+
 export interface ReasoningInfo {
+  pool_levels?: 'incomplete' | 'disjoint';
+  native?: NativeCapabilities;
+  declarations?: Record<string, NativeCapabilities>;
   responses_features?: string[];
   levels?: string[];
   default?: string;
@@ -186,7 +212,10 @@ export interface ModelMapping {
 }
 
 export interface Account {
+  catalog_status?: CatalogStatus;
   discovered_reasoning?: Record<string, ReasoningInfo>;
+  verified_efforts?: Record<string, Record<string, string[]>>;
+  verified_features?: Record<string, string[]>;
   id: number;
   name: string;
   provider: string;
@@ -827,6 +856,11 @@ export interface BasicSettings {
 }
 
 export interface PerformanceSettings {
+  image_storage: 'disk' | 'memory';
+  image_disk_mb: number;
+  image_cache_mb: number;
+  image_ttl_seconds: number;
+  image_inflight_mb: number;
   max_concurrency: number;
   queue_size: number;
   queue_timeout_sec: number;
@@ -1127,6 +1161,9 @@ export interface BalanceEntry {
 }
 
 export interface ModelProfile extends ReasoningInfo {
+  manual_levels?: boolean;
+  mixed_levels?: boolean;
+  manual_features?: string[];
   automatic?: string[];
   chat?: boolean;
   chat_only?: boolean;
@@ -1136,6 +1173,9 @@ export interface ModelProfile extends ReasoningInfo {
 }
 
 export interface UserModel {
+  native_profiles?: NativeCapabilities[];
+  protocol_declarations?: NativeCapabilities[];
+  verified_efforts?: Record<string, string[]>;
   persistent?: boolean;
   persistent_max_tokens?: number;
   protocols?: string[];

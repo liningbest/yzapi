@@ -895,3 +895,15 @@ body {
     display: none;
   }
 }
+
+/* Keep model names, capabilities and actions reachable in narrow popovers. */
+@media (max-width: 767px) {
+  .yz-mapping-table { min-width: 0 !important; table-layout: fixed; }
+  .yz-mapping-table thead, .yz-mapping-table tr > td:nth-child(2) { display: none; }
+  .yz-mapping-table tbody, .yz-mapping-table tr, .yz-mapping-table td {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .yz-mapping-table tr { padding: 6px 0; border-bottom: 1px solid var(--yz-border); }
+  .yz-mapping-table td { border: 0 !important; padding-block: 3px !important; }
+}

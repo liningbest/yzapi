@@ -215,7 +215,7 @@ export default function Usage() {
             placeholder={t('common:common.apiType')}
             value={filters.api_type}
             onChange={(v) => patch({ api_type: v })}
-            options={MODEL_TYPES.map((m) => ({ value: m, label: t(`common:type.${m}`) }))}
+            options={[...MODEL_TYPES, 'files'].map((m) => ({ value: m, label: t(`common:type.${m}`) }))}
           />
           <Select
             style={{ width: 200 }}

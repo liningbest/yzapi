@@ -153,6 +153,7 @@ func anthropicMessageToChat(m AnthropicMessage) ([]ChatMessage, error) {
 
 	// user role: split tool_result blocks into tool messages, keep rest as one user message.
 	var parts []map[string]any
+	var toolImages []map[string]any
 	for _, b := range blocks {
 		switch b.Type {
 		case "tool_result":
@@ -160,21 +161,22 @@ func anthropicMessageToChat(m AnthropicMessage) ([]ChatMessage, error) {
 				out = append(out, userPartsMessage(parts))
 				parts = nil
 			}
-			out = append(out, ChatMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: toolResultContent(b.Content)})
+			// Chat tool messages cannot carry image_url. Keep replies together
+			// and put screenshots in the following user message.
+			content, images := toolResultContent(b.Content)
+			out = append(out, ChatMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: content})
+			toolImages = append(toolImages, images...)
 		case "text":
 			parts = append(parts, map[string]any{"type": "text", "text": b.Text})
 		case "image":
 			if b.Source != nil {
-				url := b.Source.URL
-				if b.Source.Type == "base64" {
-					url = "data:" + b.Source.MediaType + ";base64," + b.Source.Data
-				}
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": url}})
+				parts = append(parts, chatImage(b))
 			}
 		case "document":
 			// unsupported; skip silently
 		}
 	}
+	parts = append(toolImages, parts...)
 	if len(parts) > 0 {
 		out = append(out, userPartsMessage(parts))
 	}
@@ -182,6 +184,14 @@ func anthropicMessageToChat(m AnthropicMessage) ([]ChatMessage, error) {
 		out = append(out, ChatMessage{Role: "user", Content: json.RawMessage(`""`)})
 	}
 	return out, nil
+}
+
+func chatImage(b AnthropicContentBlock) map[string]any {
+	url := b.Source.URL
+	if b.Source.Type == "base64" {
+		url = "data:" + b.Source.MediaType + ";base64," + b.Source.Data
+	}
+	return map[string]any{"type": "image_url", "image_url": map[string]string{"url": url}}
 }
 
 func userPartsMessage(parts []map[string]any) ChatMessage {
@@ -193,27 +203,34 @@ func userPartsMessage(parts []map[string]any) ChatMessage {
 	return ChatMessage{Role: "user", Content: c}
 }
 
-func toolResultContent(raw json.RawMessage) json.RawMessage {
+func toolResultContent(raw json.RawMessage) (json.RawMessage, []map[string]any) {
 	if len(raw) == 0 {
-		return json.RawMessage(`""`)
+		return json.RawMessage(`""`), nil
 	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		b, _ := json.Marshal(s)
-		return b
+	var blocks []json.RawMessage
+	if raw[0] != '[' || json.Unmarshal(raw, &blocks) != nil {
+		return raw, nil
 	}
-	var blocks []AnthropicContentBlock
-	if json.Unmarshal(raw, &blocks) == nil {
-		var sb strings.Builder
-		for _, b := range blocks {
-			if b.Type == "text" {
-				sb.WriteString(b.Text)
+	var text strings.Builder
+	var images []map[string]any
+	for _, block := range blocks {
+		var b AnthropicContentBlock
+		if json.Unmarshal(block, &b) != nil {
+			return raw, nil
+		}
+		switch b.Type {
+		case "text":
+			text.WriteString(b.Text)
+		case "image", "image_url", "input_image":
+			if b.Source != nil && (b.Source.URL != "" || b.Source.Type == "base64") {
+				images = append(images, chatImage(b))
+			} else if img, ok := toolImage(block); ok {
+				images = append(images, img.chatPart())
 			}
 		}
-		b, _ := json.Marshal(sb.String())
-		return b
 	}
-	return raw
+	content, _ := json.Marshal(text.String())
+	return content, images
 }
 
 // ---------------------------------------------------------------------------

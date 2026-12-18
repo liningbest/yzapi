@@ -1,15 +1,33 @@
 import { useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Select, Space, Steps, Tabs, Typography } from 'antd';
 import { CopyOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { userApi } from '@/api';
+import { useUserModels } from './models/useUserModels';
 import { PageHeader, SectionTitle } from '@/components';
 import type { UserModel } from '@/types';
 import { useSearchParams } from 'react-router-dom';
-import { hasCodexPersistent } from './models/reasoning';
+import { effortChoices, hasCodexPersistent } from './models/reasoning';
 import { responseExamples } from './models/responseExamples';
 import { apiRoot } from './models/ApiDocModal';
+
+function nativeExample(root: string, model: UserModel | undefined, protocol: string) {
+  const levels = effortChoices(model, protocol).map(c => c.value);
+  if (!model || !levels?.length) return [];
+  const effort = levels.includes('medium') ? 'medium' : levels[0];
+  const gemini = protocol === 'gemini-generate';
+  const path = gemini ? '/v1beta/models/' + encodeURIComponent(model.name) + ':generateContent' : '/v1/messages';
+  const body = gemini ? {
+    contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+    generationConfig: { thinkingConfig: { thinkingLevel: effort.toUpperCase() } },
+  } : {
+    model: model.name, max_tokens: 1024, messages: [{ role: 'user', content: 'Hello' }], output_config: { effort },
+  };
+  return [{ title: 'Python · ' + levels.join(' / '), code: [
+    'import requests', 'r = requests.post(' + JSON.stringify(root + path) + ',',
+    '    headers={"Authorization": "Bearer ' + KEY + '"},', '    json=' + JSON.stringify(body) + ')',
+    'r.raise_for_status()', 'print(r.json())',
+  ].join('\n') }];
+}
 
 type ClientKey = 'responses' | 'embedding' | 'claude-code' | 'codex' | 'opencode' | 'gemini-cli' | 'cline' | 'sdk' | 'images' | 'custom';
 
@@ -22,7 +40,7 @@ export default function Guide() {
   const { message } = App.useApp();
   const [params] = useSearchParams();
   const requested = params.get('model') ?? '';
-  const models = useQuery({ queryKey: ['user', 'models'], queryFn: userApi.models });
+  const models = useUserModels();
   const root = apiRoot(models.data?.base_url ?? '');
   const textModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'text').map((m) => m.name), [models.data]);
   const imageModels = useMemo(() => (models.data?.models ?? []).filter((m) => m.type === 'image' && m.kind === 'model').map((m) => m.name), [models.data]);
@@ -46,6 +64,7 @@ export default function Guide() {
         if (ok) message.success(t('common:action.copied'));
       });
 
+  const chatEffort = effortChoices(selected, 'openai-completions')[0]?.value;
   const snippets: Record<ClientKey, { steps: string[]; blocks: { title: string; code: string }[] }> = useMemo(
     () => ({
       responses: responseExamples(root, selected, key => t('common:portal.' + key)),
@@ -59,6 +78,7 @@ export default function Guide() {
       'claude-code': {
         steps: [t('console:guide.claudeCode.s1'), t('console:guide.claudeCode.s2'), t('console:guide.claudeCode.s3')],
         blocks: [
+          ...nativeExample(root, selected, 'anthropic-messages'),
           {
             title: '~/.claude/settings.json',
             code: JSON.stringify(
@@ -121,6 +141,7 @@ export default function Guide() {
       'gemini-cli': {
         steps: [t('console:guide.geminiCli.s1'), t('console:guide.geminiCli.s2'), t('console:guide.geminiCli.s3'), t('console:guide.geminiCli.s4')],
         blocks: [
+          ...nativeExample(root, selected, 'gemini-generate'),
           {
             title: t('console:guide.orShell'),
             code: [`export GEMINI_API_KEY="${KEY}"`, `export GOOGLE_GEMINI_BASE_URL="${root}"`, `gemini -m "${chosen}"`].join('\n'),
@@ -148,7 +169,7 @@ export default function Guide() {
             code: [
               `curl ${root}/v1/chat/completions \\`,
               `  -H "Authorization: Bearer ${KEY}" -H "Content-Type: application/json" \\`,
-              `  -d '{"model":"${chosen}","messages":[{"role":"user","content":"Hello"}]}'`,
+              `  -d '${JSON.stringify({ model: chosen, messages: [{ role: 'user', content: 'Hello' }], reasoning_effort: chatEffort }).replace(/'/g, "'\\''")}'`,
             ].join('\n'),
           },
           {

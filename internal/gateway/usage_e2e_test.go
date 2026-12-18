@@ -63,6 +63,11 @@ var e2eSeq atomic.Int64
 
 func newE2EAccounts(t *testing.T, specs ...acctSpec) *e2e {
 	t.Helper()
+	return newE2EWithDBSetup(t, nil, specs...)
+}
+
+func newE2EWithDBSetup(t *testing.T, setup func(*gorm.DB), specs ...acctSpec) *e2e {
+	t.Helper()
 	// One in-memory database per gateway instance, even when a test builds several.
 	dbName := fmt.Sprintf("%s_%d", strings.ReplaceAll(t.Name(), "/", "_"), e2eSeq.Add(1))
 	db, err := gorm.Open(sqlite.Open("file:"+dbName+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Discard})
@@ -71,6 +76,10 @@ func newE2EAccounts(t *testing.T, specs ...acctSpec) *e2e {
 	}
 	if err := db.AutoMigrate(model.All()...); err != nil {
 		t.Fatal(err)
+	}
+	// Install test callbacks before any background worker can use the DB.
+	if setup != nil {
+		setup(db)
 	}
 	st, err := settings.New(db)
 	if err != nil {

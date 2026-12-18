@@ -216,7 +216,7 @@ func (s *Server) snapshotConfig(actor, reason string) error {
 // If the handler rejects the request with 4xx (no mutation occurred), the pre-taken
 // snapshot is discarded without evicting older history.
 func (s *Server) autoSnapshot() gin.HandlerFunc {
-	skip := []string{"/test", "/discover", "/test-model", "/cache-check", "/reset-health", "/vector/test", "/elasticsearch/test", "/config/snapshots", "/prices/lookup", "/prices/import"}
+	skip := []string{"/test", "/discover", "/test-model", "/test-effort", "/cache-check", "/reset-health", "/vector/test", "/elasticsearch/test", "/config/snapshots", "/prices/lookup", "/prices/import"}
 	return func(c *gin.Context) {
 		if c.Request.Method == "GET" {
 			c.Next()

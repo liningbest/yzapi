@@ -1,6 +1,7 @@
-import { Col, Divider, Form, Input, InputNumber, Row, Switch, Typography } from 'antd';
+import { Col, Divider, Form, Input, InputNumber, Row, Select, Switch, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { settingsApi } from '@/api';
+import { useQuery } from '@tanstack/react-query';
+import { overviewApi, settingsApi } from '@/api';
 import type { PerformanceSettings } from '@/types';
 import { SaveBar, useSaveSettings, useSyncForm } from './shared';
 
@@ -34,10 +35,26 @@ const FIELDS: FieldDef[] = [
   { name: 'max_inflight_async_tasks_per_user', min: 0, max: 100000, unit: 'count' },
 ];
 
+const IMAGE_FIELDS: FieldDef[] = [
+  { name: 'image_disk_mb', min: 1, max: 1048576, unit: 'mib' },
+  { name: 'image_cache_mb', min: 0, max: 256, unit: 'mib' },
+  { name: 'image_ttl_seconds', min: 1, max: 2592000, unit: 'seconds' },
+  { name: 'image_inflight_mb', min: 0, max: 65536, unit: 'mib' },
+];
+
+const mib = (n: number) => (n / 1048576).toFixed(1);
+
 export default function PerformanceTab({ data }: Props) {
   const { t } = useTranslation(['settings', 'common']);
   const [form] = Form.useForm<PerformanceSettings>();
   useSyncForm(form, data);
+  const mode = Form.useWatch('image_storage', form);
+  const { data: live } = useQuery({
+    queryKey: ['overview', 'live'],
+    queryFn: overviewApi.live,
+    refetchInterval: 5000,
+  });
+  const images = live?.images;
   const save = useSaveSettings((body: PerformanceSettings) => settingsApi.savePerformance(body));
 
   const unitLabel = (u: Unit) => {
@@ -91,8 +108,46 @@ export default function PerformanceTab({ data }: Props) {
           </Col>
         ))}
       </Row>
+      <Divider orientation="left" plain>{t('settings:images.title')}</Divider>
+      {images && (
+        <Typography.Paragraph type="secondary">
+          {t('settings:images.live', {
+            ...images,
+            disk: mib(images.disk_bytes),
+            ram: mib(images.memory_bytes),
+            active: mib(images.inflight_bytes),
+            limit: mib(images.inflight_limit_bytes),
+          })}
+        </Typography.Paragraph>
+      )}
+      <Row gutter={[24, 0]}>
+        <Col xs={24} lg={12}>
+          <Form.Item name="image_storage" label={t('settings:images.mode')} extra={t('settings:images.hint')}>
+            <Select options={['disk', 'memory'].map(value => ({ value, label: t(`settings:images.${value}`) }))} />
+          </Form.Item>
+        </Col>
+        {IMAGE_FIELDS.map((f) => {
+          const min = f.name === 'image_cache_mb' && mode === 'memory' ? 1 : f.min;
+          return (
+            <Col xs={24} lg={12} key={f.name}>
+              <Form.Item
+                name={f.name}
+                label={t(`settings:images.${f.name}.label`)}
+                extra={t(`settings:images.${f.name}.extra`)}
+                rules={[{ required: true, type: 'integer', min, max: f.max }]}
+              >
+                <InputNumber
+                  disabled={mode === 'memory' && f.name === 'image_disk_mb'}
+                  min={min} max={f.max} precision={0} style={{ width: '100%' }}
+                  addonAfter={unitLabel(f.unit)}
+                />
+              </Form.Item>
+            </Col>
+          );
+        })}
+      </Row>
       <Divider orientation="left" plain>
-        Stream Keepalive / Failover / Upstream Compression
+        <span style={{ whiteSpace: 'normal' }}>Stream Keepalive / Failover / Upstream Compression</span>
       </Divider>
       <Row gutter={[24, 0]}>
         <Col xs={24} lg={8}>

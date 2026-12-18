@@ -101,6 +101,7 @@ type Gateway struct {
 	DecisionLogger func(*model.RouteDecision)
 	BodySink       BodySink
 
+	images         imageStore
 	bodyBudget     *budget
 	trustedProxies *config.TrustedProxyMatcher
 	Metrics        Metrics
@@ -190,6 +191,7 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 	perf := st.Get().Performance
 	g.gate = newGate(perf.MaxConcurrency, perf.QueueSize)
 	g.bodyBudget = newBudget(effectiveBodyMemoryBytes(perf.MaxBodyMemoryMB))
+	g.images.init(cfg.DataDir, perf, g.bodyBudget)
 	g.buildTransport(perf)
 	if err := g.Reload(); err != nil {
 		return nil, err
@@ -197,6 +199,7 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 	st.OnApply(func(all settings.All) {
 		g.gate.configure(all.Performance.MaxConcurrency, all.Performance.QueueSize)
 		g.bodyBudget.configure(effectiveBodyMemoryBytes(all.Performance.MaxBodyMemoryMB))
+		g.images.configure(all.Performance)
 		g.buildTransport(all.Performance)
 		// API-driven settings changes verify this refresh themselves (503 on failure);
 		// the background refresh is logged so a stale snapshot is never silent.
@@ -390,6 +393,7 @@ func (g *Gateway) quotaRefresher() {
 			g.quota.refresh()
 			g.rates.prune(10 * time.Minute)
 			g.sticky.prune()
+			g.images.prune(time.Now())
 			g.balance.pruneSettled()
 		}
 	}
@@ -427,6 +431,7 @@ type GroupLoad struct {
 }
 
 type LiveStats struct {
+	Images      ImageStats    `json:"images"`
 	ActiveUsers int           `json:"active_users"`
 	Streams     int64         `json:"streams"`
 	Inflight    int           `json:"inflight"`
@@ -439,7 +444,7 @@ type LiveStats struct {
 
 func (g *Gateway) Live() LiveStats {
 	inflight, limit, waiting, queue := g.gate.stats()
-	ls := LiveStats{ActiveUsers: g.activeUsers.count(), Streams: g.streamCount.Load(),
+	ls := LiveStats{Images: g.images.stats(), ActiveUsers: g.activeUsers.count(), Streams: g.streamCount.Load(),
 		Inflight: inflight, Limit: limit, Waiting: waiting, QueueSize: queue}
 	snap := g.snap.get()
 	accSnap := g.accounts.snapshot()

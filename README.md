@@ -197,7 +197,8 @@ Model names are resolved leniently (case, vendor prefix, date suffix). `count_to
 | Area | What you can do |
 |---|---|
 | Chat and tools | Stream responses, call functions, send images and map reasoning budgets across four chat protocols. Authenticate with Bearer, `x-api-key` or `x-goog-api-key`. |
-| Reasoning levels | Discover levels from upstream catalogs or override each mapping. The console and Codex respect group permissions. Compare requested and forwarded levels in logs. See [Ultra and Codex Persistent](docs/api.en.md#reasoning-levels-and-codex-modes). |
+| Agent images | Send multiple images, tool screenshots and temporary file references. The gateway stores uploads on disk by default, isolates access by user and API key, and streams referenced images upstream. See [Agent image uploads](docs/api.en.md#agent-image-uploads). |
+| Reasoning levels | Catalogs persist across restarts until expiry. Inspect Chat, Responses, Messages and Gemini declarations separately, test fixed levels on demand and distinguish recent checks from manual OpenAI overrides. The console and Codex respect group permissions. Compare requested and forwarded levels in logs. See [Ultra and Codex Persistent](docs/api.en.md#reasoning-levels-and-codex-modes). |
 | Native Responses | Configure ten capabilities per mapping, including WebSocket sessions, compaction, files, audio, video, stored responses, background tasks and Codex Persistent. Poll, cancel and resume background streams. |
 | Other APIs | Serve embeddings, image generation, edits, variations and custom JSON endpoints. Track asynchronous 3D and video generation by owner and settle usage at completion. |
 | Accounts and routing | Discover models, rotate keys, configure proxies and weights, and fail over in order. Unhealthy accounts cool down before a probe. Use `yz-auto` for context rules and vector similarity. |

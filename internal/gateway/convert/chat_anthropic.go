@@ -175,11 +175,9 @@ func chatUserContentToBlocks(raw json.RawMessage) ([]AnthropicContentBlock, erro
 		return []AnthropicContentBlock{{Type: "text", Text: s}}, nil
 	}
 	var parts []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		ImageURL *struct {
-			URL string `json:"url"`
-		} `json:"image_url"`
+		Type     string    `json:"type"`
+		Text     string    `json:"text"`
+		ImageURL *imageURL `json:"image_url"`
 	}
 	if err := json.Unmarshal(raw, &parts); err != nil {
 		return nil, fmt.Errorf("invalid user content: %w", err)
@@ -189,7 +187,7 @@ func chatUserContentToBlocks(raw json.RawMessage) ([]AnthropicContentBlock, erro
 		switch p.Type {
 		case "text":
 			blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: p.Text})
-		case "image_url":
+		case "image_url", "input_image":
 			if p.ImageURL == nil {
 				continue
 			}

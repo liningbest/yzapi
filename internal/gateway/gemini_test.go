@@ -313,3 +313,48 @@ func TestGeminiModelsAndErrors(t *testing.T) {
 		t.Fatalf("unknown action %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestNativeCatalogSDKDeclarations(t *testing.T) {
+	for _, proto := range []string{model.ProtoAnthropicMessages, model.ProtoGemini} {
+		t.Run(proto, func(t *testing.T) {
+			e := newE2EAccounts(t, acctSpec{URL: "https://example.invalid", Provider: "custom", Type: model.TypeText, Protocols: []string{proto}, Mappings: map[string]string{"visible": "secret-upstream"}})
+			up := e.g.Snapshot().UpstreamsFor("visible")[0]
+			publish := func(complete bool) {
+				up.PublishReasoning(map[string]Reasoning{"secret-upstream": {Native: &NativeCapabilities{
+					Protocol: proto, Thinking: true, Levels: []string{"low", "high"}, MessagesComplete: complete,
+				}}})
+			}
+			publish(proto == model.ProtoAnthropicMessages)
+			paths := []string{"/v1/models", "/v1/models/visible"}
+			handlers := []http.HandlerFunc{e.g.HandleModels, e.g.HandleModel}
+			want := `"effort":`
+			if proto == model.ProtoGemini {
+				paths = []string{"/v1beta/models", "/v1beta/models/visible"}
+				handlers = []http.HandlerFunc{e.g.HandleGemini, e.g.HandleGemini}
+				want = `"supportedThinkingLevels":["LOW","HIGH"]`
+			}
+			for i, path := range paths {
+				req := httptest.NewRequest("GET", path, nil)
+				req.Header.Set("Authorization", "Bearer "+e.key)
+				req.Header.Set("anthropic-version", "2023-06-01")
+				w := httptest.NewRecorder()
+				handlers[i](w, req)
+				if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "secret-upstream") || strings.Contains(w.Body.String(), "reasoning_levels") || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+					t.Fatal(path, w.Code, w.Body.String())
+				}
+				if proto == model.ProtoAnthropicMessages {
+					if !strings.Contains(w.Body.String(), `"image_input":{"supported":false}`) {
+						t.Fatal("explicit negative flag missing", w.Body.String())
+					}
+					publish(false)
+					w = httptest.NewRecorder()
+					handlers[i](w, req)
+					if w.Code != 200 || strings.Contains(w.Body.String(), `"capabilities"`) || !strings.Contains(w.Body.String(), `"lifecycle":"active"`) {
+						t.Fatal("unknown capabilities must be omitted", w.Body.String())
+					}
+					publish(true)
+				}
+			}
+		})
+	}
+}

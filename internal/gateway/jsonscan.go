@@ -33,6 +33,7 @@ type jsonScan struct {
 	stream                            bool
 	streamOptionsSpan                 byteSpan
 	includeUsage                      bool
+	hasImageRef, hasOtherFileID       bool
 	hasPrevRespID                     bool
 	previousID                        string
 	explicitStore                     bool
@@ -268,6 +269,20 @@ func (s *jsonScanner) scanObject(depth int, root *jsonScan) error {
 		}
 		s.scope = parent
 		valEnd := s.pos
+		if s.result != nil && !s.references && (keyIs(rk, "fileUri") || keyIs(rk, "file_uri")) && valEnd-valStart <= 1200 && s.b[valStart] == '"' {
+			uri, _ := decodeJSONStringFast(s.b[valStart:valEnd])
+			if strings.HasPrefix(uri, imagePrefix) {
+				s.result.hasImageRef = true
+			}
+		}
+		if s.result != nil && keyIs(rk, "file_id") && valEnd-valStart <= 1200 && s.b[valStart] == '"' {
+			id, _ := decodeJSONStringFast(s.b[valStart:valEnd])
+			if strings.HasPrefix(id, imagePrefix) {
+				s.result.hasImageRef = true
+			} else {
+				s.result.hasOtherFileID = true
+			}
+		}
 		if parent != scopeNone && s.result != nil {
 			switch {
 			case (parent == scopeItem || parent == scopeContent || parent == scopeFile) && keyIs(rk, "file_id") && s.b[valStart] == '"':

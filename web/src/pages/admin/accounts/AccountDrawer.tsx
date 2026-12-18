@@ -1,3 +1,4 @@
+import { catalogInterval, Declarations, protocolNames, VerifiedEfforts } from '@/components/ModelCatalog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -159,6 +160,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     status?: Record<string, ActivationStatus>;
   } | null>(null);
   const catalogRevision = useRef(0);
+  const initialized = useRef(false);
   const [catalogChanged, setCatalogChanged] = useState(false);
   const prevDefault = useRef('');
   // What the last chosen preset filled in, so switching presets replaces untouched
@@ -179,15 +181,27 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     queryKey: ['admin', 'account', id],
     queryFn: () => accountsApi.get(id as number),
     enabled: open && isEdit,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: q => catalogInterval(q.state.data?.catalog_status),
   });
   const extraKeys = Form.useWatch('extra_api_keys_text', form);
   const pendingKeys = clearExtraKeys || !!extraKeys?.trim();
-  const catalog = pendingKeys ? undefined : discovered ? discovered.reasoning : catalogChanged ? undefined : detail.data?.discovered_reasoning;
+  const saved = !pendingKeys && !catalogChanged ? detail.data : undefined;
+  const savedModels = new Set(saved?.mappings?.map(m => m.upstream_model || m.request_model));
+  const entry = (index: number) => {
+    const m = mappings?.[index];
+    const name = m?.upstream_model?.trim() || m?.request_model?.trim() || '';
+    if (pendingKeys) return undefined;
+    if (savedModels.has(name) && !detail.isFetching) return saved?.discovered_reasoning?.[name];
+    return discovered?.reasoning?.[name] ?? saved?.discovered_reasoning?.[name];
+  };
   const inherited = !clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode
     ? detail.data?.responses_features : undefined;
 
   useEffect(() => {
     catalogRevision.current++;
+    initialized.current = false;
     if (open) {
       prevPrefill.current = { sync: [], async: [], maps: '' };
       setDiscovered(null);
@@ -196,7 +210,9 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   }, [open, id]);
 
   useEffect(() => {
-    if (!open || !detail.data) return;
+    // Catalog updates must never reset an unsaved form.
+    if (!open || !detail.data || initialized.current || detail.isFetching) return;
+    initialized.current = true;
     const a = detail.data;
     form.setFieldsValue({
       provider: a.provider,
@@ -225,7 +241,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       providers.find((p) => p.key === a.provider),
       a.account_type,
     );
-  }, [open, detail.data, form, providers]);
+  }, [open, detail.data, detail.isFetching, form, providers]);
 
   // ---------- provider-driven defaults ----------
   const applyBaseUrl = (p: Provider | undefined, accountType: string | undefined) => {
@@ -351,10 +367,11 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       const models = r.models ?? [];
       setDiscover({ open: true, models, status: r.status });
       setDiscovered({ models, status: r.status, reasoning: r.reasoning });
-      void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
-      void qc.invalidateQueries({ queryKey: ['user', 'models'] });
     },
+    onSettled: () => invalidate(),
   });
+  const status = discoverMut.isPending ? { state: 'refreshing' as const }
+    : saved?.catalog_status ?? (discovered && !pendingKeys ? discoverMut.data?.catalog_status : undefined);
 
   const onSubmit = async () => {
     const v = await validateAll();
@@ -500,7 +517,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
         </Button>
       }
     >
-      <Spin spinning={isEdit && detail.isLoading}>
+      <Spin spinning={isEdit && (detail.isLoading || (!initialized.current && detail.isFetching))}>
         {testResult ? (
           <Alert
             type={testResult.skipped ? 'info' : testResult.ok ? 'success' : 'error'}
@@ -626,7 +643,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
             </Form.Item>
             <Form.Item
               name="extra_api_keys_text"
-              help={pendingKeys && type === 'text' && protocols?.includes('openai-responses') ? t('reason.pendingKeys') : undefined}
+              help={pendingKeys && type === 'text' && protocols?.some(p => protocolNames[p]) ? t('common:reason.pendingKeys') : undefined}
               label={t('common:adminExt.extraKeysLabel')}
               extra={
                 isEdit && (detail.data?.extra_api_keys_masked?.length ?? 0) > 0
@@ -827,17 +844,26 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         {type === 'text' && protocols?.includes('openai-responses') && (
                           <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
                             <MappingFeatures mode={mode} inherited={inherited}
-                              discovered={catalog?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
+                              discovered={entry(f.name)} />
                           </Form.Item>
                         )}
                         {type === 'text' && protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') && (
                           <Form.Item name={[f.name, 'reasoning_levels']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingReasoning
+                            <MappingReasoning status={status}
                               responses={protocols.includes('openai-responses')
                                 ? { mode, inherited, value: mappings?.[f.name]?.responses_features } : undefined}
-                              discovered={catalog?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
+                              discovered={entry(f.name)} />
                           </Form.Item>
                         )}
+                        {type === 'text' && (status || entry(f.name)?.native) &&
+                          !protocols?.some(p => p === 'openai-completions' || p === 'openai-responses' || p === 'custom-json') &&
+                          <div style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
+                            <Declarations entry={entry(f.name)} status={status} />
+                          </div>}
+                        {saved && saved.mappings?.some(m => m.request_model === mappings?.[f.name]?.request_model && m.upstream_model === mappings?.[f.name]?.upstream_model) &&
+                          <div style={{ gridColumn: '2 / -1' }}>
+                            <VerifiedEfforts levels={saved.verified_efforts?.[mappings![f.name].request_model]} features={saved.verified_features?.[mappings![f.name].request_model]} />
+                          </div>}
                       </div>
                     ))}
                     <Form.ErrorList errors={errors} />

@@ -363,7 +363,7 @@ export default function Logs() {
             placeholder={t('common:common.apiType')}
             value={filters.api_type}
             onChange={(v) => setFilters({ api_type: v })}
-            options={MODEL_TYPES.map((m) => ({ value: m, label: t(`common:type.${m}`) }))}
+            options={[...MODEL_TYPES, 'files'].map((m) => ({ value: m, label: t(`common:type.${m}`) }))}
           />
           {(['requested', 'effective'] as const).map(kind => (
             <Select key={kind} style={{ width: 152 }} allowClear

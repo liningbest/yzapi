@@ -25,11 +25,7 @@ func (g *Gateway) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 	// model resolution, group authorisation (incl. model groups), then the same
 	// concurrency slots. Counting must not be a way around the data-plane limits.
 	req := g.newRequest(w, r, model.ProtoAnthropicMessages)
-	defer func() {
-		if req.reserved > 0 {
-			g.bodyBudget.release(req.reserved)
-		}
-	}()
+	defer g.releaseBudget(req)
 	if e := g.prepare(req); e != nil {
 		writeError(w, true, e)
 		return
@@ -73,7 +69,7 @@ func (g *Gateway) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 					}
 				}()
 				out, _ := spliceSameProtoBody(req.body, &req.scan, up.mapModel(cand), false)
-				ok := g.proxyCountTokens(w, r, up, out)
+				ok := g.proxyCountTokens(w, req, up, out)
 				if ok {
 					g.health.ok(up.ID)
 					settled = true
@@ -89,10 +85,11 @@ func (g *Gateway) HandleCountTokens(w http.ResponseWriter, r *http.Request) {
 	// clients functional and is labelled as such.
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Token-Count-Estimated", "true")
-	_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": len(req.body) / 4})
+	_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": req.inputSize() / 4})
 }
 
-func (g *Gateway) proxyCountTokens(w http.ResponseWriter, r *http.Request, up *Upstream, body []byte) bool {
+func (g *Gateway) proxyCountTokens(w http.ResponseWriter, original *request, up *Upstream, body []byte) bool {
+	r := original.r
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, up.BaseURL+"/messages/count_tokens", bytes.NewReader(body))
@@ -109,6 +106,9 @@ func (g *Gateway) proxyCountTokens(w http.ResponseWriter, r *http.Request, up *U
 	req.Header.Set("anthropic-version", ver)
 	if b := r.Header.Get("anthropic-beta"); b != "" {
 		req.Header.Set("anthropic-beta", b)
+	}
+	if original.images != nil && original.images.attach(req, body, false) != nil {
+		return false
 	}
 	resp, err := g.client.Load().Do(req)
 	if err != nil {
@@ -158,13 +158,20 @@ func (g *Gateway) HandleModel(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
 			entry := g.visibleModelEntry(mi, snap.BuiltAt)
 			addReasoningFields(entry, mi, snap, grp, r.URL.Query().Get("client_version"))
+			if r.Header.Get("Anthropic-Version") != "" {
+				addMessagesThinking(entry, mi, snap, grp, g.settings.Get().Basic.ProtocolConversion)
+			}
 			_ = json.NewEncoder(w).Encode(entry)
 			return
 		}
 	}
 	// Pass-through name: report it with the type of the account that would serve it.
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(modelEntry(ModelInfo{Name: canonical, Type: typ, Kind: "model"}, snap.BuiltAt))
+	entry := modelEntry(ModelInfo{Name: canonical, Type: typ, Kind: "model"}, snap.BuiltAt)
+	if r.Header.Get("Anthropic-Version") != "" {
+		entry["lifecycle"] = "active"
+	}
+	_ = json.NewEncoder(w).Encode(entry)
 }
 
 // modelEntry carries both OpenAI (object/created/owned_by) and Anthropic

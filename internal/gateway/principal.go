@@ -14,6 +14,7 @@ import (
 
 // Principal is the authenticated caller of a data-plane request.
 type Principal struct {
+	imageOwner    string // independent fingerprint prevents reuse after a restore or ID recycling
 	KeyID         uint
 	KeyName       string
 	UserID        uint
@@ -96,7 +97,7 @@ func (c *keyCache) lookup(raw string) *Principal {
 	ttl := keyCacheNegTTL
 	err := c.db.Preload("User").Where("key_hash = ?", h).First(&k).Error
 	if err == nil {
-		p = &Principal{KeyID: k.ID, KeyName: k.Name, KeyEnabled: k.Enabled, KeyTPM: k.TokensPerMinute, KeyRPM: k.RequestsPerMinute, ExpiresAt: k.ExpiresAt}
+		p = &Principal{imageOwner: crypto.HashAPIKey(k.KeyHash), KeyID: k.ID, KeyName: k.Name, KeyEnabled: k.Enabled, KeyTPM: k.TokensPerMinute, KeyRPM: k.RequestsPerMinute, ExpiresAt: k.ExpiresAt}
 		if k.ExpiresAt != nil && time.Now().After(*k.ExpiresAt) {
 			p.KeyExpired = true
 		}

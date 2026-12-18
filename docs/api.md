@@ -260,6 +260,24 @@
 - 公告 `/api/admin/announcements`：`GET`、`POST {title, content, level, group_id?, enabled?, pinned?}`、`PUT /:id`、`DELETE /:id`。
 - **持久化与多实例说明**：预付费扣费在调用结束时随 `call_logs`（`prepaid_debit=true`）立即写入本地 journal（`data/journal/calls.jsonl`），并批量落盘至 `balance_debits` 幂等账本表（按 `request_id` 唯一）后原子结算到 `users.balance_micros`；即使遭遇 `SIGKILL` 或账本写入失败，重启重放 journal 后仍会自动恢复并精确补扣一次（持久性边界与 `logstore` 一致，即依赖内核页缓存；已结算超过 7 天的账本行会自动清理）。5h / 24h 消费窗口在启动时从 `call_logs` 最近 24 小时明细自动恢复。余额准入检查按 `> 0` 放行，极端高并发下同用户并行请求可能轻微透支最后一笔；多实例共享数据库时，内存余额缓存与窗口计数各自独立，强一致并发限额需在网关前做按用户粘滞或单实例部署。
 
+## Agent 图片上传
+
+网关按请求协议处理图片。请先确认实际路由到的模型支持看图，并在客户端开启图片输入。[ZCode](https://zcode.z.ai/cn/docs/configuration) 在「编辑模型配置 → 输入类型」勾选「图片」。OpenCode 自定义模型可设置 `"attachment":true` 并在 `modalities.input` 中包含 `"image"`。[Pi](https://docs.pi.dev/latest/models) 自定义模型可设置 `"input":["text","image"]`。如果客户端在发出请求前已移除附件，网关无法恢复。
+
+Chat Completions 的 `image_url`、Responses 的 `input_image`、Messages 的 `image` 和 Gemini 的 `inlineData` 均可直接传多张图片，无需先调用 Files。协议转换时兼容 Gemini 的 `inline_data`、`mime_type` 和 URL 安全的 Base64。工具截图应放在结构化内容块中，例如 Messages 的 `tool_result.content`、Responses 的 `function_call_output.output` 或 Gemini 的 `functionResponse.parts`。目标协议无法直接携带工具图片时，会将截图放入工具回复后的用户消息。工具输出中的纯文本不会被解析成图片。
+
+DeepSeek Harness 和使用 [Anthropic Files](https://platform.claude.com/docs/en/build-with-claude/files) 格式的客户端可以向 `POST /v1/files` 提交单个 `file`，无需 `purpose`。网关按文件头识别 PNG、JPEG、GIF 和 WebP。上传和文件管理请求建议携带 `anthropic-version: 2023-06-01` 与 `anthropic-beta: files-api-2025-04-14`。Messages 上传连续 10 秒无数据会返回 408。只要数据持续传入，上传总时间可以超过 10 秒。未传完整的文件不会保存。
+
+- 在 `/v1/messages` 的用户消息或工具结果中使用 `{"type":"image","source":{"type":"file","file_id":"<id>"}}`。网关把图片内联后再转发，实际模型须支持图片输入。计数接口也会展开图片。调用审计保留原始图片引用。
+- OpenAI 格式的图片上传可用 `purpose=vision` 或 `assistants`。使用 `purpose=user_data` 时优先保留原生 Files 路由，无对应路由时暂存图片。可用 `X-YZ-Model` 指定模型。Responses 支持 `{"type":"input_image","file_id":"<id>"}`，Chat 支持 `{"type":"file","file":{"file_id":"<id>"}}`。自定义 `/files` 路由仍优先。
+- Gemini 的 `contents[].parts[]` 可用 `{"fileData":{"fileUri":"<id>"}}` 引用同一密钥通过 `/v1/files` 暂存的图片。这是网关扩展，仅解析本地图片 ID。网关不会下载外部地址，也不提供 Google 原生的分块续传接口。
+- 暂存图片仅限当前用户和密钥访问。支持列表、详情、内容下载和删除。Messages 列表用 `after_id` 翻页，OpenAI 列表先返回原生文件，后返回暂存图片，使用 `after` 翻页。上传默认保留 1 小时。无 `purpose` 的 Anthropic 图片上传可用 `expires_in_seconds`，OpenAI 格式用 `expires_after[anchor]=created_at` 和 `expires_after[seconds]`。两种有效期格式不可混用，取值均为 1 到 2592000 秒。
+- 新上传的暂存图片默认写入数据目录下的 `data/image-files`，保留原始图像和归属元数据。同一实例使用原数据目录重启会恢复未过期文件。请限制目录访问和备份范围。多实例请按密钥保持路由一致，避免多个进程共用一个图片目录。
+- 在性能设置中使用 `image_storage=memory` 可让新图片仅存内存，重启后需重新上传。切换模式不会迁移或删除已有磁盘文件。默认磁盘容量 2048 MiB、内存缓存 32 MiB、有效期 3600 秒，分别由 `image_disk_mb`、`image_cache_mb`、`image_ttl_seconds` 控制。默认同时处理的图片数据上限为请求体内存预算的一半，最多 512 MiB，可用 `image_inflight_mb` 调整。文件总数最多 8192 个，单用户最多 128 MiB、1024 个文件。单用户的磁盘文件和仅内存文件分别最多占对应容量的 25%。例如，仅内存模式配置 32 MiB 时，每位用户最多存放 8 MiB。同一用户的所有密钥共用额度。磁盘文件的热点缓存不占用个人的仅内存文件额度。调低配额时保留有效图片，超额用户释放空间后才能继续上传。
+- 图片原文未加密。删除用户或密钥不会同步删除暂存文件，文件仍按上传时的有效期清理。重启时会清理已确认头部损坏或长度不符的暂存文件。生产环境应给每个实例分配独立、受限的持久卷，并为文件头、文件系统与网关日志预留空间。磁盘模式下可设 `image_cache_mb=0` 关闭热点缓存。图片失效后立即禁止新访问，每 5 分钟清理一次，空间不足时也会尝试回收。
+- 上传仍使用有上限的请求体缓冲。纯内联 Base64 请求沿用通用请求体预算及排队机制，无需额外申请图片暂存预算。引用图片在发往上游时流式编码，展开后的大小仍受接口上限约束。并发预算按估算开销计权，包含在请求体总预算内，不能视为进程内存上限。超出图片预算或存储容量时返回 503 和 `Retry-After`。性能页及 `yzapi_image_*` 指标展示单实例用量、缓存命中、拒绝和存储错误。
+- 日志保留文件操作。默认用量报表排除无用量、无费用的文件操作，可选「文件操作」或传入 `api_type=files` 单独查询。历史日志不重新分类。
+
 ## GPT-6.3 Astra 与原生 Responses
 
 ### 升级和启用
@@ -306,7 +324,34 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 支持模型发现的 OpenAI Chat 和 Responses 文本账号会在后台读取上游 `GET /models` 和 `GET /models?client_version=0.177.1`，合并普通和 Codex 目录。Magpie 还会查询 `GET /codex/models`，匹配 `codex/` 前缀。多 Key 账号取共同声明的档位。保存配置后会唤醒刷新。成功获取的目录（含无档位的空结果）缓存 3 小时，失败后 15 分钟重试，旧结果最长保留 6 小时。推理请求不等待刷新。自定义 JSON、异步任务、图片与向量接口不参与。
 
-`POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位或能力声明时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号使用已缓存的交集。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version`、`persistent` 和 `responses_features`。目录是上游声明，未执行生成测试。
+`POST /api/admin/accounts/discover` 可传 `type`、`protocols`、`responses_mode` 及已有的 `account_id`。响应保留 `models`，有档位或能力声明时附带按上游模型名索引的 `reasoning`。账号详情的 `discovered_reasoning` 只列出当前映射的结果。多 Key 账号手动发现与后台刷新均读取所有 Key 的共同声明。每个条目可含 `levels`、`default`、`ultra_effort`、`multi_agent_version`、`persistent` 和 `responses_features`。目录是上游声明，未执行生成测试。
+
+已有账号的手动发现与后台刷新共用数据库缓存，保存的是模型标识和允许的结构化声明，不保存原始响应、提示词或密钥。账号详情和列表的 `catalog_status.state` 有 `pending`、`refreshing`、`ready`、`undeclared`、`failed` 五种状态。`fetched_at` 表示有效结果上次成功获取的时间，失败不会延长有效期。上游成功返回空声明时会撤销自动项。
+
+- 升级时自动建表。重启后立即恢复有效结果，新增映射会触发补查，已有映射仍可使用。更换服务地址、代理、供应商、账号类型、协议、密钥池或切换 Magpie 目录模式会使旧结果失效。新建账号和未保存的连接配置只供预览，保存后按实际配置重新发现。仅启用且有显式映射的账号参与后台发现。
+- [Anthropic Messages](https://platform.claude.com/docs/en/api/models/list) 读取 `capabilities`，包含明确支持的 `effort` 档位、思考与输入能力。[Gemini](https://ai.google.dev/api/models) 读取 `thinking` 和 `supportedGenerationMethods`。只有兼容目录明确枚举 `supportedThinkingLevels` 或 `thinkingLevels` 时才提供具体档位。两个原生目录均支持分页。混合 OpenAI 账号沿用原查询方式，读取主目录中按模型内联的原生声明。不会根据名称猜测档位。
+- 管理端在 `discovered_reasoning[模型名].native` 查看原生声明，用户端 `native_profiles` 按协议取可用线路的共同声明，档位受用户组上限约束。在线体验可发送非流式原生文本，分别使用 `output_config.effort` 和 `generationConfig.thinkingConfig.thinkingLevel`。带 `Anthropic-Version` 的模型列表和详情、Gemini 原生模型目录也返回可用思考信息。原生声明不参与 OpenAI 档位限制、Ultra 或 Persistent 授权。
+
+#### 兼容目录与主动检测
+
+MiniMax 和自定义 Anthropic 文本账号也可使用「发现模型」。Messages 目录先请求 `<Base URL>/models`。若返回 404 或 405，且基址未以 `/v1` 结尾，再尝试 `<Base URL>/v1/models`。上游可能只开放生成接口。目录不可用时仍可手动映射。
+
+- **上游声明**。同一模型的 `discovered_reasoning[模型名].declarations` 按 `openai-completions`、`openai-responses`、`anthropic-messages`、`gemini-generate` 分开保存，保留旧字段 `native`。兼容中转可在模型条目的 `protocol_capabilities` 中按上述协议提供声明，例如 `{"protocol_capabilities":{"openai-completions":{"levels":["low"]},"openai-responses":{"levels":["high"]}}}`。兼容解析也识别 [OpenRouter](https://openrouter.ai/docs/api/api-reference/models/get-models) 的 `architecture.input_modalities`、`supported_parameters` 及 [LiteLLM](https://docs.litellm.ai/docs/proxy/model_cost_map_fields) 的 `model_info`、`reasoning_effort_levels` 等字段。只有明确列出的档位才会展示。文件输入不代表可调用 Files，通用思考标志不会自动开启 Ultra 或 Persistent。
+- **近期验证**。在账号池打开已保存的模型映射，选择「检测推理强度」，确认协议、固定档位、密钥数和请求上限后开始。每个密钥每档最多发出两次真实请求，可能产生上游费用。后台刷新不会触发生成。检测要求随机短答正确、实际回报档位一致，且同一密钥明确拒绝无效档位。仅接受参数、未回报档位时单列提示。限流、异常响应和对照失败均无法确认。检测只验证参数行为，无法证明模型内部思考量。
+- **手动配置**。检测不改写映射、权限或路由，不测试 Ultra 和 Persistent。全密钥通过后，该协议的验证标记在当前进程内有效 1 小时，重启清除。此标记与持久化的自动发现结果独立。用户模型接口 `GET /api/user/models` 通过 `protocol_declarations`、`native_profiles` 和 `verified_efforts` 返回按协议汇总的共同结果，并应用映射和用户组限制。
+
+写权限管理员可调用 `POST /api/admin/accounts/:id/test-effort`，每次指定一个 `mapping_id`、`protocol`、`level` 和从 0 开始的 `key_index`。后续请求带回首个响应的 `revision`。配置变动后需重新检测。
+
+#### 发现状态与验证边界
+
+- 未保存连接的手动发现可返回 `catalog_status.state=preview`。多密钥预览仅供选取模型名，保存后再按完整密钥池确认声明。已被新请求或配置取代的发现结果返回 409 `stale_discovery`，刷新账号后重试。目录缓存清理失败不会阻止删除账号或更换密钥。
+- 主目录格式无效或返回错误体时，手动发现返回 502。原生目录后续分页失败时返回已完整读取的模型名，并标记 `catalog_status.state=failed`。原生首页只返回 `{}` 时，模型名为空且标记失败。两种情况都保留有效的旧声明。可选补充目录临时失败时，仍可选择主目录中的模型名，状态显示刷新失败，保留有效旧声明。上游明确返回空列表则撤销对应声明。重复分页游标会终止读取。
+- 自动模式优先使用所选协议的 `protocol_capabilities`，显式空对象也会隐藏共享档位。人工覆盖和用户组上限照常生效。管理端用 `pool_levels=incomplete` 标记部分密钥未声明，用 `disjoint` 标记密钥声明没有交集。两种情况下都保留旧版的固定档位限制。所有密钥均未声明固定档位时，沿用原转发策略。
+- Anthropic 模型列表和详情只在所有可用原生线路均明确提供必填能力字段时返回 `capabilities`，避免把未声明的图片输入等能力标为不支持。
+- 若同一模型或模型组可回退到协议转换线路，转换可能丢弃原生思考参数。用户端和客户端目录只展示所有可用线路都能承接的原生声明。该规则不改变实际选路。Gemini 返回的 `supportedThinkingLevels` 是兼容扩展，客户端可忽略。
+- Chat、Messages、Gemini 以及部分中转的响应可能没有结构化档位字段。正确短答且无效对照值被明确拒绝时，缺少档位回报只会得到 `accepted`。回报与请求一致且通过对照才会得到 `verified`。拒绝原因不明确时显示 `unknown`。回显参数不能证明实际思考量，主动检测也不会修改映射。
+
+#### 映射与客户端
 
 管理员可以在账号编辑或快捷映射中单独覆盖 `mappings[].reasoning_levels`。
 
@@ -323,7 +368,7 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 
 普通 Chat 和非订阅 Responses 可以使用 `disabled` 关闭思考。订阅型 Responses 将其视作 Codex Persistent 的传输值，仍检查权限。历史 `configuration_update` 只能调整固定档位，不能启用持续推理。
 
-调用日志及 ES 正文归档记录 `requested_effort` 和 `effective_effort`，管理员可按这两个字段筛选。记录反映网关收到和转发的档位，不能证明上游内部执行了哪种推理。Codex 可能在发送前已把 Ultra 转为固定档位。
+调用日志及 ES 正文归档记录 `requested_effort` 和 `effective_effort`，管理员可按这两个字段筛选。覆盖 Chat、Responses、Messages 的 `output_config.effort` 和 Gemini 的 `generationConfig.thinkingConfig.thinkingLevel`。原生枚举统一小写，按尝试记录降级后的值。仅传思考预算时不推断固定档位，转换未携带档位时不虚填。记录反映网关收到和转发的档位，不能证明上游内部执行了哪种推理。Codex 可能在发送前已把 Ultra 转为固定档位。
 
 ### Magpie、CPA 与官方 API
 

@@ -153,7 +153,7 @@ export default function Usage() {
             value={apiType}
             onChange={(v) => setApiType(v)}
             style={{ width: 130 }}
-            options={MODEL_TYPES.map((k) => ({ value: k, label: t(`common:type.${k}`) }))}
+            options={[...MODEL_TYPES, 'files'].map((k) => ({ value: k, label: t(`common:type.${k}`) }))}
           />
           <RangeSelector
             value={range}

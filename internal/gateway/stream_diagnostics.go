@@ -9,6 +9,7 @@ import (
 )
 
 func (g *Gateway) callWithHeaders(ctx context.Context, req *request, c *upstreamCall) (*http.Response, error) {
+	c.images = req.images
 	return g.waitHeaders(req, c.stream, func() (*http.Response, error) { return g.doUpstream(ctx, c) })
 }
 

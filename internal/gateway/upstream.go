@@ -189,6 +189,7 @@ func protoPath(proto, upstreamModel string, stream bool) string {
 
 // upstreamCall is one attempt against one account.
 type upstreamCall struct {
+	images      *imagePlan
 	up          *Upstream
 	apiKey      string // overrides up.APIKey when account has multiple pooled keys
 	proto       string
@@ -249,7 +250,9 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 		if minBytes <= 0 {
 			minBytes = 16 * 1024
 		}
-		if len(sendBody) >= minBytes && shouldGzipHost(target, perf.UpstreamGzipHosts) {
+		if c.images != nil {
+			gzipped = c.images.expanded >= int64(minBytes) && shouldGzipHost(target, perf.UpstreamGzipHosts)
+		} else if len(sendBody) >= minBytes && shouldGzipHost(target, perf.UpstreamGzipHosts) {
 			if gz, gerr := gzipCompress(sendBody); gerr == nil && len(gz) < len(sendBody) {
 				sendBody = gz
 				gzipped = true
@@ -270,6 +273,11 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 	}
 	req.Header.Set("User-Agent", "yzapi-gateway/1.0")
 	req.ContentLength = int64(len(sendBody))
+	if c.images != nil {
+		if err := c.images.attach(req, sendBody, gzipped); err != nil {
+			return nil, err
+		}
+	}
 	apiKey := c.apiKey
 	if apiKey == "" {
 		apiKey = c.up.APIKey

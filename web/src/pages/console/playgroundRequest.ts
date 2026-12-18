@@ -86,6 +86,7 @@ async function readReply(resp: Response, emit: (text: string) => void, interrupt
 }
 
 interface RequestOptions {
+  native?: 'anthropic-messages' | 'gemini-generate';
   baseUrl: string; key: string; model: string; responses: boolean; system: string;
   prompt: string; history: ChatMsg[]; file?: File; effort?: string; limit?: number;
   signal: AbortSignal; emit: (text: string) => void; cleanupWarning: () => void; interrupted: string;
@@ -112,6 +113,29 @@ export async function play(o: RequestOptions) {
     }
     return resp;
   };
+  if (o.native) {
+    const gemini = o.native === 'gemini-generate';
+    const turns = o.history.filter(m => !m.transient).map(({ role, content }) => ({ role, content }));
+    turns.push({ role: 'user', content: o.prompt });
+    const system = o.system.trim();
+    const body = gemini ? {
+      contents: turns.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+      systemInstruction: system ? { parts: [{ text: system }] } : undefined,
+      generationConfig: { maxOutputTokens: o.limit, thinkingConfig: o.effort ? { thinkingLevel: o.effort.toUpperCase() } : undefined },
+    } : {
+      model: o.model, messages: turns, system: system || undefined, max_tokens: o.limit ?? 1024,
+      output_config: o.effort ? { effort: o.effort } : undefined,
+    };
+    const path = gemini ? '/models/' + encodeURIComponent(o.model) + ':generateContent' : '/messages';
+    const result = await (await send(path, {
+      method: 'POST', body: JSON.stringify(body), headers: { ...headers, 'Content-Type': 'application/json' }, signal: o.signal,
+    })).json();
+    const parts = gemini ? result.candidates?.[0]?.content?.parts : result.content;
+    for (const part of parts ?? []) {
+      if ((gemini ? !part.thought : part.type === 'text') && typeof part.text === 'string') o.emit(part.text);
+    }
+    return;
+  }
   const file = o.file;
   const video = file?.type === 'video/mp4';
   const payload: Record<string, unknown> = { model: o.model, stream: !video };

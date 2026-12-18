@@ -1,23 +1,30 @@
 import { Checkbox, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
-import type { ReasoningInfo } from '@/types';
+import { CatalogState, Declarations, protocolNames } from '@/components/ModelCatalog';
+import type { CatalogStatus, ReasoningInfo } from '@/types';
 import { resolveFeatures, type FeatureSettings } from './MappingFeatures';
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 interface Props {
+  status?: CatalogStatus;
   value?: string[];
   onChange?: (levels: string[]) => void;
   discovered?: ReasoningInfo;
   responses?: FeatureSettings;
 }
 
-export default function MappingReasoning({ value, onChange, discovered, responses }: Props) {
+export default function MappingReasoning({ value, onChange, discovered, responses, status }: Props) {
   const { t } = useTranslation('common');
   const manual = !!value?.length;
   const fixed = levels.filter(v => (manual ? value : discovered?.levels)?.includes(v));
   const ultra = manual ? value?.includes('ultra') : !!discovered?.ultra_effort;
   const summary = [...fixed, ...(ultra ? ['Ultra'] : [])].join(' · ');
+  const perProtocol = Object.values(discovered?.declarations ?? {}).filter(d => d.levels?.length)
+    .map(d => protocolNames[d.protocol] + ' · ' + d.levels!.join(' / ')).join(' · ');
+  const scoped = !manual && Object.values(discovered?.declarations ?? {}).some(d => d.scoped);
+  const display = !manual && discovered?.pool_levels ? t('catalog.' + discovered.pool_levels) : scoped ? perProtocol || t('catalog.noLevels') : summary || (manual ? t('reason.off') : perProtocol ? perProtocol :
+    !status ? t('reason.unknown') : discovered ? t('catalog.noLevels') : '');
   const reported = !!discovered?.persistent;
   const state = responses && resolveFeatures({ ...responses, discovered });
   const enabled = state?.selected.includes('codex_persistent');
@@ -28,15 +35,18 @@ export default function MappingReasoning({ value, onChange, discovered, response
   return (
     <details style={{ fontSize: 12, lineHeight: 1.7, overflowWrap: 'anywhere' }}>
       <summary style={{ cursor: 'pointer', color: manual ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
-        {t('portal.effort')} · {t(manual ? 'reason.manual' : 'reason.auto')} · {summary || t(manual ? 'reason.off' : 'reason.unknown')}
+        {t('portal.effort')} · {t(manual ? 'reason.manual' : 'reason.auto')}{display && ' · ' + display}
         {responses && (reported || enabled) && <>
           {' · Persistent'}
           {automatic && ` (${t('reason.automatic')})`}
           {!enabled && ` (${t('reason.mappingOff')})`}
           {!reported && ` (${t('reason.unreported')})`}
         </>}
+        <CatalogState status={status} declared={!!discovered} unreported={!!enabled && !reported} />
       </summary>
       <div style={{ display: 'grid', gap: 6, padding: '6px 0' }}>
+        <Declarations entry={discovered} />
+        {manual && !!discovered?.levels?.length && <span>{t('reason.reported')} · {discovered.levels.join(' / ')}</span>}
         {onChange && <Checkbox checked={manual} onChange={e => onChange(e.target.checked
           ? fixed.length ? [...fixed, ...(ultra ? ['ultra'] : [])] : ['off'] : [])}>
           {t('reason.override')}

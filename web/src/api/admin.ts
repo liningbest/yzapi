@@ -7,6 +7,7 @@ import type {
   PriceImportOptions,
   PriceImportResult,
   ModelMapping,
+  CatalogStatus,
   ReasoningInfo,
   Account,
   AccountInput,
@@ -108,11 +109,14 @@ export const accountsApi = {
   setEnabled: (id: number, enabled: boolean) => patch<Account>(`${A}/accounts/${id}/enabled`, { enabled }),
   resetHealth: (id: number) => post<Account>(`${A}/accounts/${id}/reset-health`),
   discover: (body: DiscoverInput) =>
-    post<{ models: string[]; reasoning?: Record<string, ReasoningInfo>; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
+    post<{ models: string[]; catalog_status?: CatalogStatus; reasoning?: Record<string, ReasoningInfo>; status?: Record<string, ActivationStatus> }>(`${A}/accounts/discover`, body),
   test: (body: AccountInput) => post<AccountTestResult>(`${A}/accounts/test`, body, { skipErrorToast: true }),
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
   testModel: (id: number, model: string, native_probe = false, probe_kind?: string) =>
     post<AccountTestResult>(`${A}/accounts/${id}/test-model`, { model, native_probe, probe_kind }, { skipErrorToast: true, timeout: probe_kind === 'server_video' || probe_kind === 'cpa_video' ? 165_000 : 60_000 }),
+  checkEffort: async (id: number, mapping_id: number, protocol: string, level: string, key_index: number, revision: string, signal: AbortSignal) =>
+    (await http.post<{ revision: string; key_count: number; result: { status: 'verified' | 'accepted' | 'unknown' | 'unsupported'; reason: string; http?: number } }>(
+      `${A}/accounts/${id}/test-effort`, { mapping_id, protocol, level, key_index, revision }, { signal, skipErrorToast: true, timeout: 55000 } as object)).data,
   checkCapability: async (id: number, mapping_id: number, kind: string, key_index: number, revision: string, signal: AbortSignal) =>
     (await http.post<CapabilityCheck>(`${A}/accounts/${id}/test-capability`, { mapping_id, kind, key_index, revision },
       { signal, skipErrorToast: true, timeout: kind === 'server_video' ? 165_000 : 60_000 } as object)).data,

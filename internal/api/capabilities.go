@@ -32,6 +32,10 @@ var staleProbe = errors.New("account or mapping changed; run the checks again")
 // Include the credentials, proxy and inherited settings in the comparison without
 // sending them to the browser. Mapping edits can leave Account.UpdatedAt unchanged.
 func (t capabilityTarget) load(db *gorm.DB, id uint, lock bool) (*model.Account, *model.ModelMapping, string, error) {
+	return t.loadProtocol(db, id, lock, model.ProtoOpenAIResponses)
+}
+
+func (t capabilityTarget) loadProtocol(db *gorm.DB, id uint, lock bool, proto string) (*model.Account, *model.ModelMapping, string, error) {
 	var a model.Account
 	var m model.ModelMapping
 	if t.MappingID == 0 {
@@ -43,7 +47,7 @@ func (t capabilityTarget) load(db *gorm.DB, id uint, lock bool) (*model.Account,
 	if err := db.Session(&gorm.Session{}).First(&a, id).Error; err != nil {
 		return nil, nil, "", err
 	}
-	if a.Type != model.TypeText || !slices.Contains(a.Protocols, model.ProtoOpenAIResponses) {
+	if a.Type != model.TypeText || slices.Contains(a.Protocols, model.ProtoCustomJSON) || !slices.Contains(a.Protocols, proto) {
 		return nil, nil, "", gorm.ErrRecordNotFound
 	}
 	if err := db.Session(&gorm.Session{}).Where("account_id = ?", id).First(&m, t.MappingID).Error; err != nil {

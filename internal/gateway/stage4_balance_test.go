@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,19 @@ func TestBalanceAndWindowAndUserExpiry(t *testing.T) {
 	}))
 	defer up.Close()
 
-	e := newE2E(t, up.URL)
+	// GORM's callback chain is shared with the log writer. Leave it fixed
+	// for the lifetime of this database and only toggle fault injection.
+	var failLedgerRead atomic.Bool
+	e := newE2EWithDBSetup(t, func(db *gorm.DB) {
+		err := db.Callback().Query().Before("gorm:query").Register("test:fail_ledger_read", func(tx *gorm.DB) {
+			if failLedgerRead.Load() && tx.Statement.Table == "call_logs" && strings.Contains(strings.Join(tx.Statement.Selects, ","), "bill_micros") {
+				tx.AddError(gorm.ErrInvalidDB)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}, chatSpec(up.URL))
 	e.db.Create(&model.ModelPrice{Pattern: "m", Provider: "openai", InputPerM: 10, OutputPerM: 10, Currency: "USD", Enabled: true})
 	pr, err := pricing.New(e.db, e.g.settings)
 	if err != nil {
@@ -76,11 +89,7 @@ func TestBalanceAndWindowAndUserExpiry(t *testing.T) {
 
 	// Test fail-closed when balance ledger cannot be read after a DB adjustment.
 	e.db.Model(&u).UpdateColumn("balance_micros", 0)
-	_ = e.db.Callback().Query().Before("gorm:query").Register("test:fail_ledger_read", func(tx *gorm.DB) {
-		if tx.Statement.Table == "call_logs" && strings.Contains(strings.Join(tx.Statement.Selects, ","), "bill_micros") {
-			tx.AddError(gorm.ErrInvalidDB)
-		}
-	})
+	failLedgerRead.Store(true)
 	e.g.CreditUserBalance(u.ID, -5000000)
 	if _, ok := e.g.LookupUserBalanceMicros(u.ID); ok {
 		t.Fatalf("expected LookupUserBalanceMicros ok=false while ledger is unreadable")
@@ -88,7 +97,7 @@ func TestBalanceAndWindowAndUserExpiry(t *testing.T) {
 	if ge := e.g.balance.check(u.ID); ge == nil || ge.Status != 503 || ge.Code != "balance_unavailable" {
 		t.Fatalf("expected 503 balance_unavailable while ledger is unreadable, got %v", ge)
 	}
-	_ = e.db.Callback().Query().Remove("test:fail_ledger_read")
+	failLedgerRead.Store(false)
 	if got, ok := e.g.LookupUserBalanceMicros(u.ID); !ok || got > 0 {
 		t.Fatalf("expected recovered balance <= 0 after ledger restored, got=%d ok=%v", got, ok)
 	}

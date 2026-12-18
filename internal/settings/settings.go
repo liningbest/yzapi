@@ -29,19 +29,24 @@ type Basic struct {
 }
 
 type Performance struct {
-	MaxConcurrency       int `json:"max_concurrency"`
-	QueueSize            int `json:"queue_size"`
-	QueueTimeoutSec      int `json:"queue_timeout_sec"`
-	RequestTimeoutSec    int `json:"request_timeout_sec"`
-	StreamIdleTimeout    int `json:"stream_idle_timeout_sec"`
-	NativeBodyKB         int `json:"native_body_kb"`
-	MaxBodyKB            int `json:"max_body_kb"`
-	CooldownSec          int `json:"cooldown_sec"`
-	MaxRetries           int `json:"max_retries"`
-	UpstreamConnTimeout  int `json:"upstream_connect_timeout_sec"`
-	MaxBodyMemoryMB      int `json:"max_body_memory_mb"`     // total bytes of request bodies held in memory; 0 = auto (cgroup/RAM/GOMEMLIMIT)
-	VectorMaxConcurrency int `json:"vector_max_concurrency"` // concurrent embedding calls
-	VectorTimeoutSec     int `json:"vector_timeout_sec"`     // per embedding call
+	ImageStorage         string `json:"image_storage"`
+	ImageDiskMB          int    `json:"image_disk_mb"`
+	ImageCacheMB         int    `json:"image_cache_mb"`
+	ImageTTLSeconds      int    `json:"image_ttl_seconds"`
+	ImageInflightMB      int    `json:"image_inflight_mb"`
+	MaxConcurrency       int    `json:"max_concurrency"`
+	QueueSize            int    `json:"queue_size"`
+	QueueTimeoutSec      int    `json:"queue_timeout_sec"`
+	RequestTimeoutSec    int    `json:"request_timeout_sec"`
+	StreamIdleTimeout    int    `json:"stream_idle_timeout_sec"`
+	NativeBodyKB         int    `json:"native_body_kb"`
+	MaxBodyKB            int    `json:"max_body_kb"`
+	CooldownSec          int    `json:"cooldown_sec"`
+	MaxRetries           int    `json:"max_retries"`
+	UpstreamConnTimeout  int    `json:"upstream_connect_timeout_sec"`
+	MaxBodyMemoryMB      int    `json:"max_body_memory_mb"`     // total bytes of request bodies held in memory; 0 = auto (cgroup/RAM/GOMEMLIMIT)
+	VectorMaxConcurrency int    `json:"vector_max_concurrency"` // concurrent embedding calls
+	VectorTimeoutSec     int    `json:"vector_timeout_sec"`     // per embedding call
 	// MaxInflightAsyncTasksPerUser caps a user's unsettled asynchronous custom tasks
 	// (billing state pending); 0 means the default of 20.
 	MaxInflightAsyncTasksPerUser int `json:"max_inflight_async_tasks_per_user"`
@@ -163,6 +168,7 @@ func Defaults() All {
 			SiteName:              "YZ AI Gateway",
 		},
 		Performance: Performance{
+			ImageStorage: "disk", ImageDiskMB: 2048, ImageCacheMB: 32, ImageTTLSeconds: 3600,
 			MaxConcurrency:       512,
 			QueueSize:            1024,
 			QueueTimeoutSec:      30,

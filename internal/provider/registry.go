@@ -117,7 +117,7 @@ var registry = []Provider{
 			{Key: "openai", Name: "OpenAI 兼容", BaseURL: "https://api.minimaxi.com/v1", Protocols: []string{model.ProtoOpenAIChat}},
 			{Key: "anthropic", Name: "Anthropic 兼容（Claude Code）", BaseURL: "https://api.minimaxi.com/anthropic", Protocols: []string{model.ProtoAnthropicMessages}},
 		},
-		AuthHeader: "bearer", Discover: false, Icon: "minimax"},
+		AuthHeader: "bearer", Discover: true, Icon: "minimax"},
 	{Key: "stepfun", Name: "阶跃星辰", BaseURL: "https://api.stepfun.com/v1",
 		Types:      []string{model.TypeText, model.TypeImage},
 		Protocols:  []string{model.ProtoOpenAIChat, model.ProtoOpenAIImages},
@@ -189,7 +189,7 @@ var registry = []Provider{
 	{Key: "custom-anthropic", Name: "自定义 (Anthropic 兼容)", BaseURL: "",
 		Types:      []string{model.TypeText},
 		Protocols:  []string{model.ProtoAnthropicMessages},
-		AuthHeader: "x-api-key", Discover: false, Custom: true, Icon: "custom"},
+		AuthHeader: "x-api-key", Discover: true, Custom: true, Icon: "custom"},
 	// Non-chat JSON APIs: the account declares the paths it serves; requests to
 	// POST /v1/<path> are forwarded to <base_url>/<path> with the key injected.
 	{Key: "typesafe", Name: "TypeSafe (Jev)", BaseURL: "https://api.typesafe.ai/v1",

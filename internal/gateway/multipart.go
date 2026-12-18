@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/textproto"
 	"strings"
 )
@@ -133,7 +134,7 @@ func escapeQuotes(s string) string { return quoteEscaper.Replace(s) }
 // full copy of a potentially large recording. Forward the original boundary.
 func validateUpload(body []byte, ct string, info *uploadInfo) *GatewayError {
 	_, params, err := mime.ParseMediaType(ct)
-	invalid := newErr(400, "invalid_upload", "Expected one file and purpose=user_data")
+	invalid := newErr(400, "invalid_upload", "Expected one non-empty file. Use purpose=user_data for native Files or upload a PNG, JPEG, GIF or WebP image")
 	if err != nil || params["boundary"] == "" {
 		return invalid
 	}
@@ -154,7 +155,7 @@ func validateUpload(body []byte, ct string, info *uploadInfo) *GatewayError {
 		seen[name] = true
 		switch name {
 		case "file":
-			var prefix [12]byte
+			var prefix [16]byte
 			count, err := io.ReadFull(p, prefix[:])
 			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 				return invalid
@@ -162,29 +163,57 @@ func validateUpload(body []byte, ct string, info *uploadInfo) *GatewayError {
 			n, err := io.Copy(io.Discard, p)
 			info.size = n + int64(count)
 			info.mp4 = strings.HasSuffix(strings.ToLower(p.FileName()), ".mp4") || strings.EqualFold(p.Header.Get("Content-Type"), "video/mp4")
-			info.ftyp = count == len(prefix) && string(prefix[4:8]) == "ftyp"
+			info.filename = p.FileName()
+			switch mimeType := http.DetectContentType(prefix[:count]); mimeType {
+			case "image/png", "image/jpeg", "image/gif", "image/webp":
+				info.imageType = mimeType
+			}
+			info.ftyp = count >= 12 && string(prefix[4:8]) == "ftyp"
 			// SDK uploads can omit the extension and use application/octet-stream.
 			if info.ftyp {
-				switch string(prefix[8:]) {
+				switch string(prefix[8:12]) {
 				case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "M4V ", "dash":
 					info.mp4 = true
 				}
 			}
-			if err != nil || info.size == 0 || p.FileName() == "" {
+			if err != nil || info.size == 0 || p.FileName() == "" && info.imageType == "" {
 				return invalid
 			}
-		case "purpose", "expires_after[anchor]", "expires_after[seconds]":
+		case "purpose", "expires_after[anchor]", "expires_after[seconds]", "expires_in_seconds":
 			data, err := io.ReadAll(io.LimitReader(p, 128))
-			if err != nil || len(data) == 128 || p.FileName() != "" || name == "purpose" && string(data) != "user_data" {
+			if err != nil || len(data) == 128 || p.FileName() != "" {
 				return invalid
+			}
+			switch name {
+			case "purpose":
+				info.purpose = string(data)
+			case "expires_after[anchor]":
+				info.anchor = string(data)
+			case "expires_after[seconds]", "expires_in_seconds":
+				info.seconds = string(data)
 			}
 		default:
 			return invalid
 		}
 	}
-	info.hasExpiry = len(seen) > 2
-	if !seen["file"] || !seen["purpose"] {
+	info.hasExpiry = seen["expires_after[anchor]"] || seen["expires_after[seconds]"]
+	if seen["expires_in_seconds"] {
+		// Anthropic Files uses a single relative expiry. Keep OpenAI
+		// and video forms unambiguous and preserve native upload routing.
+		if info.hasExpiry || info.imageType == "" || seen["purpose"] {
+			return invalid
+		}
+		info.hasExpiry, info.anchor = true, "created_at"
+	}
+	if !seen["file"] {
 		return invalid
 	}
+	if info.purpose == "user_data" && info.filename != "" {
+		return nil
+	}
+	if info.imageType == "" || seen["purpose"] && info.purpose != "vision" && info.purpose != "assistants" && info.purpose != "user_data" {
+		return invalid
+	}
+	info.local = true
 	return nil
 }

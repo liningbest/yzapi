@@ -40,6 +40,30 @@
       "extra": "跨协议转换为 OpenAI Chat 格式时，把上游的思考过程放进正文并以 <think>…</think> 包裹，而不是放在非标准的 reasoning_content 字段；只影响转换路径，同协议直连不改动。"
     }
   },
+  "images": {
+    "title": "Agent 图片暂存",
+    "mode": "存储方式",
+    "hint": "仅影响新上传的兼容图片。原生 Files 和视频上传沿用原有路由。",
+    "disk": "本地磁盘 + 热图缓存",
+    "memory": "仅内存（重启后失效）",
+    "live": "本实例 · {{files}} 张图片 · 磁盘 {{disk}} MiB · 内存 {{ram}} MiB · 并发预算已用 {{active}} / {{limit}} MiB · 缓存命中 {{cache_hits}} 次 · 拒绝 {{rejected}} 次 · 存储错误 {{storage_errors}} 次",
+    "image_disk_mb": {
+      "label": "磁盘容量",
+      "extra": "每位用户最多使用磁盘配额的 25%，且不超过 128 MiB。调低限额会保留有效图片。"
+    },
+    "image_cache_mb": {
+      "label": "图片内存上限",
+      "extra": "磁盘模式下填 0 可关闭热点缓存。仅内存模式至少 1 MiB，每位用户最多使用该容量的 25%。"
+    },
+    "image_ttl_seconds": {
+      "label": "默认有效期",
+      "extra": "客户端指定的有效期优先。到期立即禁止访问，后台定期清理。"
+    },
+    "image_inflight_mb": {
+      "label": "图片并发预算",
+      "extra": "按传输和转换开销计入请求体总预算。0 表示自动分配一半，最高 512 MiB。"
+    }
+  },
   "performance": {
     "intro": "以下参数在保存后立即生效，请根据上游账号能力与服务器资源谨慎调整。",
     "max_concurrency": {

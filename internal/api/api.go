@@ -176,6 +176,7 @@ func (s *Server) Register(r *gin.Engine) {
 		acc.GET("/:id/errors", s.accountErrors)
 		acc.POST("/:id/test-model", s.testAccountModel)
 		acc.POST("/:id/test-capability", s.testCapability)
+		acc.POST("/:id/test-effort", s.testEffort)
 		acc.PATCH("/:id/mapping-capabilities", s.applyCapabilities)
 		acc.POST("/:id/cache-check", s.cacheCheckAccount)
 		acc.PUT("/:id/mappings", s.updateAccountMappings)

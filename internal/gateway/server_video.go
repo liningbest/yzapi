@@ -11,8 +11,10 @@ import (
 func ValidFileID(id string) bool { return validTaskID(id) }
 
 type uploadInfo struct {
-	mp4, ftyp, hasExpiry bool
-	size                 int64
+	mp4, ftyp, hasExpiry                          bool
+	size                                          int64
+	filename, imageType, purpose, anchor, seconds string
+	local                                         bool
 }
 
 type uploadRoute uint8

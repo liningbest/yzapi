@@ -34,10 +34,20 @@ func ResponsesToChatRequest(in *ResponsesRequest, upstreamModel string) (*ChatRe
 		if err := json.Unmarshal(in.Input, &items); err != nil {
 			return nil, fmt.Errorf("invalid input: %w", err)
 		}
+		var toolImages []map[string]any
+		flushImages := func() {
+			if len(toolImages) > 0 {
+				out.Messages = append(out.Messages, userPartsMessage(toolImages))
+				toolImages = nil
+			}
+		}
 		for _, it := range items {
 			var typ, role string
 			_ = json.Unmarshal(it["type"], &typ)
 			_ = json.Unmarshal(it["role"], &role)
+			if typ != "function_call_output" {
+				flushImages()
+			}
 			switch {
 			case typ == "function_call":
 				var name, args, callID string
@@ -60,6 +70,23 @@ func ResponsesToChatRequest(in *ResponsesRequest, upstreamModel string) (*ChatRe
 				var os string
 				if json.Unmarshal(outRaw, &os) != nil {
 					os = string(outRaw)
+					// Preserve structured tool images as real visual input. Other
+					// tool outputs keep their previous serialization.
+					var parts []json.RawMessage
+					if json.Unmarshal(outRaw, &parts) == nil {
+						rest := parts[:0]
+						for _, raw := range parts {
+							if image, ok := toolImage(raw); ok {
+								toolImages = append(toolImages, image.chatPart())
+							} else {
+								rest = append(rest, raw)
+							}
+						}
+						if len(rest) != len(parts) {
+							data, _ := json.Marshal(rest)
+							os = string(data)
+						}
+					}
 				}
 				c, _ := json.Marshal(os)
 				out.Messages = append(out.Messages, ChatMessage{Role: "tool", ToolCallID: callID, Content: c})
@@ -76,6 +103,7 @@ func ResponsesToChatRequest(in *ResponsesRequest, upstreamModel string) (*ChatRe
 				// drop
 			}
 		}
+		flushImages()
 	}
 	for _, raw := range in.Tools {
 		var t struct {
@@ -152,9 +180,10 @@ func responsesContentToChat(raw json.RawMessage) json.RawMessage {
 		return b
 	}
 	var parts []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		ImageURL string `json:"image_url"`
+		Type     string   `json:"type"`
+		Text     string   `json:"text"`
+		ImageURL imageURL `json:"image_url"`
+		Detail   string   `json:"detail"`
 	}
 	if json.Unmarshal(raw, &parts) != nil {
 		return json.RawMessage(`""`)
@@ -164,8 +193,11 @@ func responsesContentToChat(raw json.RawMessage) json.RawMessage {
 		switch p.Type {
 		case "input_text", "output_text", "text":
 			outParts = append(outParts, map[string]any{"type": "text", "text": p.Text})
-		case "input_image":
-			outParts = append(outParts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": p.ImageURL}})
+		case "input_image", "image_url":
+			if p.Detail != "" {
+				p.ImageURL.Detail = p.Detail
+			}
+			outParts = append(outParts, p.ImageURL.chatPart())
 		}
 	}
 	if len(outParts) == 1 && outParts[0]["type"] == "text" {
@@ -530,10 +562,20 @@ func ChatToResponsesRequest(in *ChatRequest, upstreamModel string) (map[string]a
 					switch p["type"] {
 					case "text":
 						conv = append(conv, map[string]any{"type": "input_text", "text": p["text"]})
-					case "image_url":
-						if iu, ok := p["image_url"].(map[string]any); ok {
-							conv = append(conv, map[string]any{"type": "input_image", "image_url": iu["url"]})
+					case "image_url", "input_image":
+						item := map[string]any{"type": "input_image"}
+						switch value := p["image_url"].(type) {
+						case string:
+							item["image_url"] = value
+						case map[string]any:
+							item["image_url"] = value["url"]
+							if detail, ok := value["detail"].(string); ok {
+								item["detail"] = detail
+							}
+						default:
+							continue
 						}
+						conv = append(conv, item)
 					}
 				}
 				input = append(input, map[string]any{"role": "user", "content": conv})
