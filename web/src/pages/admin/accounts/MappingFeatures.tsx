@@ -18,15 +18,13 @@ export function inheritsFeatures(value?: string[]) {
   return !value?.length || /^[+-]/.test(value[0]);
 }
 
-interface Props {
+export interface FeatureSettings {
   mode?: string;
   inherited?: string[];
   value?: string[];
-  onChange?: (features: string[]) => void;
 }
 
-export default function MappingFeatures({ mode, inherited, value, onChange }: Props) {
-  const { t } = useTranslation('common');
+export function resolveFeatures({ mode, inherited, value }: FeatureSettings) {
   const override = Boolean(value?.length);
   const preset = inherited?.length ? inherited : defaults(mode);
   const patch = override && inheritsFeatures(value);
@@ -36,6 +34,16 @@ export default function MappingFeatures({ mode, inherited, value, onChange }: Pr
   ) : [...new Set((override ? value! : preset)
     .filter(f => f !== 'basic')
     .map(f => f === 'cpa_video' ? 'server_video' : f))];
+  return { override, patch, base, selected };
+}
+
+interface Props extends FeatureSettings {
+  onChange?: (features: string[]) => void;
+}
+
+export default function MappingFeatures({ mode, inherited, value, onChange }: Props) {
+  const { t } = useTranslation('common');
+  const { override, patch, base, selected } = resolveFeatures({ mode, inherited, value });
   const label = (f: string) => t(`adminExt.cap_${f}`);
   const summary = selected.length ? selected.map(label).join(' · ') : t('adminExt.basicOnly');
   const source = patch ? t('capCheck.partial') : override ? t('adminExt.mappingCustom') : inherited?.length ? t('adminExt.oldDefault') : t('adminExt.modeDefault');

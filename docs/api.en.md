@@ -291,6 +291,8 @@ The console shows separate anonymous profiles and filters playground choices by 
 - **Ultra** requires a fixed level. The gateway resolves `ultra` to the selected mapping's `multi_agent_reasoning_effort` when available, otherwise the highest selected level. The playground and API send one model request. Codex coordinates agents.
 - **Codex Persistent** requires the separate `codex_persistent` feature and group authorization. Discovery never grants access. The playground tests the request parameter. Codex manages the timer and repeated calls. Official background reasoning continues to use `clock` and `deadline` without a fixed effort.
 
+Expand reasoning effort to check whether the upstream catalog lists Codex Persistent and whether the mapping enables it. Configure `codex_persistent` under model capabilities. Keep `persistent` out of `reasoning_levels`. If only a preset enables it and the upstream does not list it, confirm support and enable it explicitly on the mapping to display it in the user catalog. Group permission and a persistent output limit of 0 are still required.
+
 Ordinary Chat and non-subscription Responses accept `disabled` to disable reasoning. Subscription Responses routes treat it as the Codex Persistent wire value and enforce authorization. Historical `configuration_update` items cannot enable persistent reasoning.
 
 Call logs and ES archives include `requested_effort` and `effective_effort`. Administrators can filter by either field. These reflect gateway input and forwarding. Upstream execution is unverified and Codex may resolve Ultra to a fixed level before sending the request.

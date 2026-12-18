@@ -1,6 +1,7 @@
-import { Checkbox, Typography } from 'antd';
+import { Checkbox, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ReasoningInfo } from '@/types';
+import { resolveFeatures, type FeatureSettings } from './MappingFeatures';
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -8,7 +9,7 @@ interface Props {
   value?: string[];
   onChange?: (levels: string[]) => void;
   discovered?: ReasoningInfo;
-  responses: boolean;
+  responses?: FeatureSettings;
 }
 
 export default function MappingReasoning({ value, onChange, discovered, responses }: Props) {
@@ -17,10 +18,20 @@ export default function MappingReasoning({ value, onChange, discovered, response
   const fixed = levels.filter(v => (manual ? value : discovered?.levels)?.includes(v));
   const ultra = manual ? value?.includes('ultra') : !!discovered?.ultra_effort;
   const summary = [...fixed, ...(ultra ? ['Ultra'] : [])].join(' · ');
+  const reported = !!discovered?.persistent;
+  const enabled = responses && resolveFeatures(responses).selected.includes('codex_persistent');
+  // A preset alone permits forwarding but does not advertise Persistent in the catalog.
+  const presetOnly = enabled && !reported && !responses.inherited?.length &&
+    !responses.value?.some(f => f === 'codex_persistent' || f === '+codex_persistent');
   return (
     <details style={{ fontSize: 12, lineHeight: 1.7, overflowWrap: 'anywhere' }}>
       <summary style={{ cursor: 'pointer', color: manual ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
         {t('portal.effort')} · {t(manual ? 'reason.manual' : 'reason.auto')} · {summary || t(manual ? 'reason.off' : 'reason.unknown')}
+        {responses && (reported || enabled) && <>
+          {' · Persistent'}
+          {!enabled && ` (${t('reason.mappingOff')})`}
+          {!reported && ` (${t('reason.unreported')})`}
+        </>}
       </summary>
       <div style={{ display: 'grid', gap: 6, padding: '6px 0' }}>
         {onChange && <Checkbox checked={manual} onChange={e => onChange(e.target.checked
@@ -33,9 +44,17 @@ export default function MappingReasoning({ value, onChange, discovered, response
           <Checkbox disabled={!fixed.length} checked={ultra}
             onChange={e => onChange(e.target.checked ? [...fixed, 'ultra'] : fixed)}>Ultra</Checkbox>
         </>}
-        {discovered?.persistent && responses && <span>{t('reason.reported')}</span>}
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.hint')}</Typography.Text>
-        {responses && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.persistent')}</Typography.Text>}
+        {responses && <>
+          <Space wrap size={[6, 4]}>
+            <strong>Codex Persistent</strong>
+            <Tag style={{ margin: 0 }} color={reported ? 'blue' : undefined}>{t(reported ? 'reason.reported' : 'reason.unreported')}</Tag>
+            <Tag style={{ margin: 0 }} color={enabled ? 'green' : undefined}>{t(enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {presetOnly && t('reason.presetOnly') + ' '}{t('reason.persistent')}
+          </Typography.Text>
+        </>}
       </div>
     </details>
   );

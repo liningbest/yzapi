@@ -6,6 +6,7 @@ import { logsApi } from '@/api';
 import { useSiteStore } from '@/stores/site';
 import { isWriteAdmin, useAuthStore } from '@/stores/auth';
 import { NeutralTag, ProtocolTag, ProviderAvatar, ResultTag, SectionTitle, StatusCodeTag, TypeTag, UsageStatusTag } from '@/components';
+import ForwardedEffort from '@/components/ForwardedEffort';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import type { CallLog, LogAttempt } from '@/types';
 import { formatDateTime, formatMs, formatNumber, formatMoney } from '@/utils/format';
@@ -196,7 +197,7 @@ export default function LogDetailDrawer({ open, log, onClose }: Props) {
             <Descriptions.Item label={t('common:common.requestModel')}>{log.request_model || dash}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.upstreamModel')}>{log.upstream_model || dash}</Descriptions.Item>
             {log.requested_effort && <Descriptions.Item label={t('common:reason.requested')}>{log.requested_effort}</Descriptions.Item>}
-            {log.effective_effort && <Descriptions.Item label={t('common:reason.effective')}>{log.effective_effort}</Descriptions.Item>}
+            {log.effective_effort && <Descriptions.Item label={t('common:reason.effective')}><ForwardedEffort log={log} /></Descriptions.Item>}
             <Descriptions.Item label={t('common:common.modelGroup')}>{log.model_group || dash}</Descriptions.Item>
             <Descriptions.Item label={t('common:common.apiType')}>
               {log.api_type ? <TypeTag type={log.api_type} /> : dash}

@@ -1,3 +1,4 @@
+import { hasCodexPersistent } from './reasoning';
 import type { UserModel } from '@/types';
 
 export function responseExamples(root: string, model: UserModel | undefined, label: (key: string) => string) {
@@ -55,7 +56,8 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
       '    requests.delete(base + "/files/" + quote(fid, safe=""), headers=headers).raise_for_status()',
     ].join('\n') });
   }
-  if (supports('codex_persistent')) blocks.push({ title: 'Codex Persistent', code: [
+  if (routes?.some(hasCodexPersistent)) blocks.push({ title: 'Codex Persistent', code: [
+    '# ' + label('codexPersistentGuide'),
     ...setup, ...post('"input":"Review this design", "reasoning":{"effort":"persistent"}'),
   ].join('\n') });
   if (supports('background')) {

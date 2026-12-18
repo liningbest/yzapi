@@ -5,6 +5,7 @@ import { KindTag, ProviderAvatar, TypeTag } from '@/components';
 import type { UserModel } from '@/types';
 
 import { Link } from 'react-router-dom';
+import { hasCodexPersistent } from './reasoning';
 import { money } from '../BalanceControls';
 
 const protocols: Record<string, string> = {
@@ -113,10 +114,20 @@ export default function ModelCard({ model }: Props) {
       {profiles.map((p, i) => <div key={i} style={{ borderTop: '1px solid var(--yz-border)', padding: '8px 0', fontSize: 12 }}>
         <div style={{ marginBottom: 5 }}>{p.chat_only ? 'Chat' : p.chat ? 'Chat / Responses' : 'Responses'} {profiles.length > 1 && ' · ' + (i + 1)}
           {p.context && ' · ' + t('common:portal.context', { n: p.context.toLocaleString() })}</div>
+        {(!!p.levels?.length || p.ultra_effort || hasCodexPersistent(p)) && (
+          <Space size={[4, 4]} wrap style={{ display: 'flex', marginBottom: 5 }}>
+            <span style={{ color: 'var(--yz-text-secondary)' }}>{t('common:portal.effort')}</span>
+            {p.levels?.map(level => <Tag key={level} style={{ margin: 0 }}>{level}</Tag>)}
+            {p.ultra_effort && <Tag color="purple" style={{ margin: 0 }}>Ultra · {p.ultra_effort}</Tag>}
+            {hasCodexPersistent(p) && (
+              <Tag color={p.verified.includes('codex_persistent') ? 'green' : 'blue'} style={{ margin: 0, whiteSpace: 'normal' }}>
+                {p.verified.includes('codex_persistent') && '✓ '}Codex Persistent{p.chat && ' · Responses'}
+              </Tag>
+            )}
+          </Space>
+        )}
         <Space size={[4, 4]} wrap>
-          {p.levels?.length ? <Tag style={{ margin: 0, whiteSpace: 'normal' }}>{t('common:portal.effort')} · {p.levels.join(' / ')}</Tag> : null}
-          {p.ultra_effort && <Tag color="purple" style={{ margin: 0 }}>Ultra · {p.ultra_effort}</Tag>}
-          {p.features.map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0 }}>
+          {p.features.filter(f => f !== 'codex_persistent').map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0 }}>
             {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}
           </Tag>)}
           {model.persistent && p.features.includes('background') && <Tag color="blue">{t('common:portal.persistent')}</Tag>}

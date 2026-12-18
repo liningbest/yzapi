@@ -7,6 +7,7 @@ import { userApi } from '@/api';
 import { PageHeader, SectionTitle } from '@/components';
 import type { UserModel } from '@/types';
 import { useSearchParams } from 'react-router-dom';
+import { hasCodexPersistent } from './models/reasoning';
 import { responseExamples } from './models/responseExamples';
 import { apiRoot } from './models/ApiDocModal';
 
@@ -73,7 +74,8 @@ export default function Guide() {
         ],
       },
       codex: {
-        steps: [t('console:guide.codex.s1'), t('console:guide.codex.s2'), t('console:guide.codex.s3')],
+        steps: [t('console:guide.codex.s1'), t('console:guide.codex.s2'), t('console:guide.codex.s3'),
+          ...(selected?.kind === 'model' && selected.profiles?.some(hasCodexPersistent) ? [t('common:reason.codexStep')] : [])],
         blocks: [
           {
             title: '~/.codex/config.toml',

@@ -47,6 +47,8 @@ export default function MappingsPopover({ account }: Props) {
   const [adding, setAdding] = useState(false);
   const [latency, setLatency] = useState<Record<string, LatencyState>>({});
 
+  const responses = account.protocols.includes('openai-responses')
+    ? { mode: account.responses_mode, inherited: account.responses_features } : undefined;
   const showEfforts = account.type === 'text' && account.protocols.some(p => p === 'openai-completions' || p === 'openai-responses');
   const rows: Row[] = (account.mappings ?? []).map((m, i) => ({ ...m, key: m.id ? String(m.id) : `${m.request_model}-${i}` }));
 
@@ -274,12 +276,13 @@ export default function MappingsPopover({ account }: Props) {
           onChange={(e) => setDraft((d) => ({ ...d, upstream_model: e.target.value }))}
           onPressEnter={onSave}
         />
-        {account.protocols.includes('openai-responses') && (
-          <MappingFeatures mode={account.responses_mode} inherited={account.responses_features}
+        {responses && (
+          <MappingFeatures {...responses}
             value={draft.responses_features} onChange={features => setDraft(d => ({ ...d, responses_features: features }))} />
         )}
         {showEfforts && <MappingReasoning value={draft.reasoning_levels}
-          responses={account.protocols.includes('openai-responses')} discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
+          responses={responses && { ...responses, value: draft.responses_features }}
+          discovered={account.discovered_reasoning?.[draft.upstream_model.trim() || draft.request_model.trim()]}
           onChange={levels => setDraft(d => ({ ...d, reasoning_levels: levels }))} />}
       </td>
       <td style={{ ...cell, whiteSpace: 'nowrap' }}>
@@ -329,11 +332,10 @@ export default function MappingsPopover({ account }: Props) {
                     <span className="yz-mono" style={{ color: 'var(--yz-text-secondary)' }}>
                       {r.upstream_model}
                     </span>
-                    {account.protocols.includes('openai-responses') && (
-                      <MappingFeatures mode={account.responses_mode} inherited={account.responses_features} value={r.responses_features} />
-                    )}
-                    {showEfforts && <MappingReasoning value={r.reasoning_levels} responses={account.protocols.includes('openai-responses')}
-                      discovered={account.discovered_reasoning?.[r.upstream_model]} />}
+                    {responses && <MappingFeatures {...responses} value={r.responses_features} />}
+                    {showEfforts && <MappingReasoning value={r.reasoning_levels}
+                      responses={responses && { ...responses, value: r.responses_features }}
+                      discovered={account.discovered_reasoning?.[r.upstream_model || r.request_model]} />}
                     {canWrite && renderNative(r)}
                   </td>
                   <td style={cell}>

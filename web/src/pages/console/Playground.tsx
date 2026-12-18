@@ -8,6 +8,7 @@ import { PageHeader } from '@/components';
 import { useSiteStore } from '@/stores/site';
 import { useSearchParams } from 'react-router-dom';
 import { BalanceLink, RedeemButton } from './BalanceControls';
+import { hasCodexPersistent } from './models/reasoning';
 import { play, attachmentTypes, type ChatMsg } from './playgroundRequest';
 
 export default function Playground() {
@@ -44,9 +45,10 @@ export default function Playground() {
   const responses = protocol === 'Responses';
   const routes = (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
   const fixed = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(v => routes.some(p => p.levels?.includes(v)));
+  const persistent = available.includes('Responses') && current?.profiles?.some(hasCodexPersistent);
   const special = [
     ...(routes.some(p => p.ultra_effort) ? [{ value: 'ultra', label: 'Ultra' }] : []),
-    ...(responses && routes.some(p => p.features.includes('codex_persistent')) ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
+    ...(responses && persistent ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
   ];
   const selected = !file && effort && (fixed.includes(effort) || special.some(v => v.value === effort)) ? effort : undefined;
   const types = attachmentTypes(current, responses);
@@ -171,6 +173,9 @@ export default function Playground() {
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
           {t('portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
         </Typography.Paragraph>
+        {persistent && !responses && !file && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.switchResponses')}</Typography.Text>
+        )}
         {(selected === 'ultra' || selected === 'persistent') &&
           <Alert type="info" showIcon message={t(selected === 'ultra' ? 'reason.ultraHint' : 'reason.persistentHint')} />}
         {file && <Alert showIcon type="info" message={t('portal.attachmentHint') + (video ? ' ' + t('portal.videoGuide') : '')} />}

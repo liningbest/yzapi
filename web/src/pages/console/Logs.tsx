@@ -6,6 +6,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { userApi } from '@/api';
 import { EmptyState, FilterBar, NeutralTag, PageHeader, RangeSelector, ResultTag, SectionTitle, TimeCell, TypeTag, UsageStatusTag } from '@/components';
+import ForwardedEffort from '@/components/ForwardedEffort';
 import { useIsMobile } from '@/hooks/useMediaQuery';
 import { useRange } from '@/hooks/useRange';
 import { useTableQuery } from '@/hooks/useTableQuery';
@@ -259,8 +260,8 @@ export default function Logs() {
               <Descriptions.Item label={t('console:logs.fields.time')}>{formatDateTime(selected.created_at)}</Descriptions.Item>
               <Descriptions.Item label={t('console:logs.fields.apiKey')}>{selected.api_key_name || '-'}</Descriptions.Item>
               {selected.requested_effort && <Descriptions.Item label={t('common:reason.requested')}>{selected.requested_effort}</Descriptions.Item>}
-            {selected.effective_effort && <Descriptions.Item label={t('common:reason.effective')}>{selected.effective_effort}</Descriptions.Item>}
-            <Descriptions.Item label={t('console:logs.fields.requestModel')}>{selected.request_model || '-'}</Descriptions.Item>
+              {selected.effective_effort && <Descriptions.Item label={t('common:reason.effective')}><ForwardedEffort log={selected} /></Descriptions.Item>}
+              <Descriptions.Item label={t('console:logs.fields.requestModel')}>{selected.request_model || '-'}</Descriptions.Item>
               {selected.upstream_model && <Descriptions.Item label={t('console:logs.fields.upstreamModel')}>{selected.upstream_model || '-'}</Descriptions.Item>}
               <Descriptions.Item label={t('console:logs.fields.apiType')}>
                 <TypeTag type={selected.api_type} />

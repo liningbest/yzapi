@@ -178,6 +178,8 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
     queryFn: () => accountsApi.get(id as number),
     enabled: open && isEdit,
   });
+  const inherited = !clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode
+    ? detail.data?.responses_features : undefined;
 
   useEffect(() => {
     if (open) {
@@ -808,14 +810,15 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
                         {type === 'text' && protocols?.includes('openai-responses') && (
                           <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingFeatures mode={mode}
-                              inherited={!clearResponseDefaults && (detail.data?.responses_mode || 'legacy') === mode ? detail.data?.responses_features : undefined} />
+                            <MappingFeatures mode={mode} inherited={inherited} />
                           </Form.Item>
                         )}
                         {type === 'text' && protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') && (
                           <Form.Item name={[f.name, 'reasoning_levels']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingReasoning responses={protocols.includes('openai-responses')}
-                              discovered={(discovered?.reasoning ?? detail.data?.discovered_reasoning)?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
+                            <MappingReasoning
+                              responses={protocols.includes('openai-responses')
+                                ? { mode, inherited, value: mappings?.[f.name]?.responses_features } : undefined}
+                              discovered={(discovered ? discovered.reasoning : detail.data?.discovered_reasoning)?.[mappings?.[f.name]?.upstream_model?.trim() || '']} />
                           </Form.Item>
                         )}
                       </div>

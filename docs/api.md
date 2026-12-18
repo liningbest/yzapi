@@ -319,6 +319,8 @@ curl "$BASE/responses" -H "Authorization: Bearer $KEY" -H "Content-Type: applica
 - **Ultra** 需要至少一个固定档位。网关将 `ultra` 解析为该映射的 `multi_agent_reasoning_effort`，没有可用指定值时取已选最高档。在线体验和 API 只调用一次模型，多智能体编排由 Codex 完成。
 - **Codex Persistent** 使用独立的映射能力 `codex_persistent` 和用户组授权。上游目录声明不会自动打开权限。客户端负责计时和持续执行，体验页只测试请求参数。官方后台持续推理仍使用 `clock` 和 `deadline`，不指定固定档位。
 
+在「推理强度」中展开查看 Codex Persistent 的两项状态。「上游已声明支持」表示模型目录列出了该模式，「映射已启用」表示当前映射允许转发。请在「模型能力」中设置 `codex_persistent`，不要把 `persistent` 写入 `reasoning_levels`。若只有预设启用、目录未声明，请先验证上游支持，再在映射中显式开启，用户目录才会展示。仍需用户组授权，并将持续推理单次输出上限设为 0。
+
 普通 Chat 和非订阅 Responses 可以使用 `disabled` 关闭思考。订阅型 Responses 将其视作 Codex Persistent 的传输值，仍检查权限。历史 `configuration_update` 只能调整固定档位，不能启用持续推理。
 
 调用日志及 ES 正文归档记录 `requested_effort` 和 `effective_effort`，管理员可按这两个字段筛选。记录反映网关收到和转发的档位，不能证明上游内部执行了哪种推理。Codex 可能在发送前已把 Ultra 转为固定档位。
