@@ -19,6 +19,25 @@ export function responseExamples(root: string, model: UserModel | undefined, lab
     'print(r.json())',
   ];
   const blocks = [{ title: 'Python · Responses', code: [...setup, ...post('"input": "Hello"')].join('\n') }];
+  if (supports('local_history')) blocks.push({ title: 'Python · ' + label('local_history'), code: [
+    ...setup, 'from urllib.parse import quote', 'headers["X-YZ-Mode"] = "local_history"', 'prev = None', 'try:',
+    '    for prompt in ["Remember lime", "What was the word?"]:',
+    '        body = {"model": model, "input": prompt, "stream": False}',
+    '        if prev: body["previous_response_id"] = prev',
+    '        r = requests.post(base + "/responses", headers=headers, json=body, timeout=180)',
+    '        r.raise_for_status()', '        print(r.json()["output"])',
+    '        current = r.json().get("id")',
+    '        if not isinstance(current, str) or not current.startswith("resp_yzlocal_"): break',
+    '        if not r.headers.get("X-YZ-Continuation", "").startswith("local;"): break',
+    '        old, prev = prev, current',
+    '        if old: requests.delete(base + "/responses/" + quote(old, safe=""), headers=headers, timeout=10).raise_for_status()',
+    'finally:', '    if prev: requests.delete(base + "/responses/" + quote(prev, safe=""), headers=headers, timeout=10).raise_for_status()',
+  ].join('\n') });
+  if (supports('local_frames')) blocks.push({ title: 'Python · ' + label('local_frames'), code: [
+    ...setup, 'import base64, pathlib', 'headers["X-YZ-Mode"] = "local_frames"',
+    'clip = base64.b64encode(pathlib.Path("clip.mp4").read_bytes()).decode("ascii")',
+    ...post('"input": "Describe the sampled frames", "yz_video": clip, "stream": False'),
+  ].join('\n') });
   const routes = model.profiles?.filter(p => !p.chat_only);
   const choices = effortChoices(model, 'openai-responses');
   const effort = routes?.find(p => choices.some(c => c.value === p.default))?.default ?? choices[0]?.value;

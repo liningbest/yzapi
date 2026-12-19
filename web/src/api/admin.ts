@@ -91,13 +91,31 @@ export const providersApi = {
   models: () => get<RoutableModel[]>(`${A}/models`),
 };
 
+export interface ProbeResult {
+  status: 'verified' | 'accepted' | 'unknown' | 'unsupported';
+  reason: string;
+  http?: number;
+  proof?: string;
+  steps?: { stage: string; http: number }[];
+  cleanup_failed?: boolean;
+  control?: string;
+  reported?: string;
+  output_limit?: boolean;
+  correction?: string;
+  cache_read?: boolean;
+  cache_write?: boolean;
+}
+export interface ProbeRecord {
+  id: number; kind: string; key_index: number; created_at: string; result: ProbeResult;
+  attempts: number; stale: boolean; retry: boolean;
+}
 export interface CapabilityCheck {
   revision: string;
   enabled: string[];
   listed?: string[];
   key_count: number;
   latency_ms: number;
-  result: { status: 'verified' | 'unknown' | 'unsupported'; reason: string; http?: number; cleanup_failed?: boolean; proof?: string };
+  result: ProbeResult & { status: 'verified' | 'unknown' | 'unsupported' };
 }
 
 export const accountsApi = {
@@ -114,8 +132,11 @@ export const accountsApi = {
   cacheCheck: (id: number, model: string) => post<CacheCheckResult>(`${A}/accounts/${id}/cache-check`, { model }, { skipErrorToast: true }),
   testModel: (id: number, model: string, native_probe = false, probe_kind?: string) =>
     post<AccountTestResult>(`${A}/accounts/${id}/test-model`, { model, native_probe, probe_kind }, { skipErrorToast: true, timeout: probe_kind === 'server_video' || probe_kind === 'cpa_video' ? 165_000 : 60_000 }),
+  probeHistory: (id: number, mapping_id: number) => get<ProbeRecord[]>(`${A}/accounts/${id}/probe-history`, { mapping_id }),
+  retryCleanup: (id: number, mapping: number, probe: number) =>
+    post<{ ok: boolean }>(`${A}/accounts/${id}/probe-history/${probe}/retry?mapping_id=${mapping}`, {}),
   checkEffort: async (id: number, mapping_id: number, protocol: string, level: string, key_index: number, revision: string, signal: AbortSignal) =>
-    (await http.post<{ revision: string; key_count: number; result: { status: 'verified' | 'accepted' | 'unknown' | 'unsupported'; reason: string; http?: number } }>(
+    (await http.post<{ revision: string; key_count: number; result: ProbeResult }>(
       `${A}/accounts/${id}/test-effort`, { mapping_id, protocol, level, key_index, revision }, { signal, skipErrorToast: true, timeout: 55000 } as object)).data,
   checkCapability: async (id: number, mapping_id: number, kind: string, key_index: number, revision: string, signal: AbortSignal) =>
     (await http.post<CapabilityCheck>(`${A}/accounts/${id}/test-capability`, { mapping_id, kind, key_index, revision },

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -470,7 +471,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		a := &accounts[i]
 		u := &Upstream{ProbeIdentity: ProbeIdentity(a), AccountType: a.AccountType,
 			ID: a.ID, Name: a.Name, Provider: a.Provider, Type: a.Type, catalogOnly: !a.Enabled,
-			ResponsesMode: a.ResponsesMode, Protocols: map[string]bool{}, Mappings: map[string]string{}}
+			ResponsesMode: a.ResponsesMode, ResponsesFeatures: a.ResponsesFeatures, Protocols: map[string]bool{}, Mappings: map[string]string{}}
 		for _, pr := range a.Protocols {
 			u.Protocols[pr] = true
 		}
@@ -480,13 +481,23 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		}
 		for _, m := range a.Mappings {
 			u.Mappings[m.RequestModel] = m.UpstreamModel
+			if len(m.ResponsesFeatures) > 0 {
+				if u.MappingFeatures == nil {
+					u.MappingFeatures = make(map[string][]string)
+				}
+				u.MappingFeatures[m.RequestModel] = m.ResponsesFeatures
+			}
 		}
 		if prev := h.get(); prev != nil && u.reasoning != nil {
 			if old := prev.AdminCatalog(a.ID); old != nil && old.reasoning != nil && old.reasoning.identity == u.reasoning.identity {
-				if old.catalogOnly == u.catalogOnly && maps.Equal(old.Mappings, u.Mappings) {
+				sameDefaults := old.catalogOnly == u.catalogOnly && old.ResponsesMode == u.ResponsesMode && slices.Equal(old.ResponsesFeatures, u.ResponsesFeatures)
+				if sameDefaults && maps.Equal(old.Mappings, u.Mappings) && maps.EqualFunc(old.MappingFeatures, u.MappingFeatures, slices.Equal[[]string]) {
 					u.reasoning = old.reasoning
 				} else {
 					u.inheritCatalog(old.reasoning.current.Load())
+					if sameDefaults {
+						u.inheritCorrections(old)
+					}
 				}
 			}
 		}
@@ -528,7 +539,7 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 		}
 		u.BaseURL, u.ProxyURL = strings.TrimRight(a.BaseURL, "/"), strings.TrimSpace(a.ProxyURL)
 		u.APIKey, u.APIKeys, u.APIKeyHashes, u.keyCursor = key, keys, keyHashes, &atomic.Uint64{}
-		u.AuthHeader, u.ResponsesFeatures = auth, a.ResponsesFeatures
+		u.AuthHeader = auth
 		u.Priority, u.Weight, u.MaxConcurrency = a.Priority, max(a.Weight, 1), a.MaxConcurrency
 		u.Passthrough = a.PassthroughModels
 		if a.PassthroughModels {
@@ -552,12 +563,6 @@ func (h *snapshotHolder) rebuild(sr settings.SmartRoute) error {
 					u.MappingLevels = make(map[string][]string)
 				}
 				u.MappingLevels[m.RequestModel] = m.ReasoningLevels
-			}
-			if len(m.ResponsesFeatures) > 0 {
-				if u.MappingFeatures == nil {
-					u.MappingFeatures = make(map[string][]string)
-				}
-				u.MappingFeatures[m.RequestModel] = m.ResponsesFeatures
 			}
 			snap.byModel[m.RequestModel] = append(snap.byModel[m.RequestModel], u)
 			snap.modelType[m.RequestModel] = a.Type

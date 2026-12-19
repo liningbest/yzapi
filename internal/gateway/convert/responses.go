@@ -212,7 +212,9 @@ func responsesContentToChat(raw json.RawMessage) json.RawMessage {
 // Chat response  ->  Responses response
 // ---------------------------------------------------------------------------
 
-type respUsage struct {
+// ResponseUsage distinguishes an omitted counter from an explicit zero.
+type ResponseUsage struct {
+	Partial             bool                 `json:"-"`
 	InputTokens         int                  `json:"input_tokens"`
 	OutputTokens        int                  `json:"output_tokens"`
 	TotalTokens         int                  `json:"total_tokens"`
@@ -222,11 +224,32 @@ type respUsage struct {
 	} `json:"output_tokens_details"`
 }
 
-func toRespUsage(u *Usage) *respUsage {
+func (u *ResponseUsage) UnmarshalJSON(data []byte) error {
+	type fields ResponseUsage
+	var wire struct {
+		fields
+		Input  *int `json:"input_tokens"`
+		Output *int `json:"output_tokens"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*u = ResponseUsage(wire.fields)
+	u.Partial = wire.Input == nil || wire.Output == nil
+	if wire.Input != nil {
+		u.InputTokens = *wire.Input
+	}
+	if wire.Output != nil {
+		u.OutputTokens = *wire.Output
+	}
+	return nil
+}
+
+func toRespUsage(u *Usage) *ResponseUsage {
 	if u == nil {
 		return nil
 	}
-	r := &respUsage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens, TotalTokens: u.TotalTokens}
+	r := &ResponseUsage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens, TotalTokens: u.TotalTokens}
 	if u.PromptTokensDetails != nil {
 		r.InputTokensDetails.CachedTokens = u.PromptTokensDetails.CachedTokens
 	}
@@ -639,8 +662,8 @@ func ResponsesToChatResponse(raw []byte, model string) (*ChatResponse, error) {
 				Text string `json:"text"`
 			} `json:"summary"`
 		} `json:"output"`
-		Usage             *respUsage `json:"usage"`
-		ServiceTier       string     `json:"service_tier"`
+		Usage             *ResponseUsage `json:"usage"`
+		ServiceTier       string         `json:"service_tier"`
 		IncompleteDetails *struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
@@ -682,7 +705,7 @@ func ResponsesToChatResponse(raw []byte, model string) (*ChatResponse, error) {
 	out := &ChatResponse{ID: chatID(strings.TrimPrefix(in.ID, "resp_")), Object: "chat.completion", Created: time.Now().Unix(), Model: model,
 		Choices: []ChatChoice{{Index: 0, Message: msg, FinishReason: &fr}}}
 	if in.Usage != nil {
-		out.Usage = &Usage{PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.TotalTokens, ServiceTier: in.ServiceTier}
+		out.Usage = &Usage{Partial: in.Usage.Partial, PromptTokens: in.Usage.InputTokens, CompletionTokens: in.Usage.OutputTokens, TotalTokens: in.Usage.TotalTokens, ServiceTier: in.ServiceTier}
 		in.Usage.InputTokensDetails.ApplyWrites(out.Usage)
 		if in.Usage.InputTokensDetails.CachedTokens > 0 {
 			out.Usage.PromptTokensDetails = &struct {
@@ -737,9 +760,9 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			} `json:"item"`
 			ItemID   string `json:"item_id"`
 			Response *struct {
-				Status            string     `json:"status"`
-				ServiceTier       string     `json:"service_tier"`
-				Usage             *respUsage `json:"usage"`
+				Status            string         `json:"status"`
+				ServiceTier       string         `json:"service_tier"`
+				Usage             *ResponseUsage `json:"usage"`
 				IncompleteDetails *struct {
 					Reason string `json:"reason"`
 				} `json:"incomplete_details"`
@@ -795,7 +818,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 					finish = "length"
 				}
 				if e.Response.Usage != nil {
-					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
+					usage = &Usage{Partial: e.Response.Usage.Partial, PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
 					e.Response.Usage.InputTokensDetails.ApplyWrites(usage)
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {
@@ -822,7 +845,7 @@ func ResponsesStreamToChat(r io.Reader, w io.Writer, flush func(), model string,
 			msg := e.Message
 			if e.Response != nil {
 				if e.Response.Usage != nil {
-					usage = &Usage{PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
+					usage = &Usage{Partial: e.Response.Usage.Partial, PromptTokens: e.Response.Usage.InputTokens, CompletionTokens: e.Response.Usage.OutputTokens, TotalTokens: e.Response.Usage.TotalTokens, ServiceTier: serviceTier}
 					e.Response.Usage.InputTokensDetails.ApplyWrites(usage)
 					if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {
 						usage.PromptTokensDetails = &struct {

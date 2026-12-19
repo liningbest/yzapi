@@ -1,5 +1,6 @@
+import { Evidence, ProbeHistory } from './ProbeDetails';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Modal, Progress, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Checkbox, Modal, Progress, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { accountsApi, committedResult, type CapabilityCheck, type NormalizedError } from '@/api';
@@ -8,7 +9,7 @@ import { featureOptions, inheritsFeatures } from './MappingFeatures';
 
 type Result = CapabilityCheck['result'];
 type Row = { kind: string; results: Result[]; status: Result['status'] | 'pending'; active: boolean; change?: boolean };
-const kinds = ['function', ...featureOptions];
+const kinds = ['function', ...featureOptions, 'image', 'cache_read', 'persistent_turns'];
 
 export default function CapabilityDialog({ account, mapping, onClose }: {
   account: Account; mapping: ModelMapping; onClose: () => void;
@@ -17,6 +18,8 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [phase, setPhase] = useState<'idle' | 'running' | 'done' | 'saving' | 'error'>('idle');
+  const [only, setOnly] = useState<string>();
+  const selectedKinds = only ? [only] : kinds;
   const [results, setResults] = useState<Record<string, Result[]>>({});
   const [revision, setRevision] = useState('');
   const [enabled, setEnabled] = useState<string[]>([]);
@@ -32,7 +35,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
   const running = phase === 'running';
   const saving = phase === 'saving';
   const label = (kind: string) => kind === 'function' ? 'Responses' : t(`adminExt.cap_${kind}`);
-  const rows: Row[] = kinds.map(kind => {
+  const rows: Row[] = selectedKinds.map(kind => {
     const list = results[kind] ?? [];
     const active = enabled.includes(kind);
     const status = list.length < count ? 'pending' : list.every(x => x.status === list[0].status) ? list[0].status : 'unknown';
@@ -58,7 +61,7 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
     setSelected([]);
     let rev = '';
     try {
-      for (const kind of kinds) {
+      for (const kind of selectedKinds) {
         const list: Result[] = [];
         for (let key = 0; key < count; key++) {
           setCurrent(`${label(kind)} · Key ${key + 1}/${count}`);
@@ -95,6 +98,9 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
       setPhase('error');
     } finally {
       controller.current = undefined;
+      for (const queryKey of [['admin', 'accounts'], ['admin', 'account', account.id], ['user', 'models']]) {
+        void qc.invalidateQueries({ queryKey });
+      }
     }
   };
 
@@ -142,11 +148,16 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
         <Typography.Text strong style={{ overflowWrap: 'anywhere' }}>
           {account.name} · {mapping.request_model} → {mapping.upstream_model}
         </Typography.Text>
-        {phase === 'idle' && <Alert type="warning" showIcon message={t('capCheck.cost', { count, total: count * kinds.length })}
-          description={t('capCheck.scope')} />}
-        {error && <Alert showIcon type="error" message={error} />}
+        {!running && !saving && <Select allowClear placeholder={t('probe.all')} value={only} onChange={value => {
+            setOnly(value); setPhase('idle'); setSelected([]); setResults({}); setRevision(''); setError('');
+          }}
+          options={kinds.map(value => ({ value, label: label(value) }))} />}
+        {!running && !saving && <Alert type="warning" showIcon message={t('capCheck.cost', { count, total: count * selectedKinds.length })}
+          description={t('capCheck.scope') + ' ' + t('probe.notice')} />}
+        {mapping.id && <ProbeHistory account={account.id} mapping={mapping.id} running={running} />}
+      {error && <Alert showIcon type="error" message={error} />}
         {running && <div>{current}
-          <Progress percent={Math.floor(100 * checks.length / (count * kinds.length))} size="small" />
+          <Progress percent={Math.floor(100 * checks.length / (count * selectedKinds.length))} size="small" />
         </div>}
         {phase !== 'idle' && <Table<Row> size="small" rowKey="kind" dataSource={rows} pagination={false}
           scroll={{ x: 625 }}
@@ -162,12 +173,12 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
                 x.status === 'verified' ? t(`capCheck.proof.${r.kind}`) :
                 (x.reason !== 'cleanup' && t(`capCheck.reason.${x.reason}`)), x.cleanup_failed && t('capCheck.cleanup')].filter(Boolean).join(' · ');
               return r.results.length ? <Tooltip title={<div style={{ maxHeight: 260, overflow: 'auto' }}>
-                {r.results.map((x, i) => <div key={i}>Key {i + 1} · {describe(x)}</div>)}</div>}>
-                <Typography.Text style={{ fontSize: 12 }}>{mixed ? t('capCheck.mixed') : describe(r.results.find(x => x.reason === 'downloadRestricted') ?? r.results[0])}</Typography.Text>
+                {r.results.map((x, i) => <div key={i}>Key {i + 1} · {describe(x)}<Evidence result={x} /></div>)}</div>}>
+                <div><Typography.Text style={{ fontSize: 12 }}>{mixed ? t('capCheck.mixed') : describe(r.results.find(x => x.reason === 'downloadRestricted') ?? r.results[0])}</Typography.Text><Evidence result={r.results[0]} /></div>
               </Tooltip> : '—';
             } },
             { title: t('capCheck.change'), width: 152, render: (_, r) => {
-              if (!revision || r.kind === 'function') return '—';
+              if (!revision || !featureOptions.includes(r.kind)) return '—';
               if (r.change === undefined || phase === 'error') return t(r.active ? 'capCheck.keepOn' : 'capCheck.keepOff');
               return <Checkbox checked={selected.includes(r.kind)} disabled={phase !== 'done'}
                 onChange={e => setSelected(prev => e.target.checked ? [...prev, r.kind] : prev.filter(k => k !== r.kind))}>

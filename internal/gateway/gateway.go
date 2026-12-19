@@ -102,6 +102,7 @@ type Gateway struct {
 	BodySink       BodySink
 
 	images         imageStore
+	continuations  localConversations
 	bodyBudget     *budget
 	trustedProxies *config.TrustedProxyMatcher
 	Metrics        Metrics

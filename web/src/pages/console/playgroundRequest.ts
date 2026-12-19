@@ -85,7 +85,15 @@ async function readReply(resp: Response, emit: (text: string) => void, interrupt
   if (!terminal && !finished) throw new Error(interrupted);
 }
 
+export function removeTurn(base: string, key: string, id: string) {
+  return fetch(base.replace(/\/+$/, '') + '/responses/' + encodeURIComponent(id), {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + key.trim() },
+    redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(10000),
+  }).then(r => r.ok).catch(() => false);
+}
+
 interface RequestOptions {
+  local?: string; previous?: string; resume?: (id?: string, atLimit?: boolean) => void;
   native?: 'anthropic-messages' | 'gemini-generate';
   baseUrl: string; key: string; model: string; responses: boolean; system: string;
   prompt: string; history: ChatMsg[]; file?: File; effort?: string; limit?: number;
@@ -113,6 +121,24 @@ export async function play(o: RequestOptions) {
     }
     return resp;
   };
+  if (o.local) {
+    const frames = o.local === 'local_frames';
+    if (!o.responses || (frames && o.file?.type !== 'video/mp4')) throw new Error(o.interrupted);
+    const resp = await send('/responses', {
+      method: 'POST', signal: o.signal, headers: { ...headers, 'Content-Type': 'application/json', 'X-YZ-Mode': o.local },
+      body: JSON.stringify({ model: o.model, input: o.prompt, stream: false, instructions: o.system.trim() || undefined,
+        max_output_tokens: o.limit, previous_response_id: frames ? undefined : o.previous,
+        yz_video: frames && o.file ? await dataUrl(o.file) : undefined }),
+    });
+    if (!frames) {
+      const result = await resp.json();
+      const id = typeof result.id === 'string' && /^resp_yzlocal_[a-zA-Z0-9_-]+$/.test(result.id) ? result.id : undefined;
+      const mode = resp.headers.get('X-YZ-Continuation');
+      o.resume?.(mode?.startsWith('local;') ? id : undefined, mode === 'limit');
+      await readReply(Response.json(result), o.emit, o.interrupted);
+    } else await readReply(resp, o.emit, o.interrupted);
+    return;
+  }
   if (o.native) {
     const gemini = o.native === 'gemini-generate';
     const turns = o.history.filter(m => !m.transient).map(({ role, content }) => ({ role, content }));

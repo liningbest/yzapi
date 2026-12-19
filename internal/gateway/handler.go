@@ -42,6 +42,10 @@ type request struct {
 	body                  []byte
 	auditBody             []byte
 	images                *imagePlan
+	localMode             string
+	sampledFrames         int
+	localParent           *localConversation
+	localInput            []localMessage
 	imageWeight           int64
 	expandedBytes         int64
 	model                 string
@@ -347,6 +351,9 @@ func resolveGroup(snap *Snapshot, groupID uint) *GroupView {
 }
 
 func (g *Gateway) prepare(req *request) *GatewayError {
+	if req.proto == model.ProtoOpenAIResponses && req.r.Header.Get("X-YZ-Mode") == "local_frames" {
+		req.auditBody = []byte(`{"media":"local_frames"}`)
+	}
 	p, e := g.authenticate(req.r)
 	if e != nil {
 		return e
@@ -481,6 +488,11 @@ func (g *Gateway) prepare(req *request) *GatewayError {
 	}
 	if req.isFile() && !req.upload.local && req.upload.imageType != "" && !req.hasNativeFileRoute() {
 		req.upload.local = true
+	}
+	if req.proto == model.ProtoOpenAIResponses && !req.isFile() {
+		if e := g.prepareLocal(req); e != nil {
+			return e
+		}
 	}
 	if req.scan.hasImageRef {
 		if e := g.expandImages(req); e != nil {
@@ -991,6 +1003,12 @@ func (g *Gateway) handleTextWith(w http.ResponseWriter, r *http.Request, proto s
 	}
 	defer release()
 
+	if req.localMode == "local_frames" {
+		if e := g.convertLocalVideo(req); e != nil {
+			g.fail(req, e)
+			return
+		}
+	}
 	// content compliance (full conversation: all user turns, tool results, and optional system prompts)
 	if cp := g.checker.Load(); cp != nil && *cp != nil && g.settings.Get().Compliance.Enabled {
 		checkText := extractComplianceText(proto, req.ensureRaw(), g.settings.Get().Compliance.CheckSystemPrompt)
@@ -1108,10 +1126,36 @@ func (g *Gateway) forward(req *request, cands []string) {
 			effort = req.updatedEfforts[len(req.updatedEfforts)-1]
 		}
 		preferEffort(ordered, cand, effort, stickyID)
-		for ui, up := range ordered {
-			if tries >= maxTries {
-				break
+		// Preserve ordering within both passes. Only a new, unbound WS can
+		// defer HTTP until the native candidates for this model are exhausted.
+		var fallbacks []wsFallback
+		freshWS := req.ws != nil && req.ws.pin == nil && req.ws.up == nil && !req.ws.bridge && req.bound == nil && len(ordered) > 1
+		for ui := 0; ui < len(ordered)+len(fallbacks); ui++ {
+			var up *Upstream
+			var fallback *wsFallback
+			if ui < len(ordered) {
+				if tries >= maxTries {
+					if len(fallbacks) == 0 {
+						break
+					}
+					ui = len(ordered) - 1
+					continue
+				}
+				up = ordered[ui]
+				if freshWS && up.paused(cand, "websocket") {
+					if up.canBridge(req, cand) {
+						fallbacks = append(fallbacks, wsFallback{up: up})
+					}
+					continue
+				}
+			} else {
+				fallback = &fallbacks[ui-len(ordered)]
+				up = fallback.up
+				if fallback.keyHash == "" && tries >= maxTries {
+					continue
+				}
 			}
+			resumeUpgrade := fallback != nil && fallback.keyHash != ""
 			if req.bound != nil {
 				if up.ID != req.bound.AccountID {
 					continue
@@ -1180,7 +1224,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 			}
 			// Only subscription routes interpret disabled as the Codex wire value.
 			if req.requestedEffort == "disabled" && proto == model.ProtoOpenAIResponses && up.subscriptionEffort(cand) {
-				if req.proto != model.ProtoOpenAIResponses || req.scan.background || req.endpointPath != "" || req.scan.effortSpan.valid() || len(req.updatedEfforts) > 0 {
+				if req.localMode != "" || req.proto != model.ProtoOpenAIResponses || req.scan.background || req.endpointPath != "" || req.scan.effortSpan.valid() || len(req.updatedEfforts) > 0 {
 					effortError = newErr(400, "invalid_persistent", "Codex Persistent requires a synchronous Responses turn")
 					continue
 				}
@@ -1256,7 +1300,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 				ctr.release()
 				continue
 			}
-			if tries > 0 && perf.RetryBackoffMs > 0 {
+			if !resumeUpgrade && tries > 0 && perf.RetryBackoffMs > 0 {
 				wait := time.Duration(perf.RetryBackoffMs*(1<<min(tries-1, 3))) * time.Millisecond
 				if wait > 5*time.Second {
 					wait = 5 * time.Second
@@ -1275,7 +1319,9 @@ func (g *Gateway) forward(req *request, cands []string) {
 				case <-t.C:
 				}
 			}
-			tries++
+			if !resumeUpgrade {
+				tries++
+			}
 			sent := effort
 			switch {
 			case req.codexPersistent:
@@ -1318,7 +1364,15 @@ func (g *Gateway) forward(req *request, cands []string) {
 				}
 				t0 := time.Now()
 				var sent atomic.Bool
-				apiKey, keyIdx, keyHash, okKey := req.selectKey(up, g.health)
+				var apiKey, keyHash string
+				var keyIdx int
+				var okKey bool
+				if resumeUpgrade {
+					apiKey, keyIdx, keyHash, okKey = up.nativeKey(&model.CustomTask{APIKeyHash: fallback.keyHash})
+					okKey = okKey && g.health.availableKey(up.ID, keyHash)
+				} else {
+					apiKey, keyIdx, keyHash, okKey = req.selectKey(up, g.health)
+				}
 				if !okKey {
 					cancel()
 					if lastStatus == 0 {
@@ -1332,10 +1386,23 @@ func (g *Gateway) forward(req *request, cands []string) {
 				if req.isFile() {
 					req.serverVideo = upload == stagedVideo
 				}
-				req.skipSyncBinding = !up.feature(cand, "storage")
+				req.skipSyncBinding = req.localMode != "" || !up.feature(cand, "storage")
 				if req.ws != nil {
 					defer cancel()
-					done := g.tryWS(ctx, req, up, rec, apiKey, body, cooldown, t0)
+					// A deferred bridge may resume after another account failed.
+					// Attribute usage and binding to the actual generator.
+					req.log.AccountID, req.log.AccountName, req.log.Provider = up.ID, up.Name, up.Provider
+					req.log.UpstreamModel, req.log.UpstreamProtocol = rec.Model, rec.Protocol
+					var done bool
+					if fallback != nil {
+						done = g.bridgeWS(ctx, req, up, rec, apiKey, body, cooldown, t0)
+					} else {
+						var queue *[]wsFallback
+						if freshWS && (len(fallbacks) > 0 || ui+1 < len(ordered) && tries < maxTries) {
+							queue = &fallbacks
+						}
+						done = g.tryWS(ctx, req, up, rec, apiKey, body, cooldown, t0, queue)
+					}
 					if !done {
 						wsUpgradeFailed = true
 					}
@@ -1408,6 +1475,9 @@ func (g *Gateway) forward(req *request, cands []string) {
 					// so an explicit zero on an error reply is a confirmed zero, not a guess.
 					if u, ok := usageFromJSON(proto, raw); ok && (u.PromptTokens+u.CompletionTokens > 0 || proto == model.ProtoCustomJSON) {
 						rec.UsageStatus = model.UsageConfirmed
+						if u.Partial {
+							rec.UsageStatus = model.UsagePartial
+						}
 						rec.PromptTokens, rec.CompletionTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
 						if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
 							rec.CachedTokens = int64(u.PromptTokensDetails.CachedTokens)
@@ -1976,6 +2046,9 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("X-Accel-Buffering", "no")
+		if req.sampledFrames > 0 {
+			w.Header().Set("X-YZ-Sampled-Frames", strconv.Itoa(req.sampledFrames))
+		}
 		w.WriteHeader(http.StatusOK)
 		req.wrote = true
 		if flusher != nil {
@@ -2186,6 +2259,9 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		}
 	}
 	out := raw
+	if req.localMode == "local_history" {
+		out = g.cacheConversation(req, raw)
+	}
 	if upProto != req.proto {
 		out, err = convertResponse(raw, upProto, req.proto, req.model)
 		if err != nil {
@@ -2200,6 +2276,9 @@ func (g *Gateway) relay(req *request, resp *http.Response, upProto string, dropU
 		status = resp.StatusCode
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if req.sampledFrames > 0 {
+		w.Header().Set("X-YZ-Sampled-Frames", strconv.Itoa(req.sampledFrames))
+	}
 	w.WriteHeader(status)
 	n, werr := dst.Write(out)
 	req.log.ClientWriteMs = tw.spent.Milliseconds()
@@ -2330,12 +2409,12 @@ func setUsage(req *request, u convert.Usage, known bool, complete bool) {
 		a.ServiceTier = u.ServiceTier
 	}
 	total := a.PromptTokens + a.CompletionTokens
-	if total == 0 && u.TotalTokens > 0 {
+	if total == 0 && u.TotalTokens > 0 && !u.Partial {
 		total = int64(u.TotalTokens)
 		a.PromptTokens = total
 	}
 	switch {
-	case known && total > 0 && complete:
+	case known && total > 0 && complete && !u.Partial:
 		a.UsageStatus = model.UsageConfirmed
 	case known && total > 0:
 		a.UsageStatus = model.UsagePartial // e.g. prompt tokens seen, output cut short

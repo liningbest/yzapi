@@ -20,6 +20,7 @@ import (
 	"yzapi/internal/provider"
 )
 
+var extraProbes = []string{"image", "cache_read", "persistent_turns"}
 var capabilities = []string{"websocket", "compact", "audio", "video", "server_video", "storage", "files", "cache", "background", "codex_persistent"}
 
 type capabilityTarget struct {
@@ -53,7 +54,7 @@ func (t capabilityTarget) loadProtocol(db *gorm.DB, id uint, lock bool, proto st
 	if err := db.Session(&gorm.Session{}).Where("account_id = ?", id).First(&m, t.MappingID).Error; err != nil {
 		return nil, nil, "", err
 	}
-	raw, _ := json.Marshal([]any{a.ID, a.UpdatedAt.UTC(), a.BaseURL, a.ProxyURL, a.Provider, a.Protocols, a.ResponsesMode, a.ResponsesFeatures, a.APIKeyEnc, a.APIKeysEnc, m})
+	raw, _ := json.Marshal([]any{a.ID, a.Enabled, a.UpdatedAt.UTC(), a.BaseURL, a.ProxyURL, a.Provider, a.Protocols, a.ResponsesMode, a.ResponsesFeatures, a.APIKeyEnc, a.APIKeysEnc, m})
 	rev := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if (lock || t.Revision != "") && t.Revision != rev {
 		return nil, nil, "", staleProbe
@@ -89,8 +90,8 @@ func (s *Server) capabilityState(a *model.Account, m *model.ModelMapping) (enabl
 	return
 }
 
-// Bind evidence to the exact credentials and mapping without persisting probe
-// history. Every key must agree, even when a client sends only part of a run.
+// Bind evidence to the exact credentials and mapping without persisting proof
+// tokens. Every key must agree, even when a client sends only part of a run.
 func (s *Server) capabilityProof(rev, kind string, key int, enabled bool, at int64) string {
 	mac := hmac.New(sha256.New, s.auth.secret)
 	fmt.Fprintf(mac, "mapping-probe-v1/%s/%s/%d/%t/%d", rev, kind, key, enabled, at)
@@ -131,7 +132,7 @@ func (s *Server) testCapability(c *gin.Context) {
 		Kind     string `json:"kind"`
 		KeyIndex int    `json:"key_index"`
 	}
-	if c.ShouldBindJSON(&in) != nil || (in.Kind != "function" && !slices.Contains(capabilities, in.Kind)) || in.KeyIndex < 0 {
+	if c.ShouldBindJSON(&in) != nil || (in.Kind != "function" && !slices.Contains(extraProbes, in.Kind) && !slices.Contains(capabilities, in.Kind)) || in.KeyIndex < 0 {
 		badRequest(c, "invalid probe")
 		return
 	}
@@ -158,13 +159,30 @@ func (s *Server) testCapability(c *gin.Context) {
 	defer cancel()
 	preset, _ := provider.Get(a.Provider)
 	p := &capabilityProbe{authHeader: preset.AuthHeader, s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: keys[in.KeyIndex], name: m.UpstreamModel, kind: in.Kind}
-	result := p.run()
-	if result.CleanupFailed && result.Status == "verified" {
-		result.Status = "unknown"
-		result.Reason = "cleanup"
+	if p.name == "" {
+		p.name = m.RequestModel
 	}
-	s.checks.record(probeScope{gateway.CatalogIdentity(a), m.RequestModel, m.UpstreamModel, in.Kind}, in.KeyIndex, len(keys), result)
-	if in.Kind != "function" && (result.Status == "verified" || result.Status == "unsupported") {
+	result := p.run()
+	defer func() { s.saveProbe(a, m, in.Kind, in.KeyIndex, result, p.pending) }()
+	in.Revision = rev
+	if _, _, _, err = in.load(s.db, id, false); err != nil {
+		capabilityError(c, err)
+		return
+	}
+	if up := s.gw.Snapshot().AdminCatalog(id); up != nil && up.MatchesCatalog(a) && up.Mappings[m.RequestModel] == m.UpstreamModel && slices.Contains(capabilities, in.Kind) {
+		// A missing /responses generation endpoint alone says nothing about a
+		// particular feature. Only count a missing feature-specific endpoint.
+		code := result.HTTP
+		if (code == 404 || code == 405) && p.stage == "POST /responses" {
+			code = 0
+		}
+		if result.Reason == "timeout" || result.Reason == "cancelled" {
+			code = 0
+		}
+		result.Correction = up.ObserveCapability(m.RequestModel, in.Kind, in.KeyIndex, result.Status, code)
+	}
+	s.checks.record(probeScope{gateway.CatalogIdentity(a), m.RequestModel, p.name, in.Kind}, in.KeyIndex, len(keys), result)
+	if slices.Contains(capabilities, in.Kind) && (result.Status == "verified" || result.Status == "unsupported") {
 		result.Proof = s.capabilityProof(rev, in.Kind, in.KeyIndex, result.Status == "verified", time.Now().Unix())
 	}
 	enabled, listed := s.capabilityState(a, m)

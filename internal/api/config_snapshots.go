@@ -27,14 +27,16 @@ const maxConfigSnapshots = 50
 // configPayloadVersion 2: accounts carry their encrypted key (v1 lost it because
 // Account.APIKeyEnc is json:"-"), prices are a complete set (an empty set is restored
 // as empty), and the payload carries a checksum.
-const configPayloadVersion = 2
+// v3 distinguishes an intentionally empty pool from a legacy omission.
+const configPayloadVersion = 3
 
 // snapshotAccount is the persisted form of an account: the public Account plus the
 // encrypted key, which the public JSON shape deliberately omits. Never returned to the
 // browser; getConfigSnapshot builds a summary instead.
 type snapshotAccount struct {
 	model.Account
-	APIKeyEnc string `json:"api_key_enc,omitempty"`
+	APIKeyEnc  string `json:"api_key_enc,omitempty"`
+	APIKeysEnc string `json:"api_keys_enc,omitempty"`
 }
 
 type configPayload struct {
@@ -116,7 +118,7 @@ func (s *Server) captureConfig(tx *gorm.DB) ([]byte, error) {
 	}
 	p.Accounts = make([]snapshotAccount, 0, len(accounts))
 	for _, a := range accounts {
-		p.Accounts = append(p.Accounts, snapshotAccount{Account: a, APIKeyEnc: a.APIKeyEnc})
+		p.Accounts = append(p.Accounts, snapshotAccount{Account: a, APIKeyEnc: a.APIKeyEnc, APIKeysEnc: a.APIKeysEnc})
 	}
 	if err := tx.Order("id").Find(&p.ModelGroups).Error; err != nil {
 		return nil, err
@@ -216,7 +218,7 @@ func (s *Server) snapshotConfig(actor, reason string) error {
 // If the handler rejects the request with 4xx (no mutation occurred), the pre-taken
 // snapshot is discarded without evicting older history.
 func (s *Server) autoSnapshot() gin.HandlerFunc {
-	skip := []string{"/test", "/discover", "/test-model", "/test-effort", "/cache-check", "/reset-health", "/vector/test", "/elasticsearch/test", "/config/snapshots", "/prices/lookup", "/prices/import"}
+	skip := []string{"/test", "/discover", "/test-model", "/test-effort", "/test-capability", "/probe-history/", "/cache-check", "/reset-health", "/vector/test", "/elasticsearch/test", "/config/snapshots", "/prices/lookup", "/prices/import"}
 	return func(c *gin.Context) {
 		if c.Request.Method == "GET" {
 			c.Next()
@@ -345,22 +347,28 @@ func (s *Server) restoreConfigSnapshot(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	var missingKeys []string
+	var missingKeys, checkPools []string
 	var priceRowsSkipped []string
 	var priceRowsMerged int
 	err = s.st.WithTx(func(tx *gorm.DB, _ settings.All) error {
+		// Make the first operation a write. In SQLite WAL mode a writer
+		// committing after a read would otherwise cause SQLITE_BUSY_SNAPSHOT
+		// on promotion. The mapping delete rolls back with the whole restore.
+		if err := tx.Exec("DELETE FROM model_mappings").Error; err != nil {
+			return err
+		}
 		// v1 snapshots carry no keys: keep the key the same account (by id) has now, and
 		// restore an account whose key is nowhere to be found disabled rather than with an
 		// empty credential that would fail against the upstream.
-		current := map[uint]string{}
+		current := map[uint]model.Account{}
 		var live []model.Account
-		if err := tx.Select("id", "api_key_enc").Find(&live).Error; err != nil {
+		if err := tx.Select("id", "provider", "base_url", "proxy_url", "api_key_enc", "api_keys_enc").Find(&live).Error; err != nil {
 			return err
 		}
 		for _, a := range live {
-			current[a.ID] = a.APIKeyEnc
+			current[a.ID] = a
 		}
-		for _, stmt := range []string{"DELETE FROM model_mappings", "DELETE FROM accounts", "DELETE FROM user_group_model_groups", "DELETE FROM model_groups"} {
+		for _, stmt := range []string{"DELETE FROM accounts", "DELETE FROM user_group_model_groups", "DELETE FROM model_groups"} {
 			if err := tx.Exec(stmt).Error; err != nil {
 				return err
 			}
@@ -374,8 +382,19 @@ func (s *Server) restoreConfigSnapshot(c *gin.Context) {
 		for i := range p.Accounts {
 			a := p.Accounts[i].Account
 			a.APIKeyEnc = p.Accounts[i].APIKeyEnc
+			a.APIKeysEnc = p.Accounts[i].APIKeysEnc
+			// A legacy payload omitted all additional credentials. Only borrow
+			// existing keys for the same connection, never for a changed destination.
+			live, exists := current[a.ID]
+			same := exists && live.Provider == a.Provider && live.BaseURL == a.BaseURL && live.ProxyURL == a.ProxyURL
+			if p.Version < 3 {
+				if same {
+					a.APIKeysEnc = live.APIKeysEnc
+				}
+				checkPools = append(checkPools, a.Name)
+			}
 			if a.APIKeyEnc == "" {
-				if k := current[a.ID]; k != "" {
+				if k := live.APIKeyEnc; same && k != "" {
 					a.APIKeyEnc = k
 				} else {
 					a.Enabled = false
@@ -484,7 +503,7 @@ func (s *Server) restoreConfigSnapshot(c *gin.Context) {
 	if len(priceRowsSkipped) > 0 || priceRowsMerged > 0 {
 		slog.Warn("config restore: price rows normalised for the unique key", "snapshot", snap.ID, "skipped", priceRowsSkipped, "merged", priceRowsMerged)
 	}
-	out := gin.H{"restored": snap.ID, "missing_keys": missingKeys, "price_rows_skipped": priceRowsSkipped, "price_rows_merged": priceRowsMerged}
+	out := gin.H{"restored": snap.ID, "missing_keys": missingKeys, "legacy_key_pools": checkPools, "price_rows_skipped": priceRowsSkipped, "price_rows_merged": priceRowsMerged}
 	// The database now holds the restored configuration. Every runtime copy is
 	// refreshed (one failure never skips the others) and every failure is reported in
 	// one 503 that still carries the restore report.

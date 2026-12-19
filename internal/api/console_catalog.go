@@ -23,6 +23,12 @@ type recentChecks struct {
 }
 
 func (c *recentChecks) record(k probeScope, index, count int, r capabilityResult) {
+	// An interrupted effort challenge yields no new evidence. Do not
+	// extend its original expiry. Completed capability checks, including
+	// a resource that never finishes, still invalidate stale verification.
+	if r.Reason == "cancelled" || (r.Reason == "timeout" && strings.HasPrefix(k.kind, "effort/")) {
+		return
+	}
 	c.Lock()
 	defer c.Unlock()
 	if r.Status != "verified" || r.CleanupFailed || r.Reason == "downloadRestricted" {
@@ -69,6 +75,8 @@ type consoleProfile struct {
 	Features       []string `json:"features"`
 	Automatic      []string `json:"automatic,omitempty"`
 	Verified       []string `json:"verified"`
+	Observed       []string `json:"observed,omitempty"`
+	Paused         []string `json:"paused,omitempty"`
 	Context        int      `json:"context,omitempty"`
 }
 type catalogRate struct {
@@ -207,12 +215,29 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 			if gateway.NativeModel("gpt-6.3-astra", actual) {
 				profile.Context = 272000
 			}
-			catalog := up.ResponseCatalog(name)
-			for _, feature := range capabilities {
+			for _, kind := range extraProbes {
+				if s.checks.verified(probeScope{up.CatalogKey(), name, actual, kind}, len(up.APIKeys)) {
+					profile.Observed = append(profile.Observed, kind)
+				}
+			}
+			for _, feature := range append(slices.Clone(capabilities), "local_history", "local_frames") {
+				if gateway.LocalFeature(feature) && (m.Kind == "virtual" || up.HasProtocol(model.ProtoCustomJSON)) {
+					continue
+				}
+				if feature == "codex_persistent" && (!grp.AllowCodexPersistent || grp.PersistentMaxTokens > 0) {
+					continue
+				}
+				if feature == "local_frames" && up.ResponseFeature(name, feature).Listed && !gateway.FrameToolsAvailable() {
+					continue
+				}
 				if (feature == "files" || feature == "server_video") && (snap.HasEndpoint("/files") || snap.HasAsyncEndpoint("/files")) {
 					continue // native file endpoints are shadowed by a custom route
 				}
-				state := gateway.ResolveResponseFeature(up.ResponsesMode, up.ResponsesFeatures, up.MappingFeatures[name], feature, catalog)
+				if up.PausedFeature(name, feature) {
+					profile.Paused = append(profile.Paused, feature)
+					continue
+				}
+				state := up.ResponseFeature(name, feature)
 				if !state.Listed || feature == "codex_persistent" && !info.Persistent {
 					continue
 				}
@@ -232,6 +257,8 @@ func (s *Server) addCatalogInfo(item gin.H, snap *gateway.Snapshot, grp *gateway
 			}
 			key := strings.Join(profile.Features, ",") + "|" + effortKey
 			if prev, exists := profiles[key]; exists {
+				profile.Observed = slices.DeleteFunc(profile.Observed, func(f string) bool { return !slices.Contains(prev.Observed, f) })
+				profile.Paused = slices.DeleteFunc(profile.Paused, func(f string) bool { return !slices.Contains(prev.Paused, f) })
 				profile.MixedLevels = prev.MixedLevels || prev.ManualLevels != profile.ManualLevels
 				profile.ManualLevels = prev.ManualLevels && profile.ManualLevels
 				profile.ManualFeatures = slices.DeleteFunc(profile.ManualFeatures, func(f string) bool { return !slices.Contains(prev.ManualFeatures, f) })

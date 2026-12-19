@@ -1,8 +1,9 @@
+import { Evidence, ProbeHistory } from './ProbeDetails';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Modal, Select, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { accountsApi } from '@/api';
+import { accountsApi, type ProbeResult } from '@/api';
 import { protocolNames } from '@/components/ModelCatalog';
 import type { Account, ModelMapping } from '@/types';
 
@@ -20,7 +21,7 @@ export default function EffortDialog({ account, mapping, onClose }: {
   const [levels, setLevels] = useState(['medium']);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(false);
-  const [results, setResults] = useState<{ key: number; level: string; reason: string; http?: number }[]>([]);
+  const [results, setResults] = useState<(ProbeResult & { key: number; level: string })[]>([]);
   const cancel = useRef<AbortController>();
   useEffect(() => () => cancel.current?.abort(), []);
   const count = Math.max(1, account.key_count ?? 1);
@@ -39,7 +40,7 @@ export default function EffortDialog({ account, mapping, onClose }: {
           const r = await accountsApi.checkEffort(account.id, mapping.id, proto, level, key, revision, ctrl.signal);
           if (r.key_count !== count || (revision && r.revision !== revision)) throw new Error();
           revision = r.revision;
-          setResults(prev => [...prev, { key, level, reason: r.result.reason, http: r.result.http }]);
+          setResults(prev => [...prev, { key, level, ...r.result }]);
           if ([401, 403, 429].includes(r.result.http ?? 0)) return;
         }
       }
@@ -53,8 +54,8 @@ export default function EffortDialog({ account, mapping, onClose }: {
       }
     }
   };
-  return <Modal open title={t('effortCheck.title')} onCancel={() => { cancel.current?.abort(); onClose(); }}
-    footer={<Space>
+  return <Modal open centered styles={{ body: { maxHeight: '65vh', overflowY: 'auto', overflowWrap: 'anywhere' } }} title={t('effortCheck.title')} onCancel={() => { cancel.current?.abort(); onClose(); }}
+    footer={<Space wrap>
       <Button onClick={() => { cancel.current?.abort(); onClose(); }}>{t(running ? 'playground.stop' : 'action.close')}</Button>
       <Button type="primary" loading={running} disabled={!levels.length} onClick={run}>{t('effortCheck.run')}</Button>
     </Space>}>
@@ -70,7 +71,9 @@ export default function EffortDialog({ account, mapping, onClose }: {
       {results.map(r => <div key={r.level + r.key}>
         <Tag color={r.reason === 'verified' ? 'green' : r.reason === 'rejected' ? 'red' : 'orange'}>{r.level} · Key {r.key + 1}</Tag>
         {t('effortCheck.' + r.reason)}{r.http ? ' · HTTP ' + r.http : ''}
+        <Evidence result={r} />
       </div>)}
+      {mapping.id && <ProbeHistory account={account.id} mapping={mapping.id} running={running} />}
       {error && <Alert type="error" message={t('effortCheck.error')} />}
     </Space>
   </Modal>;

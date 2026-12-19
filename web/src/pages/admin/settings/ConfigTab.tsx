@@ -31,6 +31,7 @@ export default function ConfigTab() {
   });
   /** Warnings the restore report carries, shown for a 200 and for a 503 alike. */
   const showRestoreReport = (res: Partial<ConfigRestoreResult>) => {
+    if (res.legacy_key_pools?.length) message.warning(t('settings:config.legacyKeyPools', { names: res.legacy_key_pools.join(', ') }), 12);
     if (res.missing_keys?.length) message.warning(t('settings:config.missingKeys', { names: res.missing_keys.join(', ') }), 8);
     if (res.price_rows_merged) message.warning(t('settings:config.priceRowsMerged', { count: res.price_rows_merged }), 8);
     if (res.price_rows_skipped?.length) {

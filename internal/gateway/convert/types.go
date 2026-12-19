@@ -60,10 +60,34 @@ type ChatChoice struct {
 	FinishReason *string      `json:"finish_reason"`
 }
 
+// Keep incomplete reports billable for the counters actually received.
+// A missing counter must not be confused with an explicitly reported zero.
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	type fields Usage
+	var wire struct {
+		fields
+		Prompt     *int `json:"prompt_tokens"`
+		Completion *int `json:"completion_tokens"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*u = Usage(wire.fields)
+	u.Partial = wire.Prompt == nil || wire.Completion == nil
+	if wire.Prompt != nil {
+		u.PromptTokens = *wire.Prompt
+	}
+	if wire.Completion != nil {
+		u.CompletionTokens = *wire.Completion
+	}
+	return nil
+}
+
 type Usage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
-	TotalTokens         int `json:"total_tokens"`
+	Partial             bool `json:"-"`
+	PromptTokens        int  `json:"prompt_tokens"`
+	CompletionTokens    int  `json:"completion_tokens"`
+	TotalTokens         int  `json:"total_tokens"`
 	PromptTokensDetails *struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details,omitempty"`

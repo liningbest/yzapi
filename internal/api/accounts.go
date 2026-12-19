@@ -44,6 +44,19 @@ func hasReasoningProtocol(typ string, protocols []string) bool {
 		(slices.Contains(protocols, model.ProtoOpenAIChat) || slices.Contains(protocols, model.ProtoOpenAIResponses))
 }
 
+func (m *mappingIn) validateMapping(existing *model.Account, kind string, protocols []string) string {
+	if msg := m.normalizeFeatures(existing); msg != "" {
+		return msg
+	}
+	if kind != model.TypeText || !slices.Contains(protocols, model.ProtoOpenAIResponses) || slices.Contains(protocols, model.ProtoCustomJSON) {
+		for _, f := range m.ResponsesFeatures {
+			if gateway.LocalFeature(strings.TrimLeft(f, "+-")) {
+				return "本地兼容能力需要文本模型的 Responses 协议"
+			}
+		}
+	}
+	return ""
+}
 func (m *mappingIn) normalizeFeatures(existing *model.Account) string {
 	// Older clients send only the two model names. Only an explicit [] resets overrides.
 	if existing != nil && (m.ResponsesFeatures == nil || m.ReasoningLevels == nil) {
@@ -206,7 +219,8 @@ func (s *Server) accountView(a *model.Account) gin.H {
 	var status *gateway.CatalogStatus
 	var discovered map[string]gateway.Reasoning
 	var verified map[string]map[string][]string
-	var checkedFeatures map[string][]string
+	var checkedFeatures, observedFeatures map[string][]string
+	paused := map[string][]string{}
 	if up := s.gw.Snapshot().AdminCatalog(a.ID); up != nil && keyCount > 0 && up.MatchesCatalog(a) && catalogProvider(a.Provider) {
 		status = up.CatalogStatus()
 		for _, m := range a.Mappings {
@@ -229,8 +243,18 @@ func (s *Server) accountView(a *model.Account) gin.H {
 				}
 			}
 			if up.HasProtocol(model.ProtoOpenAIResponses) {
-				for _, f := range capabilities {
+				for _, f := range append(slices.Clone(capabilities), extraProbes...) {
+					if up.PausedFeature(m.RequestModel, f) {
+						paused[m.RequestModel] = append(paused[m.RequestModel], f)
+					}
 					if s.checks.verified(probeScope{up.CatalogKey(), m.RequestModel, actual, f}, keyCount) {
+						if slices.Contains(extraProbes, f) {
+							if observedFeatures == nil {
+								observedFeatures = map[string][]string{}
+							}
+							observedFeatures[m.RequestModel] = append(observedFeatures[m.RequestModel], f)
+							continue
+						}
 						if checkedFeatures == nil {
 							checkedFeatures = map[string][]string{}
 						}
@@ -256,6 +280,9 @@ func (s *Server) accountView(a *model.Account) gin.H {
 		"catalog_status":       status,
 		"verified_efforts":     verified,
 		"verified_features":    checkedFeatures,
+		"observed_features":    observedFeatures,
+		"paused_features":      paused,
+		"frames_available":     gateway.FrameToolsAvailable(),
 		"discovered_reasoning": discovered,
 		"id":                   a.ID, "name": a.Name, "provider": a.Provider, "account_type": a.AccountType, "type": a.Type,
 		"base_url": a.BaseURL, "proxy_url": redactProxyURL(a.ProxyURL), "has_key": key != "", "api_key_masked": maskKey(key),
@@ -447,7 +474,7 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 		return "未知的 Responses 上游模式"
 	}
 	for _, f := range in.ResponsesFeatures {
-		if !gateway.ValidResponseFeature(f) || gateway.CanonicalResponseFeature(f) == gateway.ServerVideoFeature {
+		if gateway.LocalFeature(f) || !gateway.ValidResponseFeature(f) || gateway.CanonicalResponseFeature(f) == gateway.ServerVideoFeature {
 			return "账号默认能力无效，服务端视频请在具体模型映射中配置"
 		}
 	}
@@ -471,7 +498,7 @@ func (s *Server) validateAccountIn(in *accountIn, existing *model.Account) strin
 		if !hasReasoningProtocol(in.Type, protos) {
 			m.ReasoningLevels = []string{}
 		}
-		if msg := m.normalizeFeatures(existing); msg != "" {
+		if msg := m.validateMapping(existing, in.Type, protos); msg != "" {
 			return msg
 		}
 		maps = append(maps, m)
@@ -815,6 +842,9 @@ func (s *Server) deleteAccount(c *gin.Context) {
 		return
 	}
 	s.discardCatalog(id, "")
+	if err := s.db.Where("account_id = ?", id).Delete(&model.ProbeHistory{}).Error; err != nil {
+		slog.Warn("probe history cleanup unavailable", "account", id, "error", err)
+	}
 	if !s.reloadRuntimes(c, "vector", "gateway") {
 		return
 	}
@@ -1509,7 +1539,7 @@ func (s *Server) updateAccountMappings(c *gin.Context) {
 		if !hasReasoningProtocol(a.Type, a.Protocols) {
 			m.ReasoningLevels = []string{}
 		}
-		if msg := m.normalizeFeatures(&a); msg != "" {
+		if msg := m.validateMapping(&a, a.Type, a.Protocols); msg != "" {
 			badRequest(c, msg)
 			return
 		}
@@ -1827,6 +1857,7 @@ func (s *Server) testNative(ctx context.Context, a *model.Account, key, name, ki
 	switch kind {
 	case "function", "audio", "video":
 		result = p.run()
+		s.saveQuickProbe(a, &p, result)
 	case "codex_persistent":
 		// Legacy quick test reports parameter acceptance only.
 		result = p.function(true)

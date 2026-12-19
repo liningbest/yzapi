@@ -442,7 +442,7 @@ func (g *Gateway) bindTask(req *request, taskID string, raw []byte, parent *mode
 			setUsage(req, u, true, true)
 			task.CacheWriteTokens, task.CacheWriteLongTokens, task.ServiceTier = int64(u.CacheWriteTokens), int64(u.CacheWriteLongTokens), u.ServiceTier
 		}
-		task.BillingState, task.BillUsageStatus = model.TaskBillingPendingLog, model.UsageConfirmed
+		task.BillingState, task.BillUsageStatus = model.TaskBillingPendingLog, a.UsageStatus
 		task.PromptTokens, task.CompletionTokens, task.CachedTokens = a.PromptTokens, a.CompletionTokens, req.log.CachedTokens
 		task.BillRequestID = req.id
 		req.settleTask = task
@@ -1049,6 +1049,9 @@ func (g *Gateway) trySettleAsyncTask(task *model.CustomTask, raw []byte) {
 			cached = int64(u.PromptTokensDetails.CachedTokens)
 		}
 		upd["billing_state"], upd["bill_request_id"], upd["bill_usage_status"] = model.TaskBillingPendingLog, billID, model.UsageConfirmed
+		if u.Partial {
+			upd["bill_usage_status"] = model.UsagePartial
+		}
 		upd["prompt_tokens"], upd["completion_tokens"], upd["cached_tokens"] = int64(u.PromptTokens), int64(u.CompletionTokens), cached
 	case answerNoUsage:
 		upd["billing_state"], upd["bill_request_id"], upd["bill_usage_status"] = model.TaskBillingPendingLog, billID, model.UsageUnknown
@@ -1126,7 +1129,7 @@ func (g *Gateway) recordTaskBilling(task *model.CustomTask) {
 			attempt.CompletionWindow = task.CompletionWindow
 			attempt.Protocol, attempt.CacheWriteTokens, attempt.CacheWriteLongTokens, attempt.ServiceTier = model.ProtoOpenAIResponses, task.CacheWriteTokens, task.CacheWriteLongTokens, task.ServiceTier
 		}
-		if usage == model.UsageConfirmed {
+		if usage == model.UsageConfirmed || usage == model.UsagePartial {
 			attempt.PromptTokens, attempt.CompletionTokens = task.PromptTokens, task.CompletionTokens
 		}
 		r := &request{log: l, attempts: []attemptRecord{attempt}}
@@ -1208,7 +1211,11 @@ func supportsTask(up *Upstream, t *model.CustomTask) bool {
 	}
 	// Staged videos support metadata and cleanup even after disabling new
 	// uploads. The original account, credential and protocol still must match.
-	if t.Endpoint == filesPath && !t.ServerVideo && !up.feature(name, "files") || t.Endpoint == responsesPath && !up.feature(name, "storage") && !up.feature(name, "background") {
+	// A temporary probe conflict must not orphan an existing binding.
+	enabled := func(f string) bool {
+		return ResolveResponseFeature(up.ResponsesMode, up.ResponsesFeatures, up.MappingFeatures[name], f, up.ResponseCatalog(name)).Enabled
+	}
+	if t.Endpoint == filesPath && !t.ServerVideo && !enabled("files") || t.Endpoint == responsesPath && !enabled("storage") && !enabled("background") {
 		// A previously bound resource outlives its catalog cache (including
 		// a restart). Allow follow-up on the same inherited mapping only.
 		// Explicit restrictions still take precedence over the binding.
@@ -1231,7 +1238,7 @@ func taskUsage(t *model.CustomTask, raw []byte) (convert.Usage, bool) {
 		return usageFromAsyncJSON(raw)
 	}
 	u, ok := usageFromJSON(model.ProtoOpenAIResponses, raw)
-	if u.TotalTokens == 0 {
+	if u.TotalTokens == 0 || u.Partial {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
 	if t.LongCache && !u.CacheWriteSplit {

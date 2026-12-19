@@ -1,4 +1,4 @@
-import { catalogInterval, Declarations, protocolNames, VerifiedEfforts } from '@/components/ModelCatalog';
+import { catalogInterval, Declarations, protocolNames, Observations, VerifiedEfforts } from '@/components/ModelCatalog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -118,7 +118,7 @@ function toPayload(v: FormValues, isEdit: boolean, skipTest: boolean, accountId?
       request_model: m.request_model.trim(),
       upstream_model: m.upstream_model.trim(),
       reasoning_levels: v.type === 'text' && v.protocols?.some(p => p === 'openai-completions' || p === 'openai-responses') ? m.reasoning_levels ?? [] : [],
-      responses_features: v.protocols?.includes('openai-responses') ? m.responses_features ?? [] : [],
+      responses_features: v.type === 'text' && v.protocols?.includes('openai-responses') && !v.protocols.includes('custom-json') ? m.responses_features ?? [] : [],
     })),
     test_model: v.test_model || undefined,
     priority: v.priority ?? 100,
@@ -482,15 +482,17 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
   const docsUrl = providerKey ? PROVIDER_DOCS[providerKey] : undefined;
   const requiredRule = { required: true, message: t('common:common.required') };
 
+  const providerLabel = (p: { key: string; name: string }) =>
+    ['custom', 'custom-json', 'custom-anthropic'].includes(p.key) ? t('common:providerLabel.' + p.key) : p.name;
   const lockedKeys = isEdit && type ? providers.filter((p) => !p.types.includes(type)).map((p) => p.key) : [];
   const providerOptions = providers.map((p) => ({
     value: p.key,
     disabled: lockedKeys.includes(p.key) && p.key !== providerKey,
-    searchText: `${p.name} ${p.key}`,
+    searchText: `${providerLabel(p)} ${p.key}`,
     label: (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <ProviderAvatar provider={p.key} size={20} />
-        <span style={{ fontWeight: 500 }}>{p.name}</span>
+        <span style={{ fontWeight: 500 }}>{providerLabel(p)}</span>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {p.types.map((x) => t(`common:type.${x}`)).join(' / ')}
         </Typography.Text>
@@ -566,7 +568,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                 docsUrl && provider ? (
                   <a href={docsUrl} target="_blank" rel="noreferrer">
                     <LinkOutlined style={{ marginRight: 4 }} />
-                    {t('accounts:form.docs', { name: provider.name })}
+                    {t('accounts:form.docs', { name: providerLabel(provider) })}
                   </a>
                 ) : (
                   t('accounts:form.providerHint')
@@ -845,7 +847,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         <Button type="text" danger icon={<DeleteOutlined />} onClick={() => remove(f.name)} />
                         {type === 'text' && protocols?.includes('openai-responses') && (
                           <Form.Item name={[f.name, 'responses_features']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
-                            <MappingFeatures mode={mode} inherited={inherited} expired={status?.state === 'expired'}
+                            <MappingFeatures decoder={detail.data?.frames_available} paused={saved?.paused_features?.[mappings?.[f.name]?.request_model ?? ""]} mode={mode} inherited={inherited} expired={status?.state === 'expired'}
                               discovered={entry(f.name)} />
                           </Form.Item>
                         )}
@@ -853,7 +855,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                           <Form.Item name={[f.name, 'reasoning_levels']} style={{ gridColumn: '2 / -1', marginBottom: 10 }}>
                             <MappingReasoning status={status}
                               responses={protocols.includes('openai-responses')
-                                ? { mode, inherited, value: mappings?.[f.name]?.responses_features } : undefined}
+                                ? { mode, inherited, paused: saved?.paused_features?.[mappings?.[f.name]?.request_model ?? ""] , value: mappings?.[f.name]?.responses_features } : undefined}
                               discovered={entry(f.name)} />
                           </Form.Item>
                         )}
@@ -865,6 +867,7 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
                         {saved && saved.mappings?.some(m => m.request_model === mappings?.[f.name]?.request_model && m.upstream_model === mappings?.[f.name]?.upstream_model) &&
                           <div style={{ gridColumn: '2 / -1' }}>
                             <VerifiedEfforts levels={saved.verified_efforts?.[mappings![f.name].request_model]} features={saved.verified_features?.[mappings![f.name].request_model]} />
+                    <Observations features={saved.observed_features?.[mappings![f.name].request_model]} />
                           </div>}
                       </div>
                     ))}

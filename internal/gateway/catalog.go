@@ -30,10 +30,11 @@ func CatalogIdentity(a *model.Account) string {
 }
 
 type reasoningCache struct {
-	identity   string
-	current    atomic.Pointer[reasoningCatalog]
-	generation atomic.Uint64
-	loading    atomic.Bool
+	corrections atomic.Pointer[correctionTable]
+	identity    string
+	current     atomic.Pointer[reasoningCatalog]
+	generation  atomic.Uint64
+	loading     atomic.Bool
 }
 type reasoningCatalog struct {
 	models map[string]Reasoning

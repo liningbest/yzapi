@@ -366,7 +366,8 @@
     "priceRowsMore": "…另 {{count}} 行見伺服器日誌",
     "reloadRuntime": "重新載入執行態",
     "reloadRuntimeDone": "執行態已從資料庫重新載入",
-    "reloadRuntimeHint": "某次儲存回傳「已寫入資料庫但執行態未刷新」時，在這裡重新載入價目、閘道、路由與合規的執行態"
+    "reloadRuntimeHint": "某次儲存回傳「已寫入資料庫但執行態未刷新」時，在這裡重新載入價目、閘道、路由與合規的執行態",
+    "legacyKeyPools": "舊快照未記錄附加金鑰，僅在連線資訊一致時沿用現有金鑰池。請核對以下帳號的金鑰數量。{{names}}"
   },
   "backup": {
     "notice": "備份包包含資料庫、計量 journal 與兩個金鑰檔（上游 API Key 的加密金鑰、登入權杖金鑰），拿到備份包等於拿到全部上游 Key，請妥善保管。",

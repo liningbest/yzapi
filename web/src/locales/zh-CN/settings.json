@@ -366,7 +366,8 @@
     "priceRowsMore": "…另 {{count}} 行见服务端日志",
     "reloadRuntime": "重新加载运行态",
     "reloadRuntimeDone": "运行态已从数据库重新加载",
-    "reloadRuntimeHint": "某次保存返回「已写入数据库但运行态未刷新」时，在这里重新加载价目、网关、路由与合规的运行态"
+    "reloadRuntimeHint": "某次保存返回「已写入数据库但运行态未刷新」时，在这里重新加载价目、网关、路由与合规的运行态",
+    "legacyKeyPools": "旧快照未记录附加密钥，仅在连接信息一致时沿用当前密钥池。请核对以下账号的密钥数量。{{names}}"
   },
   "backup": {
     "notice": "备份包包含数据库、计量 journal 与两个密钥文件（上游 API Key 的加密密钥、登录令牌密钥），拿到备份包等于拿到全部上游 Key，请妥善保管。",

@@ -10,7 +10,7 @@ import { useSiteStore } from '@/stores/site';
 import { useSearchParams } from 'react-router-dom';
 import { BalanceLink, RedeemButton } from './BalanceControls';
 import { effortChoices, hasCodexPersistent } from './models/reasoning';
-import { play, attachmentTypes, type ChatMsg } from './playgroundRequest';
+import { play, removeTurn, attachmentTypes, type ChatMsg } from './playgroundRequest';
 
 export default function Playground() {
   const { t } = useTranslation('common');
@@ -50,6 +50,12 @@ export default function Playground() {
   const native = protocol === 'Messages' ? 'anthropic-messages' : protocol === 'Gemini' ? 'gemini-generate' : undefined;
   const choices = effortChoices(current, native ?? (responses ? 'openai-responses' : 'openai-completions'));
   const routes = native ? [] : (current?.profiles ?? []).filter(p => responses ? !p.chat_only : p.chat);
+  const [local, setLocal] = useState('');
+  const [previous, setPrevious] = useState<string>();
+  const modes = responses ? ['local_history', 'local_frames'].filter(f => routes.some(r => r.features.includes(f))) : [];
+  useEffect(() => () => {
+    if (previous) void removeTurn(baseUrl, apiKey, previous).then(ok => { if (!ok) message.warning(t('probe.deleteWarning')); });
+  }, [previous, baseUrl, apiKey]);
   const fixed = choices.map(c => c.value);
   const persistent = available.includes('Responses') && current?.profiles?.some(hasCodexPersistent);
   const automatic = responses ? [...new Set(routes.flatMap(p => p.automatic ?? []))] : [];
@@ -57,10 +63,10 @@ export default function Playground() {
     ...(routes.some(p => p.ultra_effort) ? [{ value: 'ultra', label: 'Ultra' }] : []),
     ...(responses && persistent ? [{ value: 'persistent', label: 'Codex Persistent' }] : []),
   ];
-  const selected = !file && effort && (fixed.includes(effort) || special.some(v => v.value === effort)) ? effort : undefined;
-  const types = native ? [] : attachmentTypes(current, responses);
-  const video = file?.type === 'video/mp4';
-  const reset = () => { setMessages([]); setFile(undefined); setEffort(undefined); setLimit(undefined); };
+  const selected = !local && !file && effort && (fixed.includes(effort) || special.some(v => v.value === effort)) ? effort : undefined;
+  const types = local ? (local === 'local_frames' ? ['video/mp4'] : []) : native ? [] : attachmentTypes(current, responses);
+  const video = local !== 'local_frames' && file?.type === 'video/mp4';
+  const reset = () => { setLocal(''); setPrevious(undefined); setMessages([]); setFile(undefined); setEffort(undefined); setLimit(undefined); };
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const sendMessage = async () => {
@@ -68,6 +74,8 @@ export default function Playground() {
     if (!prompt || abortRef.current) return;
     if (!apiKey.trim()) return void message.warning(t('playground.needApiKey'));
     if (!activeModel) return void message.warning(t('playground.noTextModel'));
+    if (local && !modes.includes(local)) return void message.warning(t('probe.unavailable'));
+    if (local === 'local_frames' && !file) return void message.warning(t('probe.frames'));
     if (file && !types.includes(file.type)) return void message.warning(t('portal.fileLimit'));
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -81,16 +89,21 @@ export default function Playground() {
     setInput('');
     setStreaming(true);
     try {
-      await play({ baseUrl, model: activeModel, key: apiKey.trim(), prompt, system: systemPrompt, file, limit,
+      await play({ baseUrl, model: activeModel, key: apiKey.trim(), prompt, system: video ? '' : systemPrompt, file, limit: video ? undefined : limit,
+        local, previous, resume: (id, atLimit) => {
+          if (ctrl.signal.aborted) { if (id) void removeTurn(baseUrl, apiKey, id); return; }
+          setPrevious(id);
+          if (!id) message.warning(t(atLimit ? 'probe.turnLimit' : 'probe.unavailable'));
+        },
         effort: selected, responses, native, history: messages, signal: ctrl.signal, interrupted: t('portal.interrupted'),
         cleanupWarning: () => message.warning(t('portal.cleanup'), 10),
         emit: text => {
-          if (!native && !video) ttftMs ??= Math.round(performance.now() - start);
+          if (!native && !video && !local) ttftMs ??= Math.round(performance.now() - start);
           acc += text;
           update(acc);
         },
       });
-      update(acc || t('playground.emptyReply'), !!file || !acc, Math.round(performance.now() - start));
+      update(acc || t('playground.emptyReply'), !!file || !acc || !!local, Math.round(performance.now() - start));
     } catch (err) {
       const reason = ctrl.signal.aborted ? t('portal.stopped') : t('playground.errorPrefix') + ' ' +
         (err instanceof Error && (err.message.startsWith('HTTP ') || err.message === t('portal.interrupted')) ? err.message : t('portal.interrupted'));
@@ -140,7 +153,7 @@ export default function Playground() {
             </Typography.Text>
             <Input.Password
               disabled={streaming} autoComplete="off" value={apiKey}
-              onChange={(e) => { setMessages([]); setApiKey(e.target.value); }}
+              onChange={(e) => { setPrevious(undefined); setMessages([]); setApiKey(e.target.value); }}
               placeholder={t('playground.apiKeyPlaceholder')}
             />
           </Col>
@@ -157,9 +170,12 @@ export default function Playground() {
         </Row>
         <Space wrap style={{ marginTop: 16 }}>
           <Segmented style={{ maxWidth: '100%', overflowX: 'auto' }} disabled={streaming} value={protocol} options={available} onChange={p => { reset(); setProto(String(p)); }} />
+          {(!!modes.length || !!local) && <Select style={{ width: 196 }} disabled={streaming} value={local}
+            onChange={v => { reset(); setLocal(v); }}
+            options={[{ value: '', label: t('probe.normal') }, ...modes.map(f => ({ value: f, label: t('adminExt.cap_' + f) }))]} />}
           {!video && <InputNumber min={1} precision={0} disabled={streaming} style={{ width: 165 }} value={limit ?? null}
             placeholder={t('portal.limit')} onChange={v => setLimit(v || undefined)} />}
-          {!file && (fixed.length > 0 || special.length > 0) && <Select allowClear disabled={streaming} style={{ width: 190 }}
+          {!local && !file && (fixed.length > 0 || special.length > 0) && <Select allowClear disabled={streaming} style={{ width: 190 }}
             placeholder={t('portal.effort')} value={selected} onChange={setEffort}
             options={[
               ...(fixed.length ? [{ label: t('portal.effort'), options: choices.map(c => ({
@@ -171,16 +187,16 @@ export default function Playground() {
             const f = e.target.files?.[0];
             e.target.value = '';
             if (!f) return;
-            if (!types.includes(f.type) || !f.size || f.size > (f.type === 'video/mp4' ? 32 : 10) * 1024 * 1024)
-              return void message.warning(t('portal.fileLimit'));
+            if (!types.includes(f.type) || !f.size || f.size > (local === 'local_frames' ? 12 : f.type === 'video/mp4' ? 32 : 10) * 1024 * 1024)
+              return void message.warning(t(local ? 'probe.frames' : 'portal.fileLimit'));
             setEffort(undefined);
             setFile(f);
           }} />
-          {!native && <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>}
+          {!!types.length && <Button icon={<PaperClipOutlined />} disabled={streaming || !current} onClick={() => picker.current?.click()}>{t('portal.attach')}</Button>}
           {file && <Tag closable={!streaming} onClose={() => setFile(undefined)} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{file.name}</Tag>}
         </Space>
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '10px 0 0' }}>
-          {t(native ? 'catalog.hint' : 'portal.playHint')} {types.map(v => v.split('/')[1]).join(', ')}
+          {local ? t(local === 'local_frames' ? 'probe.frames' : 'probe.historyHint') : t(native ? 'catalog.hint' : 'portal.playHint')}{!local && types.length > 0 && ' ' + types.map(v => v.split('/')[1]).join(', ')}
         </Typography.Paragraph>
         {!!automatic.length && <div style={{ fontSize: 12, marginTop: 6, overflowWrap: 'anywhere' }}>
           {t('reason.automatic')} · {automatic.map(f => t('adminExt.cap_' + f)).join(' / ')}
@@ -190,7 +206,7 @@ export default function Playground() {
         )}
         {(selected === 'ultra' || selected === 'persistent') &&
           <Alert type="info" showIcon message={t(selected === 'ultra' ? 'reason.ultraHint' : 'reason.persistentHint')} />}
-        {file && <Alert showIcon type="info" message={t('portal.attachmentHint') + (video ? ' ' + t('portal.videoGuide') : '')} />}
+        {file && !local && <Alert showIcon type="info" message={t('portal.attachmentHint') + (video ? ' ' + t('portal.videoGuide') : '')} />}
 
       </Card>
 
@@ -241,7 +257,7 @@ export default function Playground() {
           />
         </Space.Compact>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
-          <Button icon={<ClearOutlined />} onClick={() => { setMessages([]); setFile(undefined); }} disabled={streaming || (!messages.length && !file)}>
+          <Button icon={<ClearOutlined />} onClick={() => { setPrevious(undefined); setMessages([]); setFile(undefined); }} disabled={streaming || (!messages.length && !file)}>
             {t('playground.clearChat')}
           </Button>
           {streaming ? (

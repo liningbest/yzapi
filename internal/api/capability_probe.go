@@ -25,9 +25,24 @@ type capabilityProbe struct {
 	authHeader                   string
 	cleanupFailed                bool
 	detail                       string
+	stage                        string
+	steps                        []probeStep
+	pending                      []string
 }
 
+type probeStep struct {
+	Stage string `json:"stage"`
+	HTTP  int    `json:"http"`
+}
 type capabilityResult struct {
+	Steps       []probeStep `json:"steps,omitempty"`
+	Reported    string      `json:"reported,omitempty"`
+	Control     string      `json:"control,omitempty"`
+	Correction  string      `json:"correction,omitempty"`
+	CacheRead   bool        `json:"cache_read,omitempty"`
+	OutputLimit bool        `json:"output_limit,omitempty"`
+	CacheWrite  bool        `json:"cache_write,omitempty"`
+
 	Proof         string `json:"proof,omitempty"`
 	Status        string `json:"status"`
 	Reason        string `json:"reason"`
@@ -59,14 +74,22 @@ func (p *capabilityProbe) failure(status int, raw []byte) capabilityResult {
 	}
 	msg := strings.Trim(strings.ToLower(e.Error.Message), " .")
 	token := map[string]string{
-		"audio": "input_audio", "compact": "compaction", "cache": "prompt_cache_options",
+		"image": "input_image", "audio": "input_audio", "compact": "compaction", "cache": "prompt_cache_options",
 		"background": "background", "storage": "previous_response_id", "files": "input_file",
 		"websocket": "websocket", "codex_persistent": "reasoning.effort",
 		"server_video": "video_read", "video": "video_read",
 	}[p.kind]
 	// An unsupported format, TTL, or combination is not a blanket rejection.
+	// Only accept a known, anchored relay wrapper. Do not match arbitrary substrings.
+	msg = strings.TrimPrefix(msg, "chatgpt: ")
+	for _, suffix := range []string{" (http 400, invalid_request_error)", " (http 422, invalid_request_error)"} {
+		msg = strings.TrimSuffix(msg, suffix)
+	}
 	msg = strings.NewReplacer("'", "", "`", "", "\"", "").Replace(msg)
-	rejected := e.Error.Code == "unsupported_parameter" && e.Error.Param == token ||
+	// Require an explicit refusal of the exact Persistent wire value.
+	refusedDisabled := p.kind == "codex_persistent" && e.Error.Code == "unsupported_value" && e.Error.Param == token &&
+		(msg == "unsupported value: disabled" || msg == "unsupported value: reasoning.effort does not support disabled with this model" || msg == "unsupported value: reasoning.effort does not support disabled")
+	rejected := refusedDisabled || e.Error.Code == "unsupported_parameter" && e.Error.Param == token ||
 		msg == token+" is not supported" || msg == "this model does not support "+token ||
 		msg == "unsupported parameter: "+token || msg == "unsupported tool type: "+token ||
 		msg == "unsupported input type: "+token
@@ -80,6 +103,7 @@ func (p *capabilityProbe) failure(status int, raw []byte) capabilityResult {
 type probeResponse struct {
 	ID, Status, Object string
 	Error              *struct{ Message string }
+	Reasoning          struct{ Effort string }
 	Output             []struct {
 		Type, Name, Execution, Status string
 		Arguments                     string
@@ -108,6 +132,11 @@ func (r probeResponse) text() string {
 }
 
 func (p *capabilityProbe) read(resp *http.Response, err error) ([]byte, capabilityResult) {
+	code := 0
+	if resp != nil {
+		code = resp.StatusCode
+	}
+	p.steps = append(p.steps, probeStep{p.stage, code})
 	if err != nil {
 		return nil, p.failure(0, nil)
 	}
@@ -122,6 +151,7 @@ func (p *capabilityProbe) read(resp *http.Response, err error) ([]byte, capabili
 	return raw, capabilityResult{}
 }
 func (p *capabilityProbe) request(method, path string, body any) (probeResponse, capabilityResult) {
+	p.stage = method + " " + safeProbePath(path)
 	raw, r := p.read(p.s.upstreamRequest(p.ctx, method, p.base+path, p.key, model.ProtoOpenAIResponses, p.proxy, body))
 	var res probeResponse
 	if r.Status == "" && (json.Unmarshal(raw, &res) != nil || res.Error != nil) {
@@ -144,6 +174,14 @@ func (p *capabilityProbe) complete(body map[string]any) (probeResponse, capabili
 // Only clean up IDs returned by this probe. Limit cleanup even when the
 // operator closes the dialog or a proxy times out mid-turn.
 func (p *capabilityProbe) cleanup(method, path string) {
+	ok := false
+	status := 0
+	defer func() {
+		p.steps = append(p.steps, probeStep{method + " " + safeProbePath(path), status})
+		if !ok {
+			p.pending = append(p.pending, method+" "+path)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), 4*time.Second)
 	defer cancel()
 	resp, err := p.s.upstreamRequest(ctx, method, p.base+path, p.key, model.ProtoOpenAIResponses, p.proxy, nil)
@@ -152,6 +190,7 @@ func (p *capabilityProbe) cleanup(method, path string) {
 		return
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var ack struct {
 		Deleted *bool
@@ -159,18 +198,44 @@ func (p *capabilityProbe) cleanup(method, path string) {
 	}
 	if err != nil || resp.StatusCode/100 != 2 || (len(raw) > 0 && (json.Unmarshal(raw, &ack) != nil || ack.Error != nil || ack.Deleted != nil && !*ack.Deleted)) {
 		p.cleanupFailed = true
+	} else {
+		ok = true
+	}
+}
+
+func safeProbePath(path string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) > 2 {
+		parts[2] = ":id"
+	}
+	return strings.Join(parts, "/")
+}
+
+func (p *capabilityProbe) checkCancellation(r *capabilityResult) {
+	if p.ctx.Err() != nil {
+		r.Status = "unknown"
+		r.Reason = "timeout"
+		if p.ctx.Err() == context.Canceled {
+			r.Reason = "cancelled"
+		}
 	}
 }
 
 func (p *capabilityProbe) run() (r capabilityResult) {
 	defer func() {
 		r.CleanupFailed = p.cleanupFailed
-		if p.ctx.Err() != nil {
+		r.Steps = p.steps
+		p.checkCancellation(&r)
+		if r.CleanupFailed && r.Status == "verified" {
 			r.Status = "unknown"
-			r.Reason = "timeout"
+			r.Reason = "cleanup"
 		}
 	}()
 	switch p.kind {
+	case "image":
+		return p.imageChallenge()
+	case "persistent_turns":
+		return p.persistentTurns()
 	case "server_video":
 		return p.serverVideo()
 	case "files":
@@ -181,6 +246,8 @@ func (p *capabilityProbe) run() (r capabilityResult) {
 		return p.storage()
 	case "websocket":
 		return p.websocket()
+	case "cache_read":
+		return p.cacheRead()
 	case "cache":
 		return p.cache()
 	case "compact":
@@ -266,6 +333,7 @@ func (p *capabilityProbe) compact() capabilityResult {
 		{"role": "user", "content": "Assign a reference code. Remember it exactly for the next turn."},
 		{"role": "assistant", "content": "Your reference code is " + code},
 	}}
+	p.stage = "POST /responses/compact"
 	raw, r := p.read(p.s.upstreamRequest(p.ctx, "POST", p.base+"/responses/compact", p.key, model.ProtoOpenAIResponses, p.proxy, body))
 	if r.Status != "" {
 		return r
@@ -340,7 +408,7 @@ func digitAudio() (string, string) {
 	return pcmWAV(pcm), answer
 }
 
-func (p *capabilityProbe) cache() capabilityResult {
+func (p *capabilityProbe) cache() (result capabilityResult) {
 	body := p.body(rand.Text() + "\n" + strings.Repeat("Example row for the prompt cache.\n", 300) + "Reply with OK.")
 	body["prompt_cache_options"] = map[string]string{"ttl": "30m"}
 	first, r := p.complete(body)
@@ -352,7 +420,11 @@ func (p *capabilityProbe) cache() capabilityResult {
 		return r
 	}
 	d := first.Usage.Details
-	if d.Split != nil && d.Split.Short > 0 && d.Split.Long == 0 && (d.CacheWriteTokens == 0 || d.CacheWriteTokens == d.Split.Short) && second.Usage.Details.CachedTokens > 0 && second.Usage.Details.CachedTokens > d.CachedTokens {
+	defer func() {
+		result.CacheRead = d.CachedTokens >= 0 && second.Usage.Details.CachedTokens > 0 && second.Usage.Details.CachedTokens > d.CachedTokens
+		result.CacheWrite = d.CacheWriteTokens > 0 || d.Split != nil && (d.Split.Short > 0 || d.Split.Long > 0)
+	}()
+	if d.Split != nil && d.Split.Short > 0 && d.Split.Long == 0 && (d.CacheWriteTokens == 0 || d.CacheWriteTokens == d.Split.Short) && d.CachedTokens >= 0 && second.Usage.Details.CachedTokens > 0 && second.Usage.Details.CachedTokens > d.CachedTokens {
 		return verified()
 	}
 	return unconfirmed("noProof")
@@ -451,6 +523,14 @@ func (p *capabilityProbe) websocket() capabilityResult {
 		header.Set("x-api-key", p.key)
 	}
 	ws, resp, err := websocket.Dial(p.ctx, p.base+"/responses", &websocket.DialOptions{HTTPClient: p.s.gw.HTTPClientForProxy(p.proxy), HTTPHeader: header})
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	if err == nil {
+		status = 101
+	}
+	p.steps = append(p.steps, probeStep{"WS /responses", status})
 	if err != nil {
 		if resp != nil {
 			var raw []byte

@@ -366,7 +366,8 @@
     "priceRowsMore": "… {{count}} more in the server log",
     "reloadRuntime": "Reload runtime",
     "reloadRuntimeDone": "Runtime reloaded from the database",
-    "reloadRuntimeHint": "When a save reports “written to the database but the runtime was not refreshed”, reload the price, gateway, route and compliance runtimes here"
+    "reloadRuntimeHint": "When a save reports “written to the database but the runtime was not refreshed”, reload the price, gateway, route and compliance runtimes here",
+    "legacyKeyPools": "Older snapshots omit extra keys. Current extra keys were retained only for matching connections. Check key counts for {{names}}."
   },
   "backup": {
     "notice": "An archive contains the database, the metering journal and both secret files (the key that encrypts upstream API keys and the login token secret). Whoever holds an archive holds every upstream key; store it accordingly.",

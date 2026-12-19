@@ -549,7 +549,7 @@ type Setting struct {
 
 func All() []any {
 	return []any{
-		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &ModelCatalog{}, &APIKey{},
+		&User{}, &UserGroup{}, &ModelGroup{}, &Account{}, &ModelMapping{}, &ModelCatalog{}, &ProbeHistory{}, &APIKey{},
 		&CallLog{}, &UsageHourly{}, &RouteSample{}, &RouteDecision{},
 		&PolicyGroup{}, &SensitiveWord{}, &AuditSample{}, &AuditLog{}, &Setting{}, &ModelPrice{}, &ConfigSnapshot{},
 		&CustomTask{}, &RedemptionCode{}, &RedemptionUse{}, &InviteCode{}, &Announcement{}, &BalanceDebit{}, &BalanceAdjustment{},
@@ -736,4 +736,19 @@ type ModelCatalog struct {
 	Identity  string    `gorm:"size:64;not null"`
 	FetchedAt time.Time `gorm:"not null"`
 	Payload   JSON      `gorm:"type:text;not null"`
+}
+
+// ProbeHistory never grants authority. Pending holds encrypted server-issued
+// cleanup targets, excluded from the API and configuration snapshots.
+type ProbeHistory struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	AccountID uint      `gorm:"index:idx_probe_mapping" json:"-"`
+	Mapping   string    `gorm:"index:idx_probe_mapping" json:"-"`
+	Identity  string    `json:"-"`
+	Kind      string    `json:"kind"`
+	KeyIndex  int       `json:"key_index"`
+	Evidence  string    `json:"-"`
+	Pending   string    `json:"-"`
+	Attempts  int       `json:"attempts"`
+	CreatedAt time.Time `gorm:"index" json:"created_at"`
 }

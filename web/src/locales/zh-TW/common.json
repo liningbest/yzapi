@@ -13,7 +13,9 @@
     "http": "請求失敗，無法確認",
     "error": "檢測中斷，請檢查帳號或映射後重試。",
     "recent": "近期驗證",
-    "declared": "上游宣告"
+    "declared": "上游宣告",
+    "cancelled": "檢測已取消，保留原驗證記錄",
+    "timeout": "檢測逾時，保留原驗證記錄"
   },
   "catalog": {
     "incomplete": "部分金鑰未宣告，自動模式不接受指定檔位",
@@ -148,7 +150,9 @@
     "attachmentHint": "附件單獨提問，不帶歷史，也不加入後續上下文。文件和影片上傳後會嘗試刪除。請勿傳送敏感資訊。",
     "cleanup": "無法確認上傳檔案已刪除，請用同一金鑰檢查 /v1/files。",
     "interrupted": "未收到完整回覆，請先核對呼叫紀錄。",
-    "stopped": "已停止，已消耗的用量仍可能計費。"
+    "stopped": "已停止，已消耗的用量仍可能計費。",
+    "local_history": "閘道文字續接",
+    "local_frames": "閘道影片抽幀"
   },
   "app": {
     "name": "YZ AI Gateway",
@@ -619,7 +623,9 @@
       "files": "中繼資料、下載和模型讀取均符合",
       "cache": "30 分鐘快取寫入並命中",
       "background": "背景任務輪詢完成，內容符合",
-      "compact": "壓縮後續接並複述隨機口令"
+      "compact": "壓縮後續接並複述隨機口令",
+      "image": "正確辨識隨機圖片的六格顏色",
+      "cache_read": "重複請求回報更高的快取命中量"
     },
     "reason": {
       "handshake": "WebSocket 握手未成功",
@@ -631,7 +637,9 @@
       "mismatch": "傳回內容不符",
       "noProof": "缺少能力生效的證據",
       "network": "連線中斷或請求逾時",
-      "timeout": "等待結果逾時"
+      "timeout": "等待結果逾時",
+      "toolLoop": "兩輪工具呼叫和結果回傳成功，無法證明持續推理時間",
+      "cancelled": "檢測已取消，保留原驗證記錄"
     }
   },
   "adminExt": {
@@ -742,6 +750,53 @@
     "priceLongMult": "長上下文輸入倍率",
     "priceFastMult": "Fast 檔倍率",
     "priceUltraMult": "Ultrafast 檔倍率",
-    "priceFlexMult": "Flex 檔倍率"
+    "priceFlexMult": "Flex 檔倍率",
+    "cap_local_history": "閘道文字續接",
+    "cap_local_frames": "閘道影片抽幀",
+    "cap_image": "圖片辨識",
+    "cap_cache_read": "快取讀取",
+    "cap_persistent_turns": "Persistent 兩輪工具"
+  },
+  "probe": {
+    "all": "預設檢測全部，也可選擇單項",
+    "history": "檢測紀錄 · 近 30 天，最多 200 筆",
+    "stale": "原連線已變更",
+    "retry": "重試清理",
+    "failed": "操作失敗，請重新整理並檢查連線和權限",
+    "cleaned": "已確認清理",
+    "target": "目標檔位",
+    "control": "無效檔位對照",
+    "matched": "回報與請求一致",
+    "mismatch": "回報檔位不同",
+    "missing": "未回報檔位",
+    "rejected": "對照值被明確拒絕",
+    "ignored": "無效值也能生成，可能忽略參數",
+    "generic": "對照請求失敗，未指明檔位",
+    "invalid": "對照回應無法驗證",
+    "unavailable": "本次無法繼續，請檢查服務或重新開始",
+    "manual": "與手動設定衝突，保留設定",
+    "conflict": "與自動設定衝突，待複測",
+    "paused": "自動能力暫緩使用",
+    "read": "快取命中增加",
+    "write": "已回報快取寫入量",
+    "notice": "新增隨機識圖、快取讀取和兩輪工具呼叫，僅記錄結果。同一金鑰在 15 分鐘內兩次明確不支援或缺少對應介面，自動能力會暫停 15 分鐘。驗證通過可提前恢復，手動設定保留。",
+    "optIn": "閘道相容功能預設關閉，需用戶端指定 X-YZ-Mode。抽幀要求模型支援圖片，只傳送最多 6 張靜幀。文字續接在目前執行個體記憶體保留 15 分鐘，歷史會重新傳送並計費。",
+    "decoder": "找不到 ffmpeg 或 ffprobe，無法抽幀",
+    "normal": "標準請求",
+    "frames": "請附加 H.264 或 HEVC 的 MP4，最長 120 秒、最大 12 MiB，仍受請求本文限制。只分析最多 6 張按時間排序的圖片，不含聲音，可能遺漏細節。",
+    "historyHint": "同步純文字，最多 16 輪。內容在本執行個體記憶體保留 15 分鐘，每輪重送歷史並計入用量。清空對話會嘗試刪除目前紀錄。",
+    "deleteWarning": "續接紀錄未確認刪除，15 分鐘後過期",
+    "auth": "請檢查金鑰與存取權限",
+    "endpoint": "檢查介面路徑、方法或資源可用性",
+    "limited": "請求受限，請稍後重試",
+    "service": "上游服務異常",
+    "turnLimit": "已完成第 16 輪。下一則訊息將開始新對話。",
+    "observations": "觀察結果（不啟用能力）",
+    "outputLimit": "達到檢測輸出上限（256 Token），無法確認檔位"
+  },
+  "providerLabel": {
+    "custom": "自訂 (OpenAI 相容)",
+    "custom-json": "自訂 (JSON 介面)",
+    "custom-anthropic": "自訂 (Anthropic 相容)"
   }
 }

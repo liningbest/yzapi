@@ -94,6 +94,8 @@ export default function Accounts() {
     placeholderData: keepPreviousData,
   });
   const providers = providersQ.data ?? [];
+  const providerLabel = (p: { key: string; name: string }) =>
+    ['custom', 'custom-json', 'custom-anthropic'].includes(p.key) ? t('common:providerLabel.' + p.key) : p.name;
   const providerOf = (key: string) => providers.find((p) => p.key === key);
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ['admin', 'accounts'] });
@@ -147,7 +149,7 @@ export default function Accounts() {
                 {a.name}
               </div>
               <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                {p?.name ?? a.provider}
+                {p ? providerLabel(p) : a.provider}
                 {at ? ` · ${at}` : ''}
               </Typography.Text>
             </div>
@@ -351,11 +353,11 @@ export default function Accounts() {
             onChange={(v: string | undefined) => setFilters({ provider: v })}
             options={providers.map((p) => ({
               value: p.key,
-              name: p.name,
+              name: providerLabel(p),
               label: (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <ProviderAvatar provider={p.key} size={16} />
-                  {p.name}
+                  {providerLabel(p)}
                 </span>
               ),
             }))}

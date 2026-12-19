@@ -45,6 +45,14 @@ export function Declarations({ entry, status }: { entry?: ReasoningInfo; status?
   return <>{rows.map((info, i) => <NativeCatalog key={info.protocol} info={info} status={i === 0 ? status : undefined} />)}</>;
 }
 
+export function Observations({ features }: { features?: string[] }) {
+  const { t } = useTranslation('common');
+  if (!features?.length) return null;
+  return <div style={{ fontSize: 12, overflowWrap: 'anywhere', color: 'var(--yz-text-secondary)' }}>
+    {t('probe.observations')} · {features.map(f => t('adminExt.cap_' + f)).join(' / ')}
+  </div>;
+}
+
 export function VerifiedEfforts({ levels, features }: { levels?: Record<string, string[]>; features?: string[] }) {
   const { t } = useTranslation('common');
   const values = Object.entries(levels ?? {}).map(([p, ls]) => protocolNames[p] + ' · ' + ls.join(' / '));

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ func (s *Server) testEffort(c *gin.Context) {
 	defer cancel()
 	probe := capabilityProbe{s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: keys[in.KeyIndex], name: actual}
 	r := probe.checkEffort(in.Protocol, in.Level)
+	s.saveProbe(a, m, "effort/"+in.Protocol+"/"+in.Level, in.KeyIndex, r, nil)
 	in.Revision = rev
 	if _, _, _, err = in.loadProtocol(s.db, id, false, in.Protocol); err != nil {
 		capabilityError(c, err)
@@ -122,6 +124,10 @@ func (p *capabilityProbe) effortCall(proto, level, challenge string) (int, strin
 	return resp.StatusCode, param, raw
 }
 
+// Only the complete enum message identifies the rejected parameter without
+// echoing the candidate. Generic validation errors are not enough.
+var effortEnum = regexp.MustCompile(`^output_config\.effort: Input should be '[a-z]+'(, '[a-z]+')* or '[a-z]+'$`)
+
 func effortRejected(status int, raw []byte, param, value string) bool {
 	if status != 400 && status != 422 {
 		return false
@@ -142,6 +148,9 @@ func effortRejected(status int, raw []byte, param, value string) bool {
 	refers := func(msg string) bool {
 		msg = strings.ToLower(msg)
 		return strings.Contains(msg, "'"+value+"'") || strings.Contains(msg, "\""+value+"\"") || strings.Contains(msg, "`"+value+"`")
+	}
+	if param == "output_config.effort" && e.Type == "invalid_request_error" && (e.Param == "" || e.Param == param) && effortEnum.MatchString(e.Message) {
+		return !refers(e.Message)
 	}
 	if strings.EqualFold(e.Param, param) && refers(e.Message) {
 		switch strings.Trim(string(e.Code), `"`) {
@@ -245,11 +254,13 @@ func effortReply(raw []byte, proto, challenge string) (string, bool) {
 	return strings.ToLower(reported), strings.TrimSpace(text) == challenge
 }
 
-func (p *capabilityProbe) checkEffort(proto, level string) capabilityResult {
+func (p *capabilityProbe) checkEffort(proto, level string) (result capabilityResult) {
 	nonce := make([]byte, 8)
 	rand.Read(nonce)
 	token := hex.EncodeToString(nonce)
 	code, param, raw := p.effortCall(proto, level, token)
+	defer func() { result.Steps = p.steps; p.checkCancellation(&result) }()
+	p.steps = append(p.steps, probeStep{"target", code})
 	if code != 200 {
 		if effortRejected(code, raw, param, level) {
 			return capabilityResult{Status: "unsupported", Reason: "rejected", HTTP: code}
@@ -258,8 +269,19 @@ func (p *capabilityProbe) checkEffort(proto, level string) capabilityResult {
 	}
 	reported, ok := effortReply(raw, proto, token)
 	if !ok {
-		return unconfirmed("invalid")
+		result = unconfirmed("invalid")
+		result.OutputLimit = effortTruncated(raw, proto)
+		return result
 	}
+	defer func() {
+		if reported == level {
+			result.Reported = "matched"
+		} else if reported != "" {
+			result.Reported = "mismatch"
+		} else {
+			result.Reported = "missing"
+		}
+	}()
 	if reported != "" && reported != level {
 		return unconfirmed("mismatch")
 	}
@@ -267,11 +289,54 @@ func (p *capabilityProbe) checkEffort(proto, level string) capabilityResult {
 	// pass. Require a specific rejection on the same wire path and key.
 	control := "probe_" + token
 	negative, _, denial := p.effortCall(proto, control, token)
+	p.steps = append(p.steps, probeStep{"control", negative})
+	outcome := "rejected"
+	defer func() { result.Control = outcome }()
 	if !effortRejected(negative, denial, param, control) {
+		switch {
+		case negative >= 200 && negative < 300:
+			_, correct := effortReply(denial, proto, token)
+			if correct {
+				outcome = "ignored"
+			} else {
+				outcome = "invalid"
+			}
+		case negative == 400 || negative == 422:
+			outcome = "generic"
+		default:
+			outcome = "unavailable"
+		}
 		return unconfirmed("control")
 	}
 	if reported == "" {
 		return capabilityResult{Status: "accepted", Reason: "accepted"}
 	}
 	return verified()
+}
+
+func effortTruncated(raw []byte, proto string) bool {
+	var r struct {
+		Error   any
+		Status  string
+		Details struct{ Reason string } `json:"incomplete_details"`
+		Stop    string                  `json:"stop_reason"`
+		Choices []struct {
+			Finish string `json:"finish_reason"`
+		}
+		Candidates []struct{ FinishReason string }
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Error != nil {
+		return false
+	}
+	switch proto {
+	case model.ProtoOpenAIResponses:
+		return r.Status == "incomplete" && r.Details.Reason == "max_output_tokens"
+	case model.ProtoOpenAIChat:
+		return len(r.Choices) == 1 && r.Choices[0].Finish == "length"
+	case model.ProtoAnthropicMessages:
+		return r.Stop == "max_tokens"
+	case model.ProtoGemini:
+		return len(r.Candidates) == 1 && r.Candidates[0].FinishReason == "MAX_TOKENS"
+	}
+	return false
 }

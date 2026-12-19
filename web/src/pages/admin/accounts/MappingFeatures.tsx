@@ -7,6 +7,8 @@ export const featureOptions = [
   'storage', 'files', 'cache', 'background', 'codex_persistent',
 ];
 
+const mappingOptions = [...featureOptions, 'local_history', 'local_frames'];
+
 // These presets mirror defaultResponseFeature. New options stay opt-in.
 function defaults(mode?: string) {
   if (mode === 'custom') return [];
@@ -20,6 +22,7 @@ export function inheritsFeatures(value?: string[]) {
 }
 
 export interface FeatureSettings {
+  paused?: string[];
   discovered?: ReasoningInfo;
   mode?: string;
   inherited?: string[];
@@ -36,7 +39,7 @@ export function resolveFeatures({ mode, inherited, value, discovered }: FeatureS
     ? discovered?.persistent : discovered?.responses_features?.includes(f));
   const automatic = account || full ? [] : declared.filter(f =>
     !value?.includes('+' + f) && !value?.includes('-' + f));
-  const selected = featureOptions.filter(f => {
+  const selected = mappingOptions.filter(f => {
     if (full) return value?.includes(f) || (f === 'server_video' && value?.includes('cpa_video'));
     if (value?.includes('-' + f)) return false;
     return value?.includes('+' + f) || automatic.includes(f) || preset.includes(f);
@@ -45,11 +48,12 @@ export function resolveFeatures({ mode, inherited, value, discovered }: FeatureS
 }
 
 interface Props extends FeatureSettings {
+  decoder?: boolean;
   expired?: boolean;
   onChange?: (features: string[]) => void;
 }
 
-export default function MappingFeatures({ onChange, expired, discovered, ...rest }: Props) {
+export default function MappingFeatures({ paused, decoder, onChange, expired, discovered, ...rest }: Props) {
   const { t } = useTranslation('common');
   const { value, mode, inherited } = rest;
   const legacy = !mode || mode === 'legacy';
@@ -66,9 +70,11 @@ export default function MappingFeatures({ onChange, expired, discovered, ...rest
   };
   return (
     <details style={{ fontSize: 12, lineHeight: 1.65, overflowWrap: 'anywhere' }}>
-      <summary style={{ cursor: 'pointer', color: value?.length ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
+      <summary style={{ overflowWrap: 'anywhere', cursor: 'pointer', color: value?.length ? 'var(--yz-text)' : 'var(--yz-text-secondary)' }}>
         {t('adminExt.features')} · {t(source)}
-        {!!automatic.length && ' · ' + t('reason.automatic') + ' ' + automatic.map(label).join(' / ')}
+        {automatic.some(f => !paused?.includes(f)) && ' · ' + t('reason.automatic') + ' ' + automatic.filter(f => !paused?.includes(f)).map(label).join(' / ')}
+        {!!paused?.length && <Tag style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }} color="orange">{t('probe.paused')} · {paused.map(label).join(' / ')}</Tag>}
+        {!full && selected.filter(f => f.startsWith('local_')).map(f => <Tag key={f} style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}>{label(f)}</Tag>)}
         {full && ' · ' + summary}
       </summary>
       <div style={{ padding: '6px 0', display: 'grid', gap: 6 }}>
@@ -77,13 +83,13 @@ export default function MappingFeatures({ onChange, expired, discovered, ...rest
         </Checkbox>}
         {full && onChange ? <>
           <Checkbox.Group value={selected} style={{ display: 'flex', gap: '4px 10px' }}
-            options={featureOptions.map(f => ({ value: f, label: label(f) }))}
+            options={mappingOptions.map(f => ({ value: f, label: label(f) }))}
             onChange={next => onChange(['basic', ...next])} />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.full')}</Typography.Text>
         </> : !full && onChange ? <>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('reason.autoHint')}</Typography.Text>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 268px), 1fr))', gap: '6px 18px' }}>
-            {featureOptions.map(f => {
+            {mappingOptions.map(f => {
               const sign = value?.includes('+' + f) ? '+' : value?.includes('-' + f) ? '-' : '';
               const fallback = (legacy || !inherited?.length) && declared.includes(f) ? t('reason.automatic')
                 : t('reason.auto') + ' · ' + t(!preset.includes(f) ? 'reason.defaultOff' :
@@ -101,6 +107,8 @@ export default function MappingFeatures({ onChange, expired, discovered, ...rest
           </div>
         </> : <span>{summary}</span>}
         {!!reported.length && <div><Tag color={expired ? 'orange' : 'blue'}>{t(expired ? 'catalog.expired' : 'reason.reported')}</Tag>{reported.map(label).join(' · ')}</div>}
+        {onChange && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('probe.optIn')}</Typography.Text>}
+        {decoder === false && selected.includes('local_frames') && <Tag color="orange" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}>{t('probe.decoder')}</Tag>}
         {(onChange || selected.includes('server_video')) && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('adminExt.serverVideoHint')}</Typography.Text>}
       </div>
     </details>

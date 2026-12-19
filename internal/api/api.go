@@ -175,6 +175,8 @@ func (s *Server) Register(r *gin.Engine) {
 		acc.POST("/:id/reset-health", s.resetAccountHealth)
 		acc.GET("/:id/errors", s.accountErrors)
 		acc.POST("/:id/test-model", s.testAccountModel)
+		acc.GET("/:id/probe-history", s.probeHistory)
+		acc.POST("/:id/probe-history/:probe/retry", s.requireWriteAdmin(), s.retryCleanup)
 		acc.POST("/:id/test-capability", s.testCapability)
 		acc.POST("/:id/test-effort", s.testEffort)
 		acc.PATCH("/:id/mapping-capabilities", s.applyCapabilities)

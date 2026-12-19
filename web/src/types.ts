@@ -215,6 +215,9 @@ export interface Account {
   catalog_status?: CatalogStatus;
   discovered_reasoning?: Record<string, ReasoningInfo>;
   verified_efforts?: Record<string, Record<string, string[]>>;
+  paused_features?: Record<string, string[]>;
+  frames_available?: boolean;
+  observed_features?: Record<string, string[]>;
   verified_features?: Record<string, string[]>;
   id: number;
   name: string;
@@ -983,6 +986,7 @@ export interface PriceImportChange {
 export interface ConfigRestoreResult {
   restored: number;
   missing_keys?: string[];
+  legacy_key_pools?: string[];
   price_rows_skipped?: string[];
   price_rows_merged?: number;
 }
@@ -1161,6 +1165,8 @@ export interface BalanceEntry {
 }
 
 export interface ModelProfile extends ReasoningInfo {
+  observed?: string[];
+  paused?: string[];
   manual_levels?: boolean;
   mixed_levels?: boolean;
   manual_features?: string[];

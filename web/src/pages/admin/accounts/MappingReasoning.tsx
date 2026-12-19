@@ -28,6 +28,7 @@ export default function MappingReasoning({ value, onChange, discovered, response
   const reported = !!discovered?.persistent;
   const expired = status?.state === 'expired';
   const state = responses && resolveFeatures({ ...responses, discovered: expired ? undefined : discovered });
+  const paused = responses?.paused?.includes('codex_persistent') && state?.automatic.includes('codex_persistent');
   const enabled = state?.selected.includes('codex_persistent');
   const automatic = state?.automatic.includes('codex_persistent');
   // A preset alone permits forwarding but does not advertise Persistent in the catalog.
@@ -39,7 +40,8 @@ export default function MappingReasoning({ value, onChange, discovered, response
         {t('portal.effort')} · {t(manual ? 'reason.manual' : 'reason.auto')}{display && ' · ' + display}
         {responses && (reported || enabled) && <>
           {' · Persistent'}
-          {automatic && ` (${t('reason.automatic')})`}
+          {paused && ' · ' + t('probe.paused')}
+          {!paused && automatic && ` (${t('reason.automatic')})`}
           {!enabled && ` (${t('reason.mappingOff')})`}
           {!reported && ` (${t('reason.unreported')})`}
         </>}
@@ -65,7 +67,7 @@ export default function MappingReasoning({ value, onChange, discovered, response
             {reported
               ? <Tag style={{ margin: 0 }} color={expired ? 'orange' : 'blue'}>{t(expired ? 'catalog.expired' : 'reason.reported')}</Tag>
               : <Tag style={{ margin: 0 }}>{t('reason.unreported')}</Tag>}
-            <Tag style={{ margin: 0 }} color={enabled ? 'green' : undefined}>{t(automatic ? 'reason.automatic' : enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
+            <Tag style={{ margin: 0 }} color={paused ? 'orange' : enabled ? 'green' : undefined}>{t(paused ? 'probe.paused' : automatic ? 'reason.automatic' : enabled ? 'reason.mappingOn' : 'reason.mappingOff')}</Tag>
           </Space>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {presetOnly && t('reason.presetOnly') + ' '}{t('reason.persistent')}

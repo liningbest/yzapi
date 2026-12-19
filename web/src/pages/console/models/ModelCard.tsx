@@ -1,4 +1,4 @@
-import { NativeCatalog, VerifiedEfforts } from '@/components/ModelCatalog';
+import { NativeCatalog, Observations, VerifiedEfforts } from '@/components/ModelCatalog';
 import { Card, Space, Tag, Tooltip, Typography } from 'antd';
 import { ApiOutlined, AppstoreOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -134,7 +134,9 @@ export default function ModelCard({ model }: Props) {
             )}
           </Space>
         )}
+        <Observations features={p.observed} />
         <Space size={[4, 4]} wrap>
+          {p.paused?.map(f => <Tag key={f} color="orange" style={{ maxWidth: '100%', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>{t('common:probe.paused')} · {t('common:adminExt.cap_' + f)}</Tag>)}
           {p.features.filter(f => f !== 'codex_persistent').map(f => <Tag key={f} color={p.verified.includes(f) ? 'green' : 'blue'} style={{ margin: 0, whiteSpace: 'normal' }}>
             {p.verified.includes(f) && '✓ '}{t('common:adminExt.cap_' + f)}{p.automatic?.includes(f) ? ' · ' + t('common:reason.auto') : p.manual_features?.includes(f) && ' · ' + t('common:reason.manual')}
           </Tag>)}

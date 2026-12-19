@@ -445,17 +445,13 @@ func usageFromJSON(proto string, raw []byte) (u convert.Usage, ok bool) {
 		return u, u.TotalTokens > 0
 	case model.ProtoOpenAIResponses:
 		var r struct {
-			ServiceTier string `json:"service_tier"`
-			Usage       *struct {
-				InputTokens        int                          `json:"input_tokens"`
-				OutputTokens       int                          `json:"output_tokens"`
-				TotalTokens        int                          `json:"total_tokens"`
-				InputTokensDetails convert.ResponseInputDetails `json:"input_tokens_details"`
-			} `json:"usage"`
+			ServiceTier string                 `json:"service_tier"`
+			Usage       *convert.ResponseUsage `json:"usage"`
 		}
 		if json.Unmarshal(raw, &r) != nil || r.Usage == nil {
 			return u, false
 		}
+		u.Partial = r.Usage.Partial
 		u.PromptTokens, u.CompletionTokens, u.TotalTokens = r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.TotalTokens
 		u.ServiceTier = r.ServiceTier
 		r.Usage.InputTokensDetails.ApplyWrites(&u)
@@ -558,6 +554,9 @@ func usageFromJSON(proto string, raw []byte) (u convert.Usage, ok bool) {
 			return u, false
 		}
 		u = *r.Usage
+		if proto != model.ProtoOpenAIChat {
+			u.Partial = false
+		}
 		u.ServiceTier = r.ServiceTier
 		if u.TotalTokens == 0 {
 			u.TotalTokens = u.PromptTokens + u.CompletionTokens
@@ -726,13 +725,8 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 			if done || strings.Contains(data, `"usage"`) || strings.Contains(data, `"service_tier"`) {
 				var e struct {
 					Response *struct {
-						ServiceTier string `json:"service_tier"`
-						Usage       *struct {
-							InputTokens        int                          `json:"input_tokens"`
-							OutputTokens       int                          `json:"output_tokens"`
-							TotalTokens        int                          `json:"total_tokens"`
-							InputTokensDetails convert.ResponseInputDetails `json:"input_tokens_details"`
-						} `json:"usage"`
+						ServiceTier string                 `json:"service_tier"`
+						Usage       *convert.ResponseUsage `json:"usage"`
 					} `json:"response"`
 				}
 				if json.Unmarshal([]byte(data), &e) == nil && e.Response != nil {
@@ -740,6 +734,7 @@ func passthroughStream(r io.Reader, w io.Writer, flush func(), proto string, dro
 						usage.ServiceTier = e.Response.ServiceTier
 					}
 					if e.Response.Usage != nil {
+						usage.Partial = e.Response.Usage.Partial
 						usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens = e.Response.Usage.InputTokens, e.Response.Usage.OutputTokens, e.Response.Usage.TotalTokens
 						e.Response.Usage.InputTokensDetails.ApplyWrites(&usage)
 						if e.Response.Usage.InputTokensDetails.CachedTokens > 0 {

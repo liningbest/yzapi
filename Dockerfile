@@ -20,7 +20,7 @@ RUN go build -ldflags="-s -w -X main.version=${VERSION}" -o /out/yzapi ./cmd/yza
 
 # ---------- runtime ----------
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata curl && adduser -D -u 10001 yzapi
+RUN apk add --no-cache ca-certificates tzdata curl ffmpeg && adduser -D -u 10001 yzapi
 ENV YZAPI_DATA_DIR=/opt/yzapi YZAPI_LISTEN=0.0.0.0:8080 TZ=Asia/Shanghai
 COPY --from=build /out/yzapi /usr/local/bin/yzapi
 RUN mkdir -p /opt/yzapi && chown -R yzapi:yzapi /opt/yzapi

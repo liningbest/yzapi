@@ -204,8 +204,8 @@ func CORS(next http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", "*")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-api-key, api-key, x-goog-api-key, anthropic-version, anthropic-beta, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, X-YZ-Model, X-Requested-With")
-			h.Set("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-Token-Count-Estimated")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-api-key, api-key, x-goog-api-key, anthropic-version, anthropic-beta, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, X-YZ-Model, X-YZ-Mode, X-Requested-With")
+			h.Set("Access-Control-Expose-Headers", "X-Request-Id, Retry-After, X-Token-Count-Estimated, X-YZ-Continuation, X-YZ-Sampled-Frames")
 			h.Set("Access-Control-Max-Age", "600")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

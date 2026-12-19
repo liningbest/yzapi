@@ -2,7 +2,7 @@
   "effortCheck": {
     "title": "Test reasoning levels",
     "run": "Start checks",
-    "cost": "Testing {{count}} key(s) sends up to {{total}} real requests. Upstream charges may apply.",
+    "cost": "Keys tested {{count}} · Up to {{total}} real requests · Upstream charges may apply",
     "hint": "Each level uses a random reply and an invalid control. All keys must pass. Results last one hour and leave mappings unchanged. Without a reported level, the check can only confirm parameter acceptance. Verification does not measure internal reasoning.",
     "verified": "Parameter verified",
     "accepted": "Parameter accepted, actual level unknown",
@@ -13,7 +13,9 @@
     "http": "Request failed, inconclusive",
     "error": "Checks interrupted. Review the account and mapping before retrying.",
     "recent": "Recently verified",
-    "declared": "Declared"
+    "declared": "Declared",
+    "cancelled": "Check cancelled. Existing verification retained.",
+    "timeout": "Check timed out. Existing verification retained."
   },
   "catalog": {
     "incomplete": "Some keys lack declarations. Explicit levels are unavailable in automatic mode.",
@@ -148,7 +150,9 @@
     "attachmentHint": "Attachments use a separate turn with no chat history. Uploaded documents and videos are deleted on a best-effort basis. Avoid sensitive data.",
     "cleanup": "Deletion unconfirmed. Check /v1/files using the same key.",
     "interrupted": "Incomplete response. Check call logs before retrying.",
-    "stopped": "Stopped. Usage may still be billed."
+    "stopped": "Stopped. Usage may still be billed.",
+    "local_history": "Gateway text history",
+    "local_frames": "Gateway video frames"
   },
   "app": {
     "name": "YZ AI Gateway",
@@ -581,7 +585,7 @@
   "capCheck": {
     "list": "List verified feature",
     "title": "Check and configure",
-    "cost": "{{total}} checks across {{count}} keys may incur charges",
+    "cost": "Keys tested {{count}} · Checks {{total}} · Upstream charges may apply",
     "scope": "Checks run sequentially. Some require multiple requests. They send synthetic media and random text, upload files, store responses, create background tasks and attempt cleanup. Stopping cannot reverse charges.",
     "partial": "Partial override",
     "patchHint": "Only selected changes are saved. Other capabilities stay inherited. Compatibility mode preserves protocol conversion and the Codex model list.",
@@ -619,7 +623,9 @@
       "files": "Metadata, download and model read matched",
       "cache": "30-minute write and subsequent hit",
       "background": "Polled task completed with expected output",
-      "compact": "Random code recovered after compaction"
+      "compact": "Random code recovered after compaction",
+      "image": "Read six random colors correctly",
+      "cache_read": "More cached tokens on repeat"
     },
     "reason": {
       "handshake": "WebSocket upgrade failed",
@@ -631,7 +637,9 @@
       "mismatch": "Output did not match",
       "noProof": "Required evidence missing",
       "network": "Connection failed or timed out",
-      "timeout": "Timed out waiting for result"
+      "timeout": "Timed out waiting for result",
+      "toolLoop": "Two tool turns worked. Reasoning duration remains unknown.",
+      "cancelled": "Check cancelled. Existing verification retained."
     }
   },
   "adminExt": {
@@ -742,6 +750,53 @@
     "priceLongMult": "Long context input multiplier",
     "priceFastMult": "Fast Tier Multiplier",
     "priceUltraMult": "Ultrafast Tier Multiplier",
-    "priceFlexMult": "Flex Tier Multiplier"
+    "priceFlexMult": "Flex Tier Multiplier",
+    "cap_local_history": "Gateway text history",
+    "cap_local_frames": "Gateway video frames",
+    "cap_image": "Image recognition",
+    "cap_cache_read": "Cache reads",
+    "cap_persistent_turns": "Persistent tool loop"
+  },
+  "probe": {
+    "all": "All checks by default, or select one",
+    "history": "Checks · last 30 days, up to 200",
+    "stale": "Connection changed",
+    "retry": "Retry cleanup",
+    "failed": "Refresh and check connection and permissions",
+    "cleaned": "Cleanup confirmed",
+    "target": "Target",
+    "control": "Invalid control",
+    "matched": "Reported level matched",
+    "mismatch": "Different level reported",
+    "missing": "Level missing",
+    "rejected": "Control explicitly rejected",
+    "ignored": "Invalid value also worked, parameter may be ignored",
+    "generic": "Unrelated or ambiguous rejection",
+    "invalid": "Invalid control response",
+    "unavailable": "Unable to continue. Check service or start over.",
+    "manual": "Manual setting preserved",
+    "conflict": "Conflict with automatic setting, retest needed",
+    "paused": "Automatic feature paused",
+    "read": "Cache hits increased",
+    "write": "Write tokens reported",
+    "notice": "Image, cache read and two-turn tool checks are observational. Two clear refusals or missing endpoints on one key within 15 minutes pause the automatic feature for 15 minutes or until verified. Manual settings stay unchanged.",
+    "optIn": "Gateway options require X-YZ-Mode and default to off. Frame sampling sends up to six stills to a vision model. Text turns stay in instance memory for 15 minutes and are resent and billed on continuation.",
+    "decoder": "Install ffmpeg and ffprobe to sample frames",
+    "normal": "Standard request",
+    "frames": "Attach a 120s, 12 MiB or smaller H.264/HEVC MP4 within request limits. Up to six still images are analyzed in order. Audio and brief details may be missed.",
+    "historyHint": "Up to 16 synchronous text turns. History stays in instance memory for 15 minutes and is resent and billed each turn. Clearing attempts to delete the current record.",
+    "deleteWarning": "Deletion unconfirmed. The record expires after 15 minutes.",
+    "auth": "Check credentials and permissions",
+    "endpoint": "Check path, method and resource availability",
+    "limited": "Rate limited, try again later",
+    "service": "Upstream service error",
+    "turnLimit": "Turn 16 completed. Your next message starts a new conversation.",
+    "observations": "Observations (no capabilities enabled)",
+    "outputLimit": "Probe reached the 256-token output limit. Level unconfirmed."
+  },
+  "providerLabel": {
+    "custom": "Custom (OpenAI compatible)",
+    "custom-json": "Custom (JSON API)",
+    "custom-anthropic": "Custom (Anthropic compatible)"
   }
 }

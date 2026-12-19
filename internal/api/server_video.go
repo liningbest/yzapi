@@ -47,6 +47,7 @@ func (p *capabilityProbe) upload(name, mime string, data []byte) (string, capabi
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	req.Header.Set("x-api-key", p.key)
 	req.Header.Set("Content-Type", form.FormDataContentType())
+	p.stage = "POST /files"
 	raw, r := p.read(p.s.gw.HTTPClientForProxy(strings.TrimSpace(p.proxy)).Do(req))
 	if r.Status != "" {
 		return "", r
@@ -73,6 +74,7 @@ func (p *capabilityProbe) files() capabilityResult {
 	if meta.ID != id {
 		return unconfirmed("mismatch")
 	}
+	p.stage = "GET /files/:id/content"
 	data, r := p.read(p.s.upstreamRequest(p.ctx, "GET", p.base+path+"/content", p.key, model.ProtoOpenAIResponses, p.proxy, nil))
 	// Some providers allow model access but prohibit downloading user_data.
 	// Never treat generic permission, network or content errors as that policy.
@@ -109,6 +111,7 @@ func (p *capabilityProbe) serverVideo() capabilityResult {
 		"tools": []any{map[string]string{"type": "video_read", "execution": "server"}},
 		"input": probeInput(map[string]string{"type": "input_video_reference", "execution": "server", "file_id": id}, "Use video_read to inspect seconds 0 to 6 at 2 fps. Reply with exactly the three English color names in chronological order, separated by commas."),
 	}
+	p.stage = "POST /responses"
 	raw, r := p.read(p.s.upstreamRequest(p.ctx, "POST", p.base+"/responses", p.key, model.ProtoOpenAIResponses, p.proxy, body))
 	if r.Status != "" {
 		return r
@@ -130,6 +133,7 @@ func (p *capabilityProbe) serverVideo() capabilityResult {
 func (s *Server) probeServerVideo(ctx context.Context, a *model.Account, key, name string) (bool, string) {
 	p := capabilityProbe{s: s, ctx: ctx, base: strings.TrimRight(a.BaseURL, "/"), proxy: a.ProxyURL, key: key, name: name, kind: gateway.ServerVideoFeature}
 	r := p.run()
+	s.saveQuickProbe(a, &p, r)
 	ok := r.Status == "verified"
 	msg := "Server video_read · blue, yellow, magenta"
 	if !ok {

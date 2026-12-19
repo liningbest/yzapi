@@ -31,7 +31,7 @@ func CanonicalResponseFeature(f string) string {
 
 func ValidResponseFeature(f string) bool {
 	switch CanonicalResponseFeature(f) {
-	case "basic", "websocket", "compact", "audio", "video", "files", "background", "storage", "cache", "codex_persistent", ServerVideoFeature:
+	case "local_history", "local_frames", "basic", "websocket", "compact", "audio", "video", "files", "background", "storage", "cache", "codex_persistent", ServerVideoFeature:
 		return true
 	}
 	return false
@@ -69,14 +69,18 @@ func (u *Upstream) ResponseCatalog(name string) Reasoning {
 
 func (u *Upstream) feature(name, f string) bool {
 	// Preset and manual grants do not require a catalog lookup on the hot path.
-	if EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f) {
+	if !u.paused(name, f) && EffectiveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f) {
 		return true
 	}
 	return u.ResponseFeature(name, f).Enabled
 }
 
 func (u *Upstream) ResponseFeature(name, f string) FeatureState {
-	return ResolveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f, u.ResponseCatalog(name))
+	state := ResolveResponseFeature(u.ResponsesMode, u.ResponsesFeatures, u.MappingFeatures[name], f, u.ResponseCatalog(name))
+	if state.Listed && u.paused(name, f) {
+		return FeatureState{}
+	}
+	return state
 }
 
 // Signed entries patch inherited features. Unsigned lists (including "basic")
@@ -108,7 +112,7 @@ func ResolveResponseFeature(mode string, account, features []string, f string, c
 			}
 		}
 		if mode == "" || len(account) == 0 {
-			if f == "codex_persistent" && catalog.Persistent || slices.Contains(catalog.Features, f) {
+			if !LocalFeature(f) && (f == "codex_persistent" && catalog.Persistent || slices.Contains(catalog.Features, f)) {
 				return FeatureState{Enabled: true, Listed: true, Automatic: true}
 			}
 			on := defaultResponseFeature(mode, f)
@@ -121,7 +125,10 @@ func ResolveResponseFeature(mode string, account, features []string, f string, c
 }
 
 func (u *Upstream) supportsRequest(r *request, proto, name string) bool {
-	if r.ws != nil && (!u.feature(name, "websocket") || r.ws.pin != nil && r.ws.baseURL != u.BaseURL) {
+	if r.localMode != "" && (proto != model.ProtoOpenAIResponses || !u.localEnabled(name, r.localMode) || r.localParent != nil && (name != r.localParent.mapping || u.ProbeIdentity != r.localParent.identity || u.mapModel(name) != r.localParent.actual)) {
+		return false
+	}
+	if r.ws != nil && ((!u.feature(name, "websocket") && !(u.paused(name, "websocket") && u.canBridge(r, name))) || r.ws.pin != nil && r.ws.baseURL != u.BaseURL) {
 		return false
 	}
 	if r.codexPersistent && !u.feature(name, "codex_persistent") {
@@ -149,7 +156,7 @@ func (u *Upstream) supportsRequest(r *request, proto, name string) bool {
 		return false
 	}
 	legacy := u.legacyPassthrough(name)
-	if legacy && len(u.MappingFeatures[name]) == 0 {
+	if legacy && len(u.MappingFeatures[name]) == 0 && !u.hasCorrections() {
 		return true
 	}
 	if !legacy && proto != model.ProtoOpenAIResponses && (r.scan.audio || r.scan.video || r.scan.explicitStore || r.scan.cacheOptions.valid()) {
@@ -229,10 +236,13 @@ func codexRows(snap *Snapshot, grp *GroupView, p *Principal, version string) []m
 			}
 			// Mappings are priority ordered. Prefer the first usable Persistent
 			// account, otherwise keep the first eligible mapping.
-			if selected == nil || eligible {
+			// A paused transport may have a native standby. Keep other
+			// capabilities tied to the same mapping and respect Persistent.
+			preferPersistent := eligible && selected != nil && !selected.ResponseFeature(m.Name, "codex_persistent").Listed
+			if selected == nil || preferPersistent || selected.paused(m.Name, "websocket") && up.ResponseFeature(m.Name, "websocket").Listed && (!canPersist || eligible || !selected.ResponseFeature(m.Name, "codex_persistent").Listed) {
 				selected = up
 			}
-			if !canPersist || eligible {
+			if (!canPersist || eligible) && !selected.paused(m.Name, "websocket") {
 				break
 			}
 		}

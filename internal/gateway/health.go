@@ -230,6 +230,15 @@ func (h *healthTracker) failKeyFor(id uint, keyHash string, d time.Duration, sta
 	h.mu.Unlock()
 }
 
+// An incompatible WS upgrade provides no evidence about key health.
+func (h *healthTracker) abortProbeKey(id uint, keyHash string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.keys[keyCooldownKey{accountID: id, keyHash: keyHash}]; s != nil {
+		s.probing = false
+	}
+}
+
 func (h *healthTracker) okKey(id uint, keyHash string) {
 	h.mu.Lock()
 	delete(h.keys, keyCooldownKey{accountID: id, keyHash: keyHash})

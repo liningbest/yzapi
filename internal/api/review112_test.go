@@ -124,7 +124,7 @@ func TestR112RestoreRejectsCorruptSnapshot(t *testing.T) {
 	}
 	var snap model.ConfigSnapshot
 	s.db.Order("id desc").First(&snap)
-	tampered := strings.Replace(string(snap.Data), `"version":2`, `"version":3`, 1)
+	tampered := strings.Replace(string(snap.Data), `"version":3`, `"version":4`, 1)
 	if tampered == string(snap.Data) {
 		t.Fatal("setup: version marker not found")
 	}

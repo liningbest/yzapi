@@ -105,13 +105,16 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 		}
 		return nil
 	}
+	if req.ws != nil && req.ws.bridge && s.hasPrevRespID && req.ws.lastID == s.previousID && req.ws.unstored {
+		return newErr(400, "previous_response_not_found", "Resend full input for a stateless HTTP fallback")
+	}
 	if s.hasPrevRespID && !(req.ws != nil && req.ws.lastID != "" && s.previousID == req.ws.lastID) {
 		if e := g.pinResource(req, responsesPath, s.previousID); e != nil {
 			return e
 		}
 	}
 	// Keep stateless conversion available outside the protected model list.
-	req.nativeOnly = req.ws != nil || req.bound != nil || req.endpointPath != "" || s.background
+	req.nativeOnly = req.localMode != "" || req.ws != nil || req.bound != nil || req.endpointPath != "" || s.background
 	var tools []struct {
 		Type      string          `json:"type"`
 		Execution json.RawMessage `json:"execution"`
@@ -161,6 +164,9 @@ func (g *Gateway) prepareNative(req *request) *GatewayError {
 			if persistent != nil {
 				req.log.RequestedEffort = "persistent"
 			}
+		}
+		if req.localMode != "" && (codexEffort(req.requestedEffort) || persistent != nil) {
+			return newErr(400, "invalid_local_mode", "Persistent requires a native request")
 		}
 		if codexEffort(req.requestedEffort) {
 			if !req.group.AllowCodexPersistent {
@@ -475,6 +481,10 @@ func (g *Gateway) HandleResource(w http.ResponseWriter, r *http.Request) {
 	req := g.newRequest(w, r, model.ProtoOpenAIResponses)
 	defer g.releaseBudget(req)
 	req.endpointPath = ep
+	if ep == responsesPath && strings.HasPrefix(parts[1], localPrefix) {
+		g.deleteContinuation(req, parts[1], sub)
+		return
+	}
 	if ep == filesPath {
 		req.markFileRequest()
 		if strings.HasPrefix(parts[1], imagePrefix) {
