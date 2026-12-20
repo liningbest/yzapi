@@ -43,6 +43,7 @@ const (
 )
 
 type Store struct {
+	sqlite  *SQLiteWriter
 	db      *gorm.DB
 	retDays func() int
 
@@ -90,6 +91,9 @@ func New(db *gorm.DB, dataDir string, retentionDays func() int, opts ...Option) 
 		ckptPath: filepath.Join(dir, checkpointFile), sharedState: db.Dialector.Name() == "sqlite",
 		notify: make(chan struct{}, 1), stop: make(chan struct{}),
 		syncEach: os.Getenv("YZAPI_JOURNAL_FSYNC") == "always"}
+	if s.sharedState {
+		s.sqlite = newSQLiteWriter()
+	}
 	for _, o := range opts {
 		o(s)
 	}
@@ -432,6 +436,11 @@ func (s *Store) writer() {
 	for {
 		select {
 		case <-s.notify:
+			// The journal is already durable under the configured policy.
+			// Coalesce wakeups, never writes or fsyncs, during stored turns.
+			if s.sqlite.Interactive() {
+				time.Sleep(5 * time.Millisecond)
+			}
 		case <-poll.C:
 		case <-s.stop:
 			for i := 0; i < 3; i++ {
@@ -494,7 +503,11 @@ func (s *Store) fsync() {
 func (s *Store) drain() (int, error) {
 	total := 0
 	for {
-		batch, next, err := s.readBatch()
+		limit := batchMax
+		if s.sqlite.Interactive() {
+			limit = 24
+		}
+		batch, next, err := s.readBatch(limit)
 		if err != nil {
 			return total, err
 		}
@@ -502,8 +515,8 @@ func (s *Store) drain() (int, error) {
 		// succeeds, so a database failure keeps them for the next attempt.
 		s.mu.Lock()
 		took := 0
-		if len(batch) < batchMax && len(s.overflow) > 0 {
-			took = min(batchMax-len(batch), len(s.overflow))
+		if len(batch) < limit && len(s.overflow) > 0 {
+			took = min(limit-len(batch), len(s.overflow))
 			batch = append(batch, s.overflow[:took]...)
 		}
 		s.mu.Unlock()
@@ -520,7 +533,7 @@ func (s *Store) drain() (int, error) {
 			s.maybeRotate()
 			return total, nil
 		}
-		if err := s.commitAt(batch, next); err != nil {
+		if err := s.sqlite.Write(func() error { return s.commitAt(batch, next) }); err != nil {
 			return total, err
 		}
 		if took > 0 {
@@ -536,7 +549,7 @@ func (s *Store) drain() (int, error) {
 }
 
 // readBatch parses up to batchMax journal lines starting at the checkpoint.
-func (s *Store) readBatch() ([]*model.CallLog, int64, error) {
+func (s *Store) readBatch(limit int) ([]*model.CallLog, int64, error) {
 	s.mu.Lock()
 	end := s.size
 	s.mu.Unlock()
@@ -549,10 +562,10 @@ func (s *Store) readBatch() ([]*model.CallLog, int64, error) {
 		return nil, start, err
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(io.NewSectionReader(f, start, end-start), 256<<10)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, start, end-start), int(min(end-start, 256<<10)))
 	var batch []*model.CallLog
 	off := start
-	for len(batch) < batchMax {
+	for len(batch) < limit {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
 			break // EOF or a partial line: stop before it
@@ -1127,36 +1140,53 @@ func (s *Store) janitor() {
 }
 
 func (s *Store) cleanup() {
+	s.cleanupNow()
+}
+
+func (s *Store) sqliteWrite(fn func() error) error {
+	if s.sqlite == nil {
+		return fn()
+	}
+	return s.sqlite.Write(fn)
+}
+
+func (s *Store) cleanupNow() {
 	maintMu.Lock()
 	defer maintMu.Unlock()
 	cutoff := s.cutoff()
 	// Persist the boundary first: if we crash mid-delete, rebuilds still refuse the range.
-	if err := setPurgedBefore(s.db, cutoff); err != nil {
+	if err := s.sqliteWrite(func() error { return setPurgedBefore(s.db, cutoff) }); err != nil {
 		slog.Warn("could not record purge boundary; skipping cleanup this round", "err", err)
 		return
 	}
 	for _, tbl := range []any{&model.CallLog{}, &model.RouteDecision{}, &model.AuditLog{}} {
 		// Delete in real bounded batches (GORM ignores .Limit() on Delete) so SQLite
 		// and PostgreSQL do not hold a single long write lock.
+		limit := 5000
+		if s.sqlite != nil && s.sqlite.Interactive() {
+			limit = 1000
+		}
 		for i := 0; i < 100; i++ {
 			var ids []uint
-			if err := s.db.Model(tbl).Where("created_at < ?", cutoff).Limit(5000).Pluck("id", &ids).Error; err != nil {
+			if err := s.db.Model(tbl).Where("created_at < ?", cutoff).Limit(limit).Pluck("id", &ids).Error; err != nil {
 				slog.Warn("log cleanup select failed", "err", err)
 				break
 			}
 			if len(ids) == 0 {
 				break
 			}
-			if err := s.db.Where("id IN ?", ids).Delete(tbl).Error; err != nil {
+			if err := s.sqliteWrite(func() error { return s.db.Where("id IN ?", ids).Delete(tbl).Error }); err != nil {
 				slog.Warn("log cleanup delete failed", "err", err)
 				break
 			}
-			if len(ids) < 5000 {
+			if len(ids) < limit {
 				break
 			}
 		}
 	}
-	s.db.Where("hour < ?", cutoff.AddDate(0, 0, -365)).Delete(&model.UsageHourly{})
+	_ = s.sqliteWrite(func() error {
+		return s.db.Where("hour < ?", cutoff.AddDate(0, 0, -365)).Delete(&model.UsageHourly{}).Error
+	})
 	s.cleanupCustomTasks(cutoff)
 }
 
@@ -1172,21 +1202,25 @@ func (s *Store) cleanupCustomTasks(cutoff time.Time) {
 		taskCutoff = floor
 	}
 	settled := []string{model.TaskBillingBilled, model.TaskBillingAbandoned}
+	limit := 5000
+	if s.sqlite != nil && s.sqlite.Interactive() {
+		limit = 1000
+	}
 	for i := 0; i < 100; i++ {
 		var ids []uint
 		if err := s.db.Model(&model.CustomTask{}).Where("created_at < ? AND billing_state IN ? AND NOT (native = ? AND endpoint = ?)", taskCutoff, settled, true, "/files").
-			Limit(5000).Pluck("id", &ids).Error; err != nil {
+			Limit(limit).Pluck("id", &ids).Error; err != nil {
 			slog.Warn("custom task cleanup select failed", "err", err)
 			return
 		}
 		if len(ids) == 0 {
 			return
 		}
-		if err := s.db.Where("id IN ?", ids).Delete(&model.CustomTask{}).Error; err != nil {
+		if err := s.sqliteWrite(func() error { return s.db.Where("id IN ?", ids).Delete(&model.CustomTask{}).Error }); err != nil {
 			slog.Warn("custom task cleanup delete failed", "err", err)
 			return
 		}
-		if len(ids) < 5000 {
+		if len(ids) < limit {
 			return
 		}
 	}

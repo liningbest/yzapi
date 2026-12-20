@@ -67,6 +67,7 @@ type Checker interface {
 }
 
 type Gateway struct {
+	bindings responseBindings
 	cfg      *config.Config
 	db       *gorm.DB
 	cipher   *crypto.Cipher
@@ -89,6 +90,8 @@ type Gateway struct {
 
 	transport    atomic.Pointer[config.SafeTransport]
 	client       atomic.Pointer[http.Client]
+	probeClient  atomic.Pointer[http.Client]
+	probeProxies sync.Map
 	proxyClients sync.Map // proxyURL -> *proxyClientEntry
 
 	router  atomic.Pointer[Router]
@@ -118,6 +121,9 @@ type Gateway struct {
 
 // Metrics holds request-level counters exported at /metrics.
 type Metrics struct {
+	Binding            *metrics.Histogram
+	BindingFailed      metrics.Counter
+	Dispatch           *metrics.Histogram
 	Requests           *metrics.LabeledCounter // result, api_type
 	Tokens             *metrics.LabeledCounter // kind
 	Latency            *metrics.Histogram
@@ -130,6 +136,8 @@ type Metrics struct {
 
 func newMetrics() Metrics {
 	return Metrics{
+		Binding:          metrics.NewHistogram([]float64{.0001, .0005, .001, .002, .005, .01, .025, .05, .1, .25, .5, 1, 5}),
+		Dispatch:         metrics.NewHistogram([]float64{.0001, .0005, .001, .002, .005, .01, .025, .05, .1, .25, .5, 1, 5}),
 		Requests:         metrics.NewLabeledCounter(),
 		Tokens:           metrics.NewLabeledCounter(),
 		Latency:          metrics.NewHistogram([]float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120}),
@@ -179,6 +187,7 @@ func New(cfg *config.Config, db *gorm.DB, cipher *crypto.Cipher, st *settings.St
 
 		reconcileEvery: time.Minute,
 	}
+	g.balance.writer = logs.SQLiteWriter()
 	g.stopCtx, g.stopCancel = context.WithCancel(context.Background())
 	g.snap = snapshotHolder{db: db, cipher: cipher}
 	if len(cfg.TrustedProxies) > 0 {
@@ -259,6 +268,18 @@ func (g *Gateway) buildTransport(perf settings.Performance) {
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
+	// Management probes and automatic discovery have their own idle
+	// pools. A slow provider must not displace inference connections.
+	probe := tr.Clone()
+	probe.MaxIdleConns = 32
+	probe.MaxIdleConnsPerHost = 4
+	probe.MaxConnsPerHost = 8
+	if old := g.probeClient.Swap(&http.Client{
+		Transport:     config.NewSafeTransport(probe, connTimeout, 30*time.Second, g.cfg.BlockPrivateUpstream),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}); old != nil {
+		old.CloseIdleConnections()
+	}
 	safeTr := config.NewSafeTransport(tr, connTimeout, 30*time.Second, g.cfg.BlockPrivateUpstream)
 	g.client.Store(&http.Client{
 		Transport:     safeTr,
@@ -269,11 +290,16 @@ func (g *Gateway) buildTransport(perf settings.Performance) {
 		old.CloseIdleConnections()
 	}
 	// Reset cached per-account proxy transports so updated timeout settings take effect.
-	g.proxyClients.Range(func(k, v any) bool {
+	clearProxyPool(&g.proxyClients)
+	clearProxyPool(&g.probeProxies)
+}
+
+func clearProxyPool(pool *sync.Map) {
+	pool.Range(func(k, v any) bool {
 		if entry, ok := v.(*proxyClientEntry); ok && entry.tr != nil {
 			entry.tr.CloseIdleConnections()
 		}
-		g.proxyClients.Delete(k)
+		pool.Delete(k)
 		return true
 	})
 }
@@ -289,21 +315,33 @@ func (g *Gateway) clientForProxy(proxyURL string) *http.Client {
 	if proxyURL == "" {
 		return g.client.Load()
 	}
-	if v, ok := g.proxyClients.Load(proxyURL); ok {
+	return g.proxyClient(proxyURL, &g.proxyClients, g.client.Load(), false)
+}
+
+func (g *Gateway) proxyClient(proxyURL string, pool *sync.Map, fallback *http.Client, probe bool) *http.Client {
+	if proxyURL == "" {
+		return fallback
+	}
+	if v, ok := pool.Load(proxyURL); ok {
 		return v.(*proxyClientEntry).client
 	}
 	pu, err := url.Parse(proxyURL)
 	if err != nil || pu.Scheme == "" || pu.Host == "" {
-		return g.client.Load()
+		return fallback
 	}
 	perf := g.settings.Get().Performance
 	connTimeout := time.Duration(perf.UpstreamConnTimeout) * time.Second
 	if connTimeout <= 0 {
 		connTimeout = 10 * time.Second
 	}
+	maxIdle, maxIdleHost, maxConns := 512, 64, 0
+	if probe {
+		maxIdle, maxIdleHost, maxConns = 32, 4, 8
+	}
 	tr := &http.Transport{
-		MaxIdleConns:          512,
-		MaxIdleConnsPerHost:   64,
+		MaxIdleConns:          maxIdle,
+		MaxIdleConnsPerHost:   maxIdleHost,
+		MaxConnsPerHost:       maxConns,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -324,7 +362,7 @@ func (g *Gateway) clientForProxy(proxyURL string) *http.Client {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
-	actual, loaded := g.proxyClients.LoadOrStore(proxyURL, entry)
+	actual, loaded := pool.LoadOrStore(proxyURL, entry)
 	if loaded {
 		safeTr.CloseIdleConnections()
 		return actual.(*proxyClientEntry).client
@@ -357,15 +395,23 @@ func (g *Gateway) LookupUserBalanceMicros(userID uint) (int64, bool) {
 func (g *Gateway) CreditUserBalance(userID uint, deltaMicros int64) {
 	g.balance.credit(userID, deltaMicros)
 }
-func (g *Gateway) InvalidateUserBalance(userID uint)               { g.balance.invalidate(userID) }
-func (g *Gateway) SetRouter(r Router)                              { g.router.Store(&r) }
-func (g *Gateway) SetChecker(c Checker)                            { g.checker.Store(&c) }
-func (g *Gateway) SetPricer(p Pricer)                              { g.pricer.Store(&p) }
-func (g *Gateway) Snapshot() *Snapshot                             { return g.snap.get() }
-func (g *Gateway) HTTPClient() *http.Client                        { return g.client.Load() }
-func (g *Gateway) HTTPClientForProxy(proxyURL string) *http.Client { return g.clientForProxy(proxyURL) }
-func (g *Gateway) Cipher() *crypto.Cipher                          { return g.cipher }
-func (g *Gateway) GroupUsage(id uint) int64                        { return g.quota.usage(id) }
+func (g *Gateway) InvalidateUserBalance(userID uint) { g.balance.invalidate(userID) }
+func (g *Gateway) SetRouter(r Router)                { g.router.Store(&r) }
+func (g *Gateway) SetChecker(c Checker)              { g.checker.Store(&c) }
+func (g *Gateway) SetPricer(p Pricer)                { g.pricer.Store(&p) }
+func (g *Gateway) Snapshot() *Snapshot               { return g.snap.get() }
+func (g *Gateway) HTTPClient() *http.Client          { return g.client.Load() }
+func (g *Gateway) HTTPClientForProxy(proxyURL string) *http.Client {
+	return g.proxyClient(proxyURL, &g.probeProxies, g.probeClient.Load(), true)
+}
+
+// Busy reports foreground queue pressure without traversing accounts.
+func (g *Gateway) Busy() bool {
+	_, _, waiting, _ := g.gate.stats()
+	return waiting > 0
+}
+func (g *Gateway) Cipher() *crypto.Cipher   { return g.cipher }
+func (g *Gateway) GroupUsage(id uint) int64 { return g.quota.usage(id) }
 
 // MonthUsage is a group's or a user's consumption this month: tokens and billed micros.
 type MonthUsage struct{ Tokens, BillMicros int64 }

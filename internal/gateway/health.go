@@ -206,14 +206,6 @@ func (h *healthTracker) availableKey(id uint, keyHash string) bool {
 	return slotAvailableLocked(h.keys[keyCooldownKey{accountID: id, keyHash: keyHash}], time.Now())
 }
 
-// peekAvailableKey checks whether a specific API key is available WITHOUT claiming
-// its half-open probe slot (used by hasHealthyKey to avoid starving other keys).
-func (h *healthTracker) peekAvailableKey(id uint, keyHash string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return peekSlotAvailableLocked(h.keys[keyCooldownKey{accountID: id, keyHash: keyHash}], time.Now())
-}
-
 func (h *healthTracker) failKeyFor(id uint, keyHash string, d time.Duration, status int, msg string) {
 	h.mu.Lock()
 	k := keyCooldownKey{accountID: id, keyHash: keyHash}

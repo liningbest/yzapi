@@ -928,6 +928,10 @@ func (s *Server) upstreamRequest(ctx context.Context, method, url, key, proto, p
 }
 
 func (s *Server) discoverModels(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	var in struct {
 		ResponsesMode string   `json:"responses_mode"`
 		Type          string   `json:"type"`
@@ -1365,6 +1369,10 @@ func (s *Server) probeAccount(ctx context.Context, in *accountIn, key string) (o
 }
 
 func (s *Server) testAccount(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	var in accountIn
 	if err := c.ShouldBindJSON(&in); err != nil {
 		badRequest(c, "invalid body")
@@ -1434,6 +1442,10 @@ func (s *Server) accountErrors(c *gin.Context) {
 // optionally selecting a specific wire protocol and pooled API key index.
 // On success, any cooldown on the tested key/account is cleared.
 func (s *Server) testAccountModel(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	id, ok := idParam(c)
 	if !ok {
 		return

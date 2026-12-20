@@ -62,6 +62,8 @@ type ESSink interface {
 }
 
 type Server struct {
+	probeOnce     sync.Once
+	probeSlots    chan struct{}
 	reasoningWake chan struct{}
 	// adminMu serialises every operation that can reduce the number of enabled
 	// administrators (disable / demote / delete), so the count check and the write

@@ -123,6 +123,10 @@ func (s *Server) probeHistory(c *gin.Context) {
 var cleanupLocks sync.Map
 
 func (s *Server) retryCleanup(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	a, m := s.historyTarget(c)
 	if a == nil {
 		return

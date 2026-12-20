@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -287,6 +288,8 @@ func embeddings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"object": "list", "data": data, "model": req.Model, "usage": map[string]int{"prompt_tokens": 5, "total_tokens": 5}})
 }
 
+var responseID atomic.Uint64
+
 func responses(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Model  string `json:"model"`
@@ -309,7 +312,7 @@ func responses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply := fmt.Sprintf("[responses:%s] echo: %s", req.Model, prompt)
-	id := fmt.Sprintf("resp_%d", time.Now().UnixNano())
+	id := fmt.Sprintf("resp_%d", responseID.Add(1))
 	usage := map[string]any{"input_tokens": 9, "output_tokens": 4, "total_tokens": 13, "input_tokens_details": map[string]int{"cached_tokens": 0}}
 	final := map[string]any{"id": id, "object": "response", "created_at": time.Now().Unix(), "status": "completed", "model": req.Model,
 		"output": []map[string]any{{"type": "message", "id": "msg_1", "status": "completed", "role": "assistant",

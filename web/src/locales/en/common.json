@@ -593,6 +593,7 @@
     "downloadRestricted": "Model read verified. Download restricted. Select manually.",
     "review": "Only unrestricted capabilities verified on every key are preselected. Manual blocks stay in effect. Select removals manually.",
     "stale": "Configuration changed or results expired. Refresh and retest.",
+    "busy": "Too many checks are running. Please retry shortly.",
     "saved": "Mapping capabilities updated",
     "start": "Start checks",
     "retry": "Run again",

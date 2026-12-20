@@ -123,6 +123,10 @@ func (s *Server) capabilityKeys(a *model.Account) ([]string, error) {
 // Each call tests a single mapping, key and capability. The client can show
 // progress, cancel, and use separate timeout budgets even behind a reverse proxy.
 func (s *Server) testCapability(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	id, ok := idParam(c)
 	if !ok {
 		return
@@ -280,3 +284,18 @@ func (s *Server) applyCapabilities(c *gin.Context) {
 		c.JSON(200, gin.H{"ok": true})
 	}
 }
+
+// Keep user-triggered probes out of the data-plane admission queue.
+// Bound work across admins and keys, including the invalid-control request.
+func (s *Server) admitProbe(c *gin.Context) bool {
+	s.probeOnce.Do(func() { s.probeSlots = make(chan struct{}, 4) })
+	select {
+	case s.probeSlots <- struct{}{}:
+		return true
+	default:
+		c.Header("Retry-After", "1")
+		fail(c, 429, "probe_busy", "Too many concurrent checks. Retry shortly.")
+		return false
+	}
+}
+func (s *Server) releaseProbe() { <-s.probeSlots }

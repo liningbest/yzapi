@@ -2,10 +2,10 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strings"
-	"unicode/utf8"
 )
 
 var (
@@ -526,6 +526,22 @@ func (s *jsonScanner) scanString() (hasEscape bool, err error) {
 	p := s.pos + 1 // skip opening '"'
 	n := len(b)
 	for p < n {
+		// JSON delimiters and control bytes are ASCII. Skip eight ordinary
+		// bytes at a time. A high bit in (x-ones)&^x indicates a zero byte;
+		// subtracting 0x20 per lane instead detects control bytes. A borrow
+		// can only cause extra scalar checks, never skip a special byte.
+		for n-p >= 8 {
+			const ones uint64 = 0x0101010101010101
+			x := binary.LittleEndian.Uint64(b[p : p+8])
+			quote, slash := x^(ones*'"'), x^(ones*'\\')
+			if ((quote-ones)&^quote|(slash-ones)&^slash|(x-32*ones)&^x)&(128*ones) != 0 {
+				break
+			}
+			p += 8
+		}
+		if p == n {
+			break
+		}
 		c := b[p]
 		if c == '"' {
 			s.pos = p + 1
@@ -558,17 +574,8 @@ func (s *jsonScanner) scanString() (hasEscape bool, err error) {
 		if c < 0x20 {
 			return false, errInvalidJSON
 		}
-		if c < utf8.RuneSelf {
-			p++
-			continue
-		}
-		r, sz := utf8.DecodeRune(b[p:])
-		if r == utf8.RuneError && sz == 1 {
-			// Match Go's encoding/json lenient UTF-8 handling in strings while advancing safely.
-			p++
-			continue
-		}
-		p += sz
+		// Like encoding/json, accept invalid UTF-8 in string values.
+		p++
 	}
 	return false, errInvalidJSON
 }

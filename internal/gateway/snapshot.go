@@ -75,9 +75,17 @@ func (u *Upstream) pickKey(h *healthTracker) (string, int, string, bool) {
 		return u.APIKey, 0, hash, true
 	}
 	start := int(u.keyCursor.Add(1)-1) % n
+	if h != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.keys) == 0 {
+			return u.APIKeys[start], start, u.APIKeyHashes[start], true
+		}
+	}
+	now := time.Now()
 	for off := 0; off < n; off++ {
 		idx := (start + off) % n
-		if h == nil || h.availableKey(u.ID, u.APIKeyHashes[idx]) {
+		if h == nil || slotAvailableLocked(h.keys[keyCooldownKey{accountID: u.ID, keyHash: u.APIKeyHashes[idx]}], now) {
 			return u.APIKeys[idx], idx, u.APIKeyHashes[idx], true
 		}
 	}
@@ -106,8 +114,14 @@ func (u *Upstream) hasHealthyKey(h *healthTracker) bool {
 	if len(u.APIKeys) <= 1 || h == nil {
 		return false
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.keys) == 0 {
+		return true
+	}
+	now := time.Now()
 	for _, hash := range u.APIKeyHashes {
-		if h.peekAvailableKey(u.ID, hash) {
+		if peekSlotAvailableLocked(h.keys[keyCooldownKey{accountID: u.ID, keyHash: hash}], now) {
 			return true
 		}
 	}

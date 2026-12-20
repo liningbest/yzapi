@@ -520,7 +520,13 @@ func (g *Gateway) bindResource(req *request, raw []byte) *GatewayError {
 		}
 		t.FileMetadata = model.JSON(raw)
 	}
-	if !g.insertTask(t) {
+	var saved bool
+	if req.isFile() || req.asyncCreate {
+		saved = g.insertTask(t)
+	} else {
+		saved = g.insertSyncBinding(t)
+	}
+	if !saved {
 		if req.isFile() || req.asyncCreate {
 			return ErrTaskStore
 		}

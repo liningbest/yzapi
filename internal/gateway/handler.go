@@ -1259,7 +1259,15 @@ func (g *Gateway) forward(req *request, cands []string) {
 				return
 			}
 			req.convertedEffort = ""
-			if ultra != "" {
+			var modelPatch byteSpan
+			// A single rewrite can stream the immutable original bytes. Leave
+			// multi-edit, compressed, media, converted and custom calls alone.
+			if len(req.body) >= 128<<10 && proto == req.proto && (proto == model.ProtoOpenAIChat || proto == model.ProtoOpenAIResponses || proto == model.ProtoAnthropicMessages) &&
+				req.scan.modelSpan.valid() && req.scan.model != upstreamModel && req.ws == nil && req.images == nil && req.localMode == "" && req.form == nil && req.endpointPath == "" && ultra == "" &&
+				!(proto == model.ProtoOpenAIChat && req.stream && !req.includeUsage) && perf.UpstreamGzipHosts == "" {
+				modelPatch = req.scan.modelSpan
+				body = req.body
+			} else if ultra != "" {
 				body, dropUsage, err = g.buildUltraBody(req, proto, upstreamModel, ultra)
 			} else {
 				body, dropUsage, err = g.buildBody(req, proto, upstreamModel)
@@ -1318,6 +1326,9 @@ func (g *Gateway) forward(req *request, cands []string) {
 					return
 				case <-t.C:
 				}
+			}
+			if tries == 0 {
+				g.Metrics.Dispatch.Observe(time.Since(req.start).Seconds())
 			}
 			if !resumeUpgrade {
 				tries++
@@ -1386,7 +1397,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 				if req.isFile() {
 					req.serverVideo = upload == stagedVideo
 				}
-				req.skipSyncBinding = req.localMode != "" || !up.feature(cand, "storage")
+				req.skipSyncBinding = req.proto != model.ProtoOpenAIResponses || req.scan.noStore || req.localMode != "" || !up.feature(cand, "storage")
 				if req.ws != nil {
 					defer cancel()
 					// A deferred bridge may resume after another account failed.
@@ -1411,7 +1422,7 @@ func (g *Gateway) forward(req *request, cands []string) {
 					probeSettled = !probing || !g.health.isProbingModel(up.ID, upstreamModel)
 					return done
 				}
-				resp, err := g.callWithHeaders(ctx, req, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
+				resp, err := g.callWithHeaders(ctx, req, &upstreamCall{up: up, apiKey: apiKey, proto: proto, model: upstreamModel, path: upPath, contentType: contentType, body: body, modelPatch: modelPatch, stream: req.stream, headers: req.r.Header, sent: &sent, async: req.asyncCreate})
 				// Older OpenAI-compatible servers reject stream_options; retry once without the injection.
 				if err == nil && resp.StatusCode == 400 && dropUsage {
 					msg, rawErr := readErrorBody(resp)
@@ -1790,19 +1801,31 @@ func orderUpstreams(ups []*Upstream) []*Upstream {
 		for j < len(ups) && ups[j].Priority == ups[i].Priority {
 			j++
 		}
-		tier := append([]*Upstream(nil), ups[i:j]...)
-		for len(tier) > 0 {
-			total := 0
+		// Draw without replacement in the private output slice. Uniform
+		// tiers need only a shuffle, not repeated weighted scans.
+		out = append(out, ups[i:j]...)
+		tier := out[i:j]
+		if len(tier) > 1 {
+			uniform, total := true, 0
 			for _, u := range tier {
 				total += max(u.Weight, 1)
+				uniform = uniform && u.Weight == tier[0].Weight
 			}
-			r := rand.IntN(total)
-			for k, u := range tier {
-				r -= max(u.Weight, 1)
-				if r < 0 {
-					out = append(out, u)
-					tier = append(tier[:k], tier[k+1:]...)
-					break
+			if uniform {
+				rand.Shuffle(len(tier), func(a, b int) { tier[a], tier[b] = tier[b], tier[a] })
+			} else {
+				for len(tier) > 1 {
+					r := rand.IntN(total)
+					for k, u := range tier {
+						weight := max(u.Weight, 1)
+						r -= weight
+						if r < 0 {
+							total -= weight
+							tier[0], tier[k] = tier[k], tier[0]
+							tier = tier[1:]
+							break
+						}
+					}
 				}
 			}
 		}

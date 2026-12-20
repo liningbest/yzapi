@@ -81,6 +81,11 @@ export default function CapabilityDialog({ account, mapping, onClose }: {
           } catch (e) {
             if (ac.signal.aborted) return;
             const status = (e as NormalizedError).status;
+            if (status === 429 && (e as NormalizedError).code === 'probe_busy') {
+              setError(t('capCheck.busy'));
+              setPhase('error');
+              return;
+            }
             if (status && status < 500 && status !== 429) throw e;
             list.push({ status: 'unknown', reason: 'network', http: status });
           }

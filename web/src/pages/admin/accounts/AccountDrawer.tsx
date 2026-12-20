@@ -370,6 +370,10 @@ export default function AccountDrawer({ open, id, providers, onClose, onSaved }:
       setDiscover({ open: true, models, status: r.status });
       setDiscovered({ models, status: r.status, reasoning: r.reasoning });
     },
+    onError: (e: NormalizedError) => {
+      if (e.code === 'probe_busy') message.warning(t('accounts:discover.busy'));
+      else message.error(e.message);
+    },
     onSettled: () => invalidate(),
   });
   const status = discoverMut.isPending && saved?.catalog_status?.state !== 'expired' ? { state: 'refreshing' as const }

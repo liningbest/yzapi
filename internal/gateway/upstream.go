@@ -189,6 +189,7 @@ func protoPath(proto, upstreamModel string, stream bool) string {
 
 // upstreamCall is one attempt against one account.
 type upstreamCall struct {
+	modelPatch  byteSpan
 	images      *imagePlan
 	up          *Upstream
 	apiKey      string // overrides up.APIKey when account has multiple pooled keys
@@ -244,7 +245,7 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 	}
 	sendBody := c.body
 	gzipped := false
-	if c.contentType == "" && g.settings != nil {
+	if !c.modelPatch.valid() && c.contentType == "" && g.settings != nil {
 		perf := g.settings.Get().Performance
 		minBytes := perf.UpstreamGzipMinKB * 1024
 		if minBytes <= 0 {
@@ -273,6 +274,14 @@ func (g *Gateway) doUpstream(ctx context.Context, c *upstreamCall) (*http.Respon
 	}
 	req.Header.Set("User-Agent", "yzapi-gateway/1.0")
 	req.ContentLength = int64(len(sendBody))
+	if sp := c.modelPatch; sp.valid() {
+		replacement, _ := json.Marshal(c.model)
+		req.ContentLength += int64(len(replacement) - (sp.end - sp.start))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(io.MultiReader(bytes.NewReader(sendBody[:sp.start]), bytes.NewReader(replacement), bytes.NewReader(sendBody[sp.end:]))), nil
+		}
+		req.Body, _ = req.GetBody()
+	}
 	if c.images != nil {
 		if err := c.images.attach(req, sendBody, gzipped); err != nil {
 			return nil, err

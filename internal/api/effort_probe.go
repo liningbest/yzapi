@@ -21,6 +21,10 @@ import (
 // A probe tests a single saved mapping, protocol, fixed effort and credential.
 // It cannot write routing settings or mint a Responses capability proof.
 func (s *Server) testEffort(c *gin.Context) {
+	if !s.admitProbe(c) {
+		return
+	}
+	defer s.releaseProbe()
 	id, ok := idParam(c)
 	if !ok {
 		return

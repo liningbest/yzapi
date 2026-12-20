@@ -369,6 +369,11 @@ func (s *Server) StartReasoningRefresh(ctx context.Context) {
 			var wg sync.WaitGroup
 			slots := make(chan struct{}, 3)
 			for _, up := range s.gw.Snapshot().Accounts {
+				// The next tick retries any deferred refreshes. Do not
+				// publish failures or extend catalog lifetimes under load.
+				if s.gw.Busy() {
+					break
+				}
 				if !up.NeedsReasoningRefresh() || len(up.APIKeys) == 0 || !catalogProvider(up.Provider) {
 					continue
 				}

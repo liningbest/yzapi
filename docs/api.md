@@ -435,6 +435,7 @@ MiniMax 和自定义 Anthropic 文本账号也可使用「发现模型」。Mess
 仅限文本模型的 Responses 映射。默认关闭。管理员在「模型能力」开启相应选项，下游向 `POST /v1/responses` 发送同名 `X-YZ-Mode` 请求头。两种模式均用字符串 `input`，不组合使用附件、工具、后台任务或 Persistent。模型广场、接入指引和在线体验按实际映射展示。请求仍受授权、并发、请求体上限及计费规则约束。
 
 - `local_frames` 需要支持图片的上游，网关主机需安装 ffmpeg 和 ffprobe。请求体增加 `yz_video`，值为 Base64 编码的 H.264 或 HEVC MP4（最多 12 MiB、120 秒）。源视频宽、高各不超过 4096 像素，像素总数不超过 4096 × 2160。编码后完整 JSON 请求体最多 17 MiB，网关或反代设置了更小上限时以较小值为准。网关使用临时文件抽取最多 6 张按时间排列的 JPEG，向上游发送图片和提示词。图片最长边不超过 640 像素，不放大小视频。可传 `instructions` 和 `max_output_tokens`。成功响应头 `X-YZ-Sampled-Frames` 标明张数。没有声音，短暂画面可能遗漏。每个进程同时解码一段。
+  网关已有排队请求时会返回 `503 video_busy`，稍后重试即可，不会占用正在执行的普通请求配额。
 - `local_history` 仅支持同步文本，必须省略 `store`，显式传入 `true` 或 `false` 均返回 400。向上游发送 `store:false`。前 15 轮成功保存时返回响应头 `X-YZ-Continuation: local; ttl=900` 和 `resp_yzlocal_` 开头的 ID，下一轮在同一模式下以 `previous_response_id` 引用。每轮向原上游重新发送历史并计费。每个 ID 的文本副本在当前实例内存保留 15 分钟，最多 16 轮、256 KiB，每用户 32 条，全局 256 条。重启后失效，多实例需要会话粘性。第 16 轮正常返回结果，响应头为 `X-YZ-Continuation: limit`，不再签发续接 ID。缓存不可用时保留原结果并返回 `X-YZ-Continuation: unavailable`。同用户同 Key 可以 `DELETE /v1/responses/:id` 删除指定副本，其他轮次已保存的副本独立过期。另行配置的审计留存策略仍生效。
 
 ### 服务端视频读帧

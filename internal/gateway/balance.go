@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"yzapi/internal/logstore"
 	"yzapi/internal/model"
 )
 
@@ -28,6 +29,7 @@ type pendingDebit struct {
 }
 
 type balanceTracker struct {
+	writer     *logstore.SQLiteWriter
 	db         *gorm.DB
 	mu         sync.Mutex
 	flushMu    sync.Mutex
@@ -331,10 +333,16 @@ func (b *balanceTracker) flushAll() {
 	b.queued = nil
 	b.mu.Unlock()
 
-	if len(queued) > 0 {
+	for len(queued) > 0 {
+		// Yield the SQLite writer between chunks. Only acknowledge the
+		// committed prefix; failure requeues the entire remaining suffix.
+		chunk := queued
+		if b.writer != nil && len(chunk) > 200 {
+			chunk = chunk[:200]
+		}
 		now := time.Now()
-		recs := make([]model.BalanceDebit, len(queued))
-		for i, d := range queued {
+		recs := make([]model.BalanceDebit, len(chunk))
+		for i, d := range chunk {
 			recs[i] = model.BalanceDebit{
 				RequestID:  d.requestID,
 				UserID:     d.userID,
@@ -343,19 +351,23 @@ func (b *balanceTracker) flushAll() {
 				CreatedAt:  now,
 			}
 		}
-		err := b.db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "request_id"}},
-			DoNothing: true,
-		}).CreateInBatches(&recs, 500).Error
+		err := b.writer.Write(func() error {
+			return b.db.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "request_id"}},
+				DoNothing: true,
+			}).CreateInBatches(&recs, 500).Error
+		})
 		if err != nil {
 			slog.Error("persist balance debits batch", "count", len(queued), "err", err)
 			// Keep in memory for retry; the durable call_logs row also carries prepaid_debit=true.
 			b.mu.Lock()
 			b.queued = append(queued, b.queued...)
 			b.mu.Unlock()
+			break
 		} else {
+			queued = queued[len(chunk):]
 			b.mu.Lock()
-			for _, d := range queued {
+			for _, d := range chunk {
 				delete(b.pendingIDs, d.requestID)
 				e := b.entryLocked(d.userID)
 				e.pending -= d.billMicros
@@ -447,10 +459,12 @@ func (b *balanceTracker) recoverFromCallLogsLocked(touched map[uint]struct{}) {
 			persisted[ex.RequestID] = struct{}{}
 		}
 		if len(toInsert) > 0 {
-			if err := b.db.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "request_id"}},
-				DoNothing: true,
-			}).CreateInBatches(&toInsert, 500).Error; err != nil {
+			if err := b.writer.Write(func() error {
+				return b.db.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "request_id"}},
+					DoNothing: true,
+				}).CreateInBatches(&toInsert, 500).Error
+			}); err != nil {
 				slog.Error("recover balance debits from call_logs", "count", len(toInsert), "err", err)
 				b.ackPersisted(persisted, touched)
 				return
@@ -462,9 +476,13 @@ func (b *balanceTracker) recoverFromCallLogsLocked(touched map[uint]struct{}) {
 		}
 		b.ackPersisted(persisted, touched)
 		if len(alreadySettled) > 0 {
-			res := b.db.Model(&model.CallLog{}).
-				Where("request_id IN ? AND prepaid_debit = ?", alreadySettled, true).
-				Update("prepaid_debit", false)
+			var res *gorm.DB
+			b.writer.Write(func() error {
+				res = b.db.Model(&model.CallLog{}).
+					Where("request_id IN ? AND prepaid_debit = ?", alreadySettled, true).
+					Update("prepaid_debit", false)
+				return res.Error
+			})
 			if res.Error != nil {
 				slog.Error("clear prepaid_debit marker on call_logs", "count", len(alreadySettled), "err", res.Error)
 				return
@@ -482,8 +500,12 @@ func (b *balanceTracker) recoverFromCallLogsLocked(touched map[uint]struct{}) {
 
 func (b *balanceTracker) settleUnsettledLocked(touched map[uint]struct{}) {
 	for {
+		limit := 1000
+		if b.writer.Interactive() {
+			limit = 128
+		}
 		var rows []model.BalanceDebit
-		if err := b.db.Where("settled = ?", false).Order("id ASC").Limit(1000).Find(&rows).Error; err != nil || len(rows) == 0 {
+		if err := b.db.Where("settled = ?", false).Order("id ASC").Limit(limit).Find(&rows).Error; err != nil || len(rows) == 0 {
 			return
 		}
 		byUser := make(map[uint][]model.BalanceDebit)
@@ -500,29 +522,31 @@ func (b *balanceTracker) settleUnsettledLocked(touched map[uint]struct{}) {
 				reqIDs = append(reqIDs, r.RequestID)
 				total += r.BillMicros
 			}
-			err := b.db.Transaction(func(tx *gorm.DB) error {
-				res := tx.Model(&model.BalanceDebit{}).Where("id IN ? AND settled = ?", ids, false).Update("settled", true)
-				if res.Error != nil {
-					return res.Error
-				}
-				if res.RowsAffected == 0 {
-					return nil
-				}
-				if int(res.RowsAffected) != len(ids) {
-					return gorm.ErrInvalidTransaction
-				}
-				if err := tx.Model(&model.User{}).Where("id = ?", uid).
-					UpdateColumn("balance_micros", gorm.Expr("balance_micros - ?", total)).Error; err != nil {
-					return err
-				}
-				if len(reqIDs) > 0 {
-					// Clear prepaid_debit on already-committed call_logs; if a log commits later,
-					// recoverFromCallLogsLocked sees settled=true in balance_debits and clears it.
-					if err := tx.Model(&model.CallLog{}).Where("request_id IN ?", reqIDs).Update("prepaid_debit", false).Error; err != nil {
+			err := b.writer.Write(func() error {
+				return b.db.Transaction(func(tx *gorm.DB) error {
+					res := tx.Model(&model.BalanceDebit{}).Where("id IN ? AND settled = ?", ids, false).Update("settled", true)
+					if res.Error != nil {
+						return res.Error
+					}
+					if res.RowsAffected == 0 {
+						return nil
+					}
+					if int(res.RowsAffected) != len(ids) {
+						return gorm.ErrInvalidTransaction
+					}
+					if err := tx.Model(&model.User{}).Where("id = ?", uid).
+						UpdateColumn("balance_micros", gorm.Expr("balance_micros - ?", total)).Error; err != nil {
 						return err
 					}
-				}
-				return nil
+					if len(reqIDs) > 0 {
+						// Clear prepaid_debit on already-committed call_logs; if a log commits later,
+						// recoverFromCallLogsLocked sees settled=true in balance_debits and clears it.
+						if err := tx.Model(&model.CallLog{}).Where("request_id IN ?", reqIDs).Update("prepaid_debit", false).Error; err != nil {
+							return err
+						}
+					}
+					return nil
+				})
 			})
 			if err != nil {
 				slog.Error("settle balance debits", "user_id", uid, "count", len(ids), "total_micros", total, "err", err)
@@ -534,7 +558,7 @@ func (b *balanceTracker) settleUnsettledLocked(touched map[uint]struct{}) {
 				b.mu.Unlock()
 			}
 		}
-		if !settledAny || len(rows) < 1000 {
+		if !settledAny || len(rows) < limit {
 			return
 		}
 	}
@@ -574,13 +598,15 @@ func (b *balanceTracker) pruneSettledBatch(cutoff time.Time) bool {
 		reqIDs[i] = r.RequestID
 	}
 	var deleted int64
-	err := b.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.CallLog{}).Where("request_id IN ? AND prepaid_debit = ?", reqIDs, true).Update("prepaid_debit", false).Error; err != nil {
-			return err
-		}
-		res := tx.Where("id IN ? AND settled = ?", ids, true).Delete(&model.BalanceDebit{})
-		deleted = res.RowsAffected
-		return res.Error
+	err := b.writer.Write(func() error {
+		return b.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&model.CallLog{}).Where("request_id IN ? AND prepaid_debit = ?", reqIDs, true).Update("prepaid_debit", false).Error; err != nil {
+				return err
+			}
+			res := tx.Where("id IN ? AND settled = ?", ids, true).Delete(&model.BalanceDebit{})
+			deleted = res.RowsAffected
+			return res.Error
+		})
 	})
 	if err != nil {
 		slog.Error("prune settled balance debits", "count", len(ids), "err", err)

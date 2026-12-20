@@ -165,6 +165,10 @@ func (g *Gateway) Close() {
 	g.stopOnce.Do(func() {
 		close(g.stop)
 		g.stopCancel() // abort upstream queries in flight instead of waiting out their timeout
+		if c := g.probeClient.Load(); c != nil {
+			c.CloseIdleConnections()
+		}
+		clearProxyPool(&g.probeProxies)
 	})
 	g.wg.Wait()
 }

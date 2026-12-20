@@ -13,6 +13,15 @@ type ExtraMetrics func(w *metrics.Writer)
 // WriteMetrics renders all gateway metrics in Prometheus text format.
 func (g *Gateway) WriteMetrics(out io.Writer, extra ...ExtraMetrics) {
 	w := metrics.NewWriter(out)
+	g.logs.SQLiteWriter().Metrics(w)
+	w.Histogram("yzapi_response_binding_seconds", "SQLite sync response binding including queue time", g.Metrics.Binding)
+	w.Counter("yzapi_response_binding_failures_total", "SQLite sync bindings not saved", &g.Metrics.BindingFailed)
+	w.Histogram("yzapi_dispatch_seconds", "Ingress through first dispatch, including upload and admission", g.Metrics.Dispatch)
+	if pool, err := g.db.DB(); err == nil {
+		stats := pool.Stats()
+		w.Gauge("yzapi_db_connections_in_use", "Database connections in use", float64(stats.InUse))
+		w.Gauge("yzapi_db_pool_wait_seconds", "Cumulative database pool wait", stats.WaitDuration.Seconds())
+	}
 	w.LabeledCounter("yzapi_requests_total", "Data-plane requests by result and api type", g.Metrics.Requests)
 	w.Histogram("yzapi_request_duration_seconds", "End-to-end request latency", g.Metrics.Latency)
 	w.LabeledCounter("yzapi_tokens_total", "Tokens accounted by kind", g.Metrics.Tokens)

@@ -531,6 +531,11 @@ func (g *Gateway) newTaskRecord(req *request, taskID, status string) *model.Cust
 // or already bound for this user (that row is kept as it is: overwriting it would lose
 // that task's billing context). On false the caller withholds the task from the client.
 func (g *Gateway) insertTask(t *model.CustomTask) bool {
+	var saved bool
+	g.logs.SQLiteWriter().Write(func() error { saved = g.insertTaskNow(t); return nil })
+	return saved
+}
+func (g *Gateway) insertTaskNow(t *model.CustomTask) bool {
 	err := g.db.Create(t).Error
 	if err == nil {
 		return true

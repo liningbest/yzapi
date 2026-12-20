@@ -54,7 +54,9 @@ func (l *LabeledCounter) each(fn func(labels string, v int64)) {
 	l.mu.RUnlock()
 }
 
-// Histogram is a fixed-bucket cumulative histogram (seconds).
+// Histogram is a fixed-bucket histogram (seconds). Counts are stored in the
+// matching bucket and rendered cumulatively, so observation needs one atomic
+// increment instead of updating every larger bucket.
 type Histogram struct {
 	bounds []float64
 	counts []atomic.Int64
@@ -67,13 +69,16 @@ func NewHistogram(bounds []float64) *Histogram {
 }
 
 func (h *Histogram) Observe(seconds float64) {
+	// Publish +Inf first so a concurrent scrape never sees a finite bucket
+	// greater than the total count.
+	h.total.Add(1)
+	h.sum.Add(int64(seconds * 1e6))
 	for i, b := range h.bounds {
 		if seconds <= b {
 			h.counts[i].Add(1)
+			break
 		}
 	}
-	h.total.Add(1)
-	h.sum.Add(int64(seconds * 1e6))
 }
 
 // Writer renders metrics in Prometheus text format.
@@ -111,8 +116,10 @@ func (p *Writer) LabeledCounter(name, help string, lc *LabeledCounter) {
 
 func (p *Writer) Histogram(name, help string, h *Histogram) {
 	p.Header(name, help, "histogram")
+	var cumulative int64
 	for i, b := range h.bounds {
-		fmt.Fprintf(p.w, "%s_bucket{le=\"%s\"} %d\n", name, fmtFloat(b), h.counts[i].Load())
+		cumulative += h.counts[i].Load()
+		fmt.Fprintf(p.w, "%s_bucket{le=\"%s\"} %d\n", name, fmtFloat(b), cumulative)
 	}
 	fmt.Fprintf(p.w, "%s_bucket{le=\"+Inf\"} %d\n", name, h.total.Load())
 	fmt.Fprintf(p.w, "%s_sum %s\n", name, fmtFloat(float64(h.sum.Load())/1e6))
@@ -120,8 +127,10 @@ func (p *Writer) Histogram(name, help string, h *Histogram) {
 }
 
 // Label escapes a label value.
+var escapeLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
 func Label(k, v string) string {
-	v = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v)
+	v = escapeLabel.Replace(v)
 	return k + `="` + v + `"`
 }
 

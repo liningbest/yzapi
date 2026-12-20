@@ -96,6 +96,10 @@ func (g *Gateway) convertLocalVideo(r *request) *GatewayError {
 	if len(r.body) > 17<<20 {
 		return ErrBodyTooLarge
 	}
+	// Avoid starting a decoder while ordinary calls are queued.
+	if g.Busy() {
+		return newErr(503, "video_busy", "Local decoder busy")
+	}
 	select {
 	case frameSlots <- struct{}{}:
 		defer func() { <-frameSlots }()

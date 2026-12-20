@@ -372,6 +372,18 @@ func (g *Gateway) forwardWS(ctx context.Context, r *request, u *Upstream, a atte
 				ID string `json:"id"`
 			}
 			if json.Unmarshal(ev.Response, &created) == nil && validTaskID(created.ID) {
+				if r.streamTask == nil && ((!r.skipSyncBinding && !r.scan.noStore) || r.asyncCreate) {
+					var bindErr *GatewayError
+					if r.asyncCreate {
+						bindErr = g.bindAsyncTask(r, ev.Response)
+					} else {
+						bindErr = g.bindResource(r, ev.Response)
+					}
+					if bindErr != nil {
+						g.fail(r, bindErr)
+						return
+					}
+				}
 				s.mu.Lock()
 				s.activeID = created.ID
 				s.mu.Unlock()
@@ -384,12 +396,27 @@ func (g *Gateway) forwardWS(ctx context.Context, r *request, u *Upstream, a atte
 			_ = json.Unmarshal(ev.Response, &result)
 			if validTaskID(result.ID) {
 				s.lastID = result.ID
-				if !r.skipSyncBinding && !r.scan.noStore {
-					_ = g.bindResource(r, ev.Response)
+				if r.streamTask == nil && ((!r.skipSyncBinding && !r.scan.noStore) || r.asyncCreate) {
+					var bindErr *GatewayError
+					if r.asyncCreate {
+						bindErr = g.bindAsyncTask(r, ev.Response)
+					} else {
+						bindErr = g.bindResource(r, ev.Response)
+					}
+					if bindErr != nil {
+						g.fail(r, bindErr)
+						return
+					}
+				} else if r.asyncCreate && r.streamTask != nil {
+					g.trySettleAsyncTask(r.streamTask, ev.Response)
 				}
 			}
 			usage, known := usageFromJSON(r.proto, ev.Response)
-			setUsage(r, usage, known, true)
+			if r.asyncCreate && r.streamTask != nil && r.settleTask == nil {
+				rec.UsageStatus = model.UsageNone
+			} else {
+				setUsage(r, usage, known, true)
+			}
 			rec.StatusCode = 200
 			r.log.Result, r.log.StatusCode = "success", 200
 			if ev.Type == "error" || ev.Type == "response.failed" {
