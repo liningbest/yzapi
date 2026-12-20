@@ -218,6 +218,8 @@ environment:
   YZAPI_DB_DRIVER: postgres
   YZAPI_DB_DSN: "host=pg user=yzapi password=... dbname=yzapi port=5432 sslmode=disable TimeZone=Asia/Shanghai"
   YZAPI_JWT_SECRET: "<所有实例相同>"
+  YZAPI_DB_MAX_OPEN_CONNS: "40"
+  YZAPI_DB_MAX_IDLE_CONNS: "10"
 ```
 
 (`YZAPI_JWT_SECRET` must be the same on all instances.) All instances share the same `data/security/credential.key` (start one instance first to generate it, then copy it into the data directories of the other instances); a session-independent round-robin on the load balancer in front is sufficient. Under PostgreSQL each instance maintains its own local metering journal checkpoint and does not share the database `journal_state` row. Limitations: concurrency counting and maintenance mutual exclusion (detail cleanup and aggregate rebuild) are per instance; with multiple instances, divide the concurrency limits by the instance count and avoid running a usage rebuild on several instances at the same time. The metering acceptance scope of this round was single-instance SQLite (multi-node PostgreSQL restart and replay were not live-tested).

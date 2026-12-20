@@ -165,6 +165,7 @@ func (g *Gateway) Close() {
 	g.stopOnce.Do(func() {
 		close(g.stop)
 		g.stopCancel() // abort upstream queries in flight instead of waiting out their timeout
+		g.health.close()
 		if c := g.probeClient.Load(); c != nil {
 			c.CloseIdleConnections()
 		}

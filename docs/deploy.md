@@ -214,6 +214,8 @@ environment:
   YZAPI_DB_DRIVER: postgres
   YZAPI_DB_DSN: "host=pg user=yzapi password=... dbname=yzapi port=5432 sslmode=disable TimeZone=Asia/Shanghai"
   YZAPI_JWT_SECRET: "<所有实例相同>"
+  YZAPI_DB_MAX_OPEN_CONNS: "40"
+  YZAPI_DB_MAX_IDLE_CONNS: "10"
 ```
 
 所有实例共享同一个 `data/security/credential.key`（先启动一个实例生成，再复制到其余实例的数据目录），前置负载均衡开启会话无关的轮询即可。PostgreSQL 模式下每个实例各自维护本地计量 journal 检查点，不共用数据库内的 `journal_state` 行。限制：并发计数、维护互斥（明细清理与聚合重建）都是实例内的，多实例时按实例数折算并发上限，并避免在多个实例同时做用量重建。本轮计量验收范围为单实例 SQLite（多实例 PostgreSQL 节点重启与计量重放未实测）。

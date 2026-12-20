@@ -15,6 +15,13 @@ type Config struct {
 	// Database: "sqlite" (default) or "postgres".
 	DBDriver string
 	DBDSN    string
+	// Database pool limits. Zero keeps the driver-specific defaults used by the
+	// gateway. These knobs are process-local, so multi-instance deployments can
+	// budget the shared PostgreSQL connection pool per instance.
+	DBMaxOpenConns    int
+	DBMaxIdleConns    int
+	DBConnMaxLifetime time.Duration
+	DBConnMaxIdleTime time.Duration
 
 	// Optional Redis for multi-instance concurrency accounting.
 	RedisAddr     string
@@ -72,6 +79,10 @@ func Load() *Config {
 		DataDir:              dataDir,
 		DBDriver:             env("YZAPI_DB_DRIVER", "sqlite"),
 		DBDSN:                env("YZAPI_DB_DSN", ""),
+		DBMaxOpenConns:       envInt("YZAPI_DB_MAX_OPEN_CONNS", 0),
+		DBMaxIdleConns:       envInt("YZAPI_DB_MAX_IDLE_CONNS", 0),
+		DBConnMaxLifetime:    time.Duration(envInt("YZAPI_DB_CONN_MAX_LIFETIME_SEC", 0)) * time.Second,
+		DBConnMaxIdleTime:    time.Duration(envInt("YZAPI_DB_CONN_MAX_IDLE_TIME_SEC", 0)) * time.Second,
 		RedisAddr:            env("YZAPI_REDIS_ADDR", ""),
 		RedisPassword:        env("YZAPI_REDIS_PASSWORD", ""),
 		RedisDB:              envInt("YZAPI_REDIS_DB", 0),

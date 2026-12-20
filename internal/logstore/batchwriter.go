@@ -16,6 +16,7 @@ import (
 // diagnostic rows (audit / decision logs), not for metering.
 type BatchWriter[T any] struct {
 	db      *gorm.DB
+	sqlite  *SQLiteWriter
 	name    string
 	ch      chan *T
 	stop    chan struct{}
@@ -24,7 +25,14 @@ type BatchWriter[T any] struct {
 }
 
 func NewBatchWriter[T any](db *gorm.DB, name string, capacity int) *BatchWriter[T] {
-	w := &BatchWriter[T]{db: db, name: name, ch: make(chan *T, capacity), stop: make(chan struct{})}
+	return NewBatchWriterWithWriter[T](db, nil, name, capacity)
+}
+
+// NewBatchWriterWithWriter coordinates diagnostic writes with the metering
+// writer on SQLite. PostgreSQL passes a nil writer and retains the pooled,
+// unconstrained path.
+func NewBatchWriterWithWriter[T any](db *gorm.DB, sqlite *SQLiteWriter, name string, capacity int) *BatchWriter[T] {
+	w := &BatchWriter[T]{db: db, sqlite: sqlite, name: name, ch: make(chan *T, capacity), stop: make(chan struct{})}
 	w.wg.Add(1)
 	go w.loop()
 	return w
@@ -53,10 +61,18 @@ func (w *BatchWriter[T]) loop() {
 		}
 		var err error
 		for attempt := 0; attempt < 5; attempt++ {
-			if err = w.db.CreateInBatches(batch, 128).Error; err == nil {
+			writeBatch := func() error { return w.db.CreateInBatches(batch, 128).Error }
+			if w.sqlite != nil {
+				err = w.sqlite.Write(writeBatch)
+			} else {
+				err = writeBatch()
+			}
+			if err == nil {
 				break
 			}
-			time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+			if attempt < 4 {
+				time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+			}
 		}
 		if err != nil {
 			w.dropped.Add(int64(len(batch)))

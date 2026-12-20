@@ -2,6 +2,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -46,9 +48,7 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 			return nil, err
 		}
 		sqlDB, _ := db.DB()
-		sqlDB.SetMaxOpenConns(50)
-		sqlDB.SetMaxIdleConns(10)
-		sqlDB.SetConnMaxLifetime(time.Hour)
+		configurePool(sqlDB, cfg, 50, 10, time.Hour, 0)
 	default:
 		dsn := cfg.DBDSN
 		if dsn == "" {
@@ -66,8 +66,7 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 		}
 		sqlDB, _ := db.DB()
 		// SQLite allows one writer; keep the pool small to avoid lock churn.
-		sqlDB.SetMaxOpenConns(8)
-		sqlDB.SetMaxIdleConns(8)
+		configurePool(sqlDB, cfg, 8, 8, 0, 0)
 	}
 
 	if err := migrateCallLogRequestID(db); err != nil {
@@ -81,6 +80,13 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	}
 	if err := db.AutoMigrate(model.All()...); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := ensureHotPathIndexes(db); err != nil {
+		// Indexes are an optional read-path optimization. A second instance may
+		// still be finishing the same concurrent build during startup, so do not
+		// make a healthy database unavailable just because this best-effort step
+		// needs to be retried on the next restart.
+		slog.Warn("hot-path PostgreSQL indexes were not created", "err", err)
 	}
 	if err := migrateBillBackfill(db); err != nil {
 		return nil, fmt.Errorf("backfill billed amounts: %w", err)
@@ -97,6 +103,134 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	ensureCanonicalEmailUniqueIndex(db)
 	slog.Info("database ready", "driver", cfg.DBDriver)
 	return db, nil
+}
+
+func configurePool(sqlDB interface {
+	SetMaxOpenConns(int)
+	SetMaxIdleConns(int)
+	SetConnMaxLifetime(time.Duration)
+	SetConnMaxIdleTime(time.Duration)
+}, cfg *config.Config, defaultOpen, defaultIdle int, defaultLifetime, defaultIdleTime time.Duration) {
+	open := cfg.DBMaxOpenConns
+	if open <= 0 {
+		open = defaultOpen
+	}
+	idle := cfg.DBMaxIdleConns
+	if idle <= 0 {
+		idle = defaultIdle
+	}
+	if idle > open {
+		idle = open
+	}
+	lifetime := cfg.DBConnMaxLifetime
+	if lifetime <= 0 {
+		lifetime = defaultLifetime
+	}
+	idleTime := cfg.DBConnMaxIdleTime
+	if idleTime <= 0 {
+		idleTime = defaultIdleTime
+	}
+	sqlDB.SetMaxOpenConns(open)
+	sqlDB.SetMaxIdleConns(idle)
+	sqlDB.SetConnMaxLifetime(lifetime)
+	sqlDB.SetConnMaxIdleTime(idleTime)
+}
+
+// ensureHotPathIndexes adds only the indexes that are useful for the shared
+// PostgreSQL deployment. SQLite already has the corresponding single-column
+// indexes and its single-writer path is more sensitive to extra write indexes.
+// Concurrent builds keep an existing PostgreSQL service writable while a large
+// database adds the indexes. IF NOT EXISTS keeps this migration safe across
+// restarts and old databases.
+func ensureHotPathIndexes(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	const lockID int64 = 738421906
+	var locked bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lockID).Scan(&locked); err != nil {
+		return err
+	}
+	if !locked {
+		return nil
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID) }()
+	// Preserve values supplied by the role, database, or DSN. This connection is
+	// returned to database/sql after the index work, so session-level SET values
+	// must never leak into later migrations or application queries.
+	var previousLockTimeout, previousStatementTimeout string
+	if err := conn.QueryRowContext(ctx, `SHOW lock_timeout`).Scan(&previousLockTimeout); err != nil {
+		return err
+	}
+	if err := conn.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&previousStatementTimeout); err != nil {
+		return err
+	}
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(resetCtx, `SELECT set_config('lock_timeout', $1, false)`, previousLockTimeout)
+		_, _ = conn.ExecContext(resetCtx, `SELECT set_config('statement_timeout', $1, false)`, previousStatementTimeout)
+	}()
+	// Bound startup waits caused by a long-running transaction or a concurrent
+	// deployment. A later instance can retry the optional index build.
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '2s'`); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `SET statement_timeout = '60s'`); err != nil {
+		return err
+	}
+	indexes := []struct {
+		name  string
+		query string
+	}{
+		{"idx_balance_debits_user_settled_created", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_balance_debits_user_settled_created ON balance_debits (user_id, settled, created_at)`},
+		{"idx_balance_debits_settled_created_id", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_balance_debits_settled_created_id ON balance_debits (settled, created_at, id)`},
+		{"idx_custom_tasks_billing_updated_id", `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_custom_tasks_billing_updated_id ON custom_tasks (billing_state, updated_at, id)`},
+	}
+	var firstErr error
+	for _, index := range indexes {
+		var valid bool
+		err := conn.QueryRowContext(ctx, `
+			SELECT i.indisvalid
+			FROM pg_class c
+			JOIN pg_index i ON i.indexrelid = c.oid
+			WHERE c.relname = $1
+			  AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())`, index.name).Scan(&valid)
+		if err == nil && valid {
+			continue
+		}
+		if err != nil && err != sql.ErrNoRows {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err == nil && !valid {
+			if _, dropErr := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+index.name); dropErr != nil {
+				if firstErr == nil {
+					firstErr = dropErr
+				}
+				continue
+			}
+		}
+		if _, createErr := conn.ExecContext(ctx, index.query); createErr != nil {
+			if firstErr == nil {
+				firstErr = createErr
+			}
+		}
+	}
+	return firstErr
 }
 
 // migrateIdempotencyKeys prepares databases created before the create idempotency

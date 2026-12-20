@@ -44,13 +44,22 @@ type cooldownSlot struct {
 // All reads copy the state under the lock; DB writes carry a per-account sequence so an
 // older write that completes late can never overwrite a newer state.
 type healthTracker struct {
-	db        *gorm.DB
-	mu        sync.Mutex
-	m         map[uint]*accountHealth
-	models    map[modelCooldownKey]*cooldownSlot
-	keys      map[keyCooldownKey]*cooldownSlot
-	history   map[uint][]UpstreamErrorEntry
-	persistMu sync.Mutex // serialises DB writes so they land in state order
+	db          *gorm.DB
+	mu          sync.Mutex
+	m           map[uint]*accountHealth
+	models      map[modelCooldownKey]*cooldownSlot
+	keys        map[keyCooldownKey]*cooldownSlot
+	history     map[uint][]UpstreamErrorEntry
+	persistMu   sync.Mutex // protects the coalescing queue below
+	persistQ    map[uint]healthPersist
+	persistWake chan struct{}
+	persistStop chan struct{}
+	persistWG   sync.WaitGroup
+}
+
+type healthPersist struct {
+	seq uint64
+	upd map[string]any
 }
 
 type keyCooldownKey struct {
@@ -74,13 +83,21 @@ type accountHealth struct {
 }
 
 func newHealthTracker(db *gorm.DB) *healthTracker {
-	return &healthTracker{
-		db:      db,
-		m:       map[uint]*accountHealth{},
-		models:  map[modelCooldownKey]*cooldownSlot{},
-		keys:    map[keyCooldownKey]*cooldownSlot{},
-		history: map[uint][]UpstreamErrorEntry{},
+	h := &healthTracker{
+		db:       db,
+		m:        map[uint]*accountHealth{},
+		models:   map[modelCooldownKey]*cooldownSlot{},
+		keys:     map[keyCooldownKey]*cooldownSlot{},
+		history:  map[uint][]UpstreamErrorEntry{},
+		persistQ: map[uint]healthPersist{},
 	}
+	if db != nil {
+		h.persistWake = make(chan struct{}, 1)
+		h.persistStop = make(chan struct{})
+		h.persistWG.Add(1)
+		go h.persistLoop()
+	}
+	return h
 }
 
 func (h *healthTracker) recordErrLocked(id uint, mdl string, status int, scope, msg string) {
@@ -450,24 +467,65 @@ func (h *healthTracker) reset(id uint) {
 	h.mu.Unlock()
 }
 
-// persist writes asynchronously; a write is skipped if a newer state was persisted meanwhile.
+// persist coalesces account health changes before writing. A provider outage can
+// otherwise create one goroutine and one UPDATE per failed request, which is both
+// wasteful and particularly noisy when several gateway instances share PostgreSQL.
 func (h *healthTracker) persist(id uint, seq uint64, upd map[string]any) {
 	if h.db == nil { // in-memory only (tests)
 		return
 	}
-	go func() {
-		h.persistMu.Lock()
-		defer h.persistMu.Unlock()
-		h.mu.Lock()
-		s, ok := h.m[id]
-		if !ok || seq < s.persisted {
-			h.mu.Unlock()
+	h.persistMu.Lock()
+	if old, ok := h.persistQ[id]; !ok || seq >= old.seq {
+		cpy := make(map[string]any, len(upd))
+		for k, v := range upd {
+			cpy[k] = v
+		}
+		h.persistQ[id] = healthPersist{seq: seq, upd: cpy}
+	}
+	h.persistMu.Unlock()
+	select {
+	case h.persistWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *healthTracker) persistLoop() {
+	defer h.persistWG.Done()
+	for {
+		select {
+		case <-h.persistWake:
+			h.flushPersistQueue()
+		case <-h.persistStop:
+			h.flushPersistQueue()
 			return
 		}
-		s.persisted = seq
+	}
+}
+
+func (h *healthTracker) flushPersistQueue() {
+	h.persistMu.Lock()
+	q := h.persistQ
+	h.persistQ = make(map[uint]healthPersist, len(q))
+	h.persistMu.Unlock()
+	for id, p := range q {
+		h.mu.Lock()
+		s, ok := h.m[id]
+		if !ok || p.seq < s.persisted {
+			h.mu.Unlock()
+			continue
+		}
+		s.persisted = p.seq
 		h.mu.Unlock()
-		_ = h.db.Model(&model.Account{}).Where("id = ?", id).Updates(upd).Error
-	}()
+		_ = h.db.Model(&model.Account{}).Where("id = ?", id).Updates(p.upd).Error
+	}
+}
+
+func (h *healthTracker) close() {
+	if h.persistStop == nil {
+		return
+	}
+	close(h.persistStop)
+	h.persistWG.Wait()
 }
 
 // truncate keeps s within n bytes, ellipsis included, without splitting a multi-byte

@@ -453,7 +453,7 @@ type RouteSample struct {
 	BuildToken  string    `gorm:"size:32" json:"-"`
 	Threshold   float64   `json:"threshold"` // 0 = use global
 	Note        string    `gorm:"size:255" json:"note"`
-	Vector      []byte    `gorm:"type:blob" json:"-"`
+	Vector      []byte    `json:"-"`
 	VectorDim   int       `json:"vector_dim"`
 	VectorModel string    `gorm:"size:160" json:"vector_model"` // "<account id>:<model>" the vector was built with
 	CreatedAt   time.Time `json:"created_at"`
@@ -514,7 +514,7 @@ type AuditSample struct {
 	BuildToken  string    `gorm:"size:32" json:"-"`
 	Note        string    `gorm:"size:255" json:"note"`
 	Enabled     bool      `gorm:"default:true" json:"enabled"`
-	Vector      []byte    `gorm:"type:blob" json:"-"`
+	Vector      []byte    `json:"-"`
 	VectorDim   int       `json:"vector_dim"`
 	VectorModel string    `gorm:"size:160" json:"vector_model"`
 	CreatedAt   time.Time `json:"created_at"`

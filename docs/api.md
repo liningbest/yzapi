@@ -90,6 +90,7 @@
 - `PATCH /api/admin/accounts/:id/enabled` `{enabled}`
 - `POST /api/admin/accounts/:id/reset-health` → 清除冷却
 - `POST /api/admin/accounts/:id/test-model` `{model}` → `{ok, latency_ms, message, model, skipped}`，用已存凭据探测指定上游模型；`POST /accounts/test` 同样返回 `skipped`。图像账号与普通自定义接口账号不做真实调用，返回 `skipped: true`、`latency_ms: 0`（界面显示「未测试」）；带开通探测的预设（`volcengine-tasks`）发送不会创建任务的空内容请求，已开通返回真实延迟，未开通或不存在返回 `ok: false` 与原因，保存账号时的连接验证同样走这一探测
+- 检测连接池满时返回 429 `probe_busy` 并带 `Retry-After: 1`，不会影响数据面请求，稍后重试即可
 - `POST /api/admin/accounts/:id/cache-check` `{model}` → `{ok, hit, protocol, model, first:{prompt_tokens,cached_tokens,cache_write_tokens,latency_ms}, second:{...}, message}`：连续发两次约 1.5k Token 相同前缀的请求（Anthropic 协议带 `cache_control`），第二次的缓存字段非零即命中；用于证明提示缓存在该账号与模型上真实生效
 - `PUT /api/admin/accounts/:id/mappings` `{mappings:[{request_model,upstream_model}]}` → 账号对象；整体替换映射（1–100 条，请求模型名唯一）
 - `POST /api/admin/accounts/discover` `{provider, base_url, api_key, account_id}` → `{models:["..."]}`（`account_id` 提供且 `api_key` 为空 / `"******"` 时用已存 key，要求 `base_url` 与已存账号地址一致）

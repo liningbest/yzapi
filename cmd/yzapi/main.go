@@ -127,8 +127,8 @@ func main() {
 		slog.Error("gateway", "err", err)
 		os.Exit(1)
 	}
-	auditWriter := logstore.NewBatchWriter[model.AuditLog](database, "audit", 4096)
-	decisionWriter := logstore.NewBatchWriter[model.RouteDecision](database, "decisions", 4096)
+	auditWriter := logstore.NewBatchWriterWithWriter[model.AuditLog](database, logs.SQLiteWriter(), "audit", 4096)
+	decisionWriter := logstore.NewBatchWriterWithWriter[model.RouteDecision](database, logs.SQLiteWriter(), "decisions", 4096)
 	gw.AuditLogger = auditWriter.Record
 	gw.DecisionLogger = decisionWriter.Record
 

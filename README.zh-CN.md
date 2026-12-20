@@ -227,6 +227,10 @@ DeepSeek、Kimi、智谱、MiniMax、百炼各带独立的 Anthropic 兼容账�
 | `YZAPI_DATA_DIR` | `/opt/yzapi` | 数据目录（SQLite、凭据密钥、JWT 密钥、计量 journal） |
 | `YZAPI_DB_DRIVER` | `sqlite` | `sqlite` 或 `postgres` |
 | `YZAPI_DB_DSN` | | PostgreSQL DSN |
+| `YZAPI_DB_MAX_OPEN_CONNS` | 驱动默认 | 每个实例的最大数据库连接数，多实例共享 PostgreSQL 时按总连接预算设置 |
+| `YZAPI_DB_MAX_IDLE_CONNS` | 驱动默认 | 每个实例的最大空闲数据库连接数 |
+| `YZAPI_DB_CONN_MAX_LIFETIME_SEC` | 驱动默认 | 数据库连接最长生命周期，单位为秒 |
+| `YZAPI_DB_CONN_MAX_IDLE_TIME_SEC` | 驱动默认 | 数据库连接最长空闲时间，单位为秒 |
 | `YZAPI_INITIAL_ADMIN_PASSWORD` | 随机 | 首次初始化的管理员密码，不写入日志 |
 | `YZAPI_HTTP_PROXY` | | 强制所有上游请求走此代理；不设时遵循标准 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` |
 | `YZAPI_TRUSTED_PROXIES` | 空 | 逗号分隔的可信反向代理 IP / CIDR；默认空表示不信任任何代理头（登录限流与日志 `client_ip` 使用直连对端地址） |

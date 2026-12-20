@@ -225,6 +225,10 @@ Process-level settings come from environment variables; runtime parameters live 
 | `YZAPI_DATA_DIR` | `/opt/yzapi` | Data directory (SQLite, credential key, JWT secret, metering journal) |
 | `YZAPI_DB_DRIVER` | `sqlite` | `sqlite` or `postgres` |
 | `YZAPI_DB_DSN` | | PostgreSQL DSN |
+| `YZAPI_DB_MAX_OPEN_CONNS` | driver default | Maximum database connections per instance; size this against the shared PostgreSQL pool |
+| `YZAPI_DB_MAX_IDLE_CONNS` | driver default | Maximum idle database connections per instance |
+| `YZAPI_DB_CONN_MAX_LIFETIME_SEC` | driver default | Maximum lifetime of a database connection in seconds |
+| `YZAPI_DB_CONN_MAX_IDLE_TIME_SEC` | driver default | Maximum idle time of a database connection in seconds |
 | `YZAPI_INITIAL_ADMIN_PASSWORD` | random | Admin password on first initialisation, never logged |
 | `YZAPI_HTTP_PROXY` | | Force all upstream traffic through this proxy; otherwise standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` apply |
 | `YZAPI_TRUSTED_PROXIES` | empty | Comma-separated trusted reverse proxy IPs/CIDRs; empty trusts no proxy headers (direct peer IP is used for login rate limiting and call-log `client_ip`) |
